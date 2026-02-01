@@ -12,6 +12,7 @@ import (
 
 	"github.com/jlvoiseux/cotton_cloud/internal/core"
 	awsprovider "github.com/jlvoiseux/cotton_cloud/internal/providers/aws"
+	"github.com/jlvoiseux/cotton_cloud/internal/providers/aws/mappers"
 	"github.com/jlvoiseux/cotton_cloud/internal/resources"
 	"github.com/jlvoiseux/cotton_cloud/internal/server"
 )
@@ -23,6 +24,7 @@ func startTestServer(t *testing.T) (string, func()) {
 	store := core.NewStore(reg)
 
 	provider := awsprovider.NewAWSProvider("123456789012", "us-east-1")
+	provider.RegisterMapper("sts", mappers.NewSTSMapper())
 
 	ln, err := net.Listen("tcp", ":0")
 	if err != nil {
@@ -115,5 +117,24 @@ func TestS3Returns501XML(t *testing.T) {
 	}
 	if !strings.Contains(string(b), "NotImplemented") {
 		t.Errorf("body should contain NotImplemented: %s", b)
+	}
+}
+
+func TestSTSGetCallerIdentity(t *testing.T) {
+	addr, cleanup := startTestServer(t)
+	defer cleanup()
+
+	status, body := awsRequest(t, addr, "sts",
+		"Action=GetCallerIdentity",
+		map[string]string{"Content-Type": "application/x-www-form-urlencoded"})
+
+	if status != 200 {
+		t.Fatalf("status = %d, want 200; body: %s", status, body)
+	}
+	if !strings.Contains(body, "123456789012") {
+		t.Errorf("body should contain account ID: %s", body)
+	}
+	if !strings.Contains(body, "arn:aws:iam::123456789012:root") {
+		t.Errorf("body should contain ARN: %s", body)
 	}
 }

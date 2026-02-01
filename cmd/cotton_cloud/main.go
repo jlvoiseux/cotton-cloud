@@ -10,6 +10,7 @@ import (
 
 	"github.com/jlvoiseux/cotton_cloud/internal/core"
 	awsprovider "github.com/jlvoiseux/cotton_cloud/internal/providers/aws"
+	"github.com/jlvoiseux/cotton_cloud/internal/providers/aws/mappers"
 	"github.com/jlvoiseux/cotton_cloud/internal/resources"
 	"github.com/jlvoiseux/cotton_cloud/internal/server"
 )
@@ -32,6 +33,7 @@ func main() {
 	store := core.NewStore(reg)
 
 	provider := awsprovider.NewAWSProvider(cfg.AccountID, cfg.Region)
+	provider.RegisterMapper("sts", mappers.NewSTSMapper())
 
 	srv := server.New(store, provider, cfg.AWSPort)
 	if err := srv.Start(); err != nil {
