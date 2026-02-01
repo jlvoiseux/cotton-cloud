@@ -32,6 +32,7 @@ func startTestServer(t *testing.T) (string, func()) {
 	provider.RegisterMapper("ecs", mappers.NewECSMapper())
 	provider.RegisterMapper("ecr", mappers.NewECRMapper())
 	provider.RegisterMapper("s3", mappers.NewS3Mapper())
+	provider.RegisterMapper("dynamodb", mappers.NewDynamoDBMapper())
 
 	ln, err := net.Listen("tcp", ":0")
 	if err != nil {
@@ -953,6 +954,96 @@ func TestECRRoundTrip(t *testing.T) {
 	// Delete repository
 	ecr("DeleteRepository", map[string]any{
 		"repositoryName": "my-app",
+	})
+}
+
+func dynamoRequest(t *testing.T, addr, action string, params map[string]any) (int, map[string]any) {
+	t.Helper()
+	body, _ := json.Marshal(params)
+	status, respBody := awsRequest(t, addr, "dynamodb", string(body), map[string]string{
+		"X-Amz-Target": "DynamoDB_20120810." + action,
+		"Content-Type":  "application/x-amz-json-1.0",
+	})
+	var result map[string]any
+	json.Unmarshal([]byte(respBody), &result)
+	return status, result
+}
+
+func TestDynamoDBRoundTrip(t *testing.T) {
+	addr, cleanup := startTestServer(t)
+	defer cleanup()
+
+	ddb := func(action string, params map[string]any) map[string]any {
+		t.Helper()
+		status, result := dynamoRequest(t, addr, action, params)
+		if status != 200 {
+			t.Fatalf("%s: status=%d body=%v", action, status, result)
+		}
+		return result
+	}
+
+	// Create table
+	createResp := ddb("CreateTable", map[string]any{
+		"TableName":   "test-table",
+		"BillingMode": "PAY_PER_REQUEST",
+		"KeySchema": []any{
+			map[string]any{"AttributeName": "pk", "KeyType": "HASH"},
+		},
+		"AttributeDefinitions": []any{
+			map[string]any{"AttributeName": "pk", "AttributeType": "S"},
+		},
+	})
+	td := createResp["TableDescription"].(map[string]any)
+	if td["TableStatus"] != "ACTIVE" {
+		t.Errorf("TableStatus = %q", td["TableStatus"])
+	}
+	tableARN := td["TableArn"].(string)
+
+	// Describe table
+	descResp := ddb("DescribeTable", map[string]any{
+		"TableName": "test-table",
+	})
+	table := descResp["Table"].(map[string]any)
+	if table["TableStatus"] != "ACTIVE" {
+		t.Error("describe should return ACTIVE")
+	}
+
+	// DescribeTimeToLive
+	ttlResp := ddb("DescribeTimeToLive", map[string]any{
+		"TableName": "test-table",
+	})
+	ttl := ttlResp["TimeToLiveDescription"].(map[string]any)
+	if ttl["TimeToLiveStatus"] != "DISABLED" {
+		t.Error("TTL should be DISABLED")
+	}
+
+	// DescribeContinuousBackups
+	backupsResp := ddb("DescribeContinuousBackups", map[string]any{
+		"TableName": "test-table",
+	})
+	backups := backupsResp["ContinuousBackupsDescription"].(map[string]any)
+	if backups["ContinuousBackupsStatus"] != "ENABLED" {
+		t.Error("ContinuousBackups should be ENABLED")
+	}
+
+	// Tag
+	ddb("TagResource", map[string]any{
+		"ResourceArn": tableARN,
+		"Tags":        []any{map[string]any{"Key": "env", "Value": "test"}},
+	})
+
+	// List tags
+	tagResp := ddb("ListTagsOfResource", map[string]any{
+		"ResourceArn": tableARN,
+	})
+	tags := tagResp["Tags"].([]any)
+	if len(tags) != 1 {
+		t.Errorf("expected 1 tag, got %d", len(tags))
+	}
+
+	// Delete table
+	ddb("DeleteTable", map[string]any{
+		"TableName": "test-table",
 	})
 }
 
