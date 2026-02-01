@@ -11,4 +11,7 @@ func RegisterAll(reg *core.SchemaRegistry) {
 	RegisterInternetGateway(reg)
 	RegisterElasticAddress(reg)
 	RegisterNATGateway(reg)
+	RegisterLoadBalancer(reg)
+	RegisterTargetGroup(reg)
+	RegisterListener(reg)
 }
