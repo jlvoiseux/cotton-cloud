@@ -248,6 +248,89 @@ func TestEC2SubnetRoundTrip(t *testing.T) {
 	}
 }
 
+func TestEC2NetworkingFlow(t *testing.T) {
+	addr, cleanup := startTestServer(t)
+	defer cleanup()
+
+	// CreateVpc
+	status, body := awsRequest(t, addr, "ec2",
+		"Action=CreateVpc&CidrBlock=10.0.0.0/16",
+		map[string]string{"Content-Type": "application/x-www-form-urlencoded"})
+	if status != 200 {
+		t.Fatalf("CreateVpc status = %d; body: %s", status, body)
+	}
+	vpcID := extractXMLField(body, "vpcId")
+
+	// CreateSubnet
+	status, body = awsRequest(t, addr, "ec2",
+		fmt.Sprintf("Action=CreateSubnet&VpcId=%s&CidrBlock=10.0.1.0/24&AvailabilityZone=us-east-1a", vpcID),
+		map[string]string{"Content-Type": "application/x-www-form-urlencoded"})
+	if status != 200 {
+		t.Fatalf("CreateSubnet status = %d; body: %s", status, body)
+	}
+	subnetID := extractXMLField(body, "subnetId")
+
+	// CreateInternetGateway
+	status, body = awsRequest(t, addr, "ec2",
+		"Action=CreateInternetGateway",
+		map[string]string{"Content-Type": "application/x-www-form-urlencoded"})
+	if status != 200 {
+		t.Fatalf("CreateInternetGateway status = %d; body: %s", status, body)
+	}
+	igwID := extractXMLField(body, "internetGatewayId")
+
+	// AttachInternetGateway
+	status, body = awsRequest(t, addr, "ec2",
+		fmt.Sprintf("Action=AttachInternetGateway&InternetGatewayId=%s&VpcId=%s", igwID, vpcID),
+		map[string]string{"Content-Type": "application/x-www-form-urlencoded"})
+	if status != 200 {
+		t.Fatalf("AttachInternetGateway status = %d; body: %s", status, body)
+	}
+
+	// AllocateAddress
+	status, body = awsRequest(t, addr, "ec2",
+		"Action=AllocateAddress&Domain=vpc",
+		map[string]string{"Content-Type": "application/x-www-form-urlencoded"})
+	if status != 200 {
+		t.Fatalf("AllocateAddress status = %d; body: %s", status, body)
+	}
+	allocID := extractXMLField(body, "allocationId")
+
+	// CreateNatGateway
+	status, body = awsRequest(t, addr, "ec2",
+		fmt.Sprintf("Action=CreateNatGateway&SubnetId=%s&AllocationId=%s", subnetID, allocID),
+		map[string]string{"Content-Type": "application/x-www-form-urlencoded"})
+	if status != 200 {
+		t.Fatalf("CreateNatGateway status = %d; body: %s", status, body)
+	}
+	natID := extractXMLField(body, "natGatewayId")
+	if !strings.Contains(body, "available") {
+		t.Errorf("NAT GW should be available: %s", body)
+	}
+
+	// DescribeNatGateways
+	status, body = awsRequest(t, addr, "ec2",
+		fmt.Sprintf("Action=DescribeNatGateways&NatGatewayId.1=%s", natID),
+		map[string]string{"Content-Type": "application/x-www-form-urlencoded"})
+	if status != 200 {
+		t.Fatalf("DescribeNatGateways status = %d; body: %s", status, body)
+	}
+
+	// Cleanup: NAT GW → EIP → Subnet → detach IGW → IGW → VPC
+	awsRequest(t, addr, "ec2", fmt.Sprintf("Action=DeleteNatGateway&NatGatewayId=%s", natID),
+		map[string]string{"Content-Type": "application/x-www-form-urlencoded"})
+	awsRequest(t, addr, "ec2", fmt.Sprintf("Action=ReleaseAddress&AllocationId=%s", allocID),
+		map[string]string{"Content-Type": "application/x-www-form-urlencoded"})
+	awsRequest(t, addr, "ec2", fmt.Sprintf("Action=DeleteSubnet&SubnetId=%s", subnetID),
+		map[string]string{"Content-Type": "application/x-www-form-urlencoded"})
+	awsRequest(t, addr, "ec2", fmt.Sprintf("Action=DetachInternetGateway&InternetGatewayId=%s&VpcId=%s", igwID, vpcID),
+		map[string]string{"Content-Type": "application/x-www-form-urlencoded"})
+	awsRequest(t, addr, "ec2", fmt.Sprintf("Action=DeleteInternetGateway&InternetGatewayId=%s", igwID),
+		map[string]string{"Content-Type": "application/x-www-form-urlencoded"})
+	awsRequest(t, addr, "ec2", fmt.Sprintf("Action=DeleteVpc&VpcId=%s", vpcID),
+		map[string]string{"Content-Type": "application/x-www-form-urlencoded"})
+}
+
 // extractXMLField extracts the text content of a simple XML element.
 func extractXMLField(xml, field string) string {
 	open := "<" + field + ">"

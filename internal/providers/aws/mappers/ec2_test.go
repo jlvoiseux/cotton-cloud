@@ -242,6 +242,164 @@ func TestDescribeSubnetsWithFilter(t *testing.T) {
 	}
 }
 
+func TestIGWLifecycle(t *testing.T) {
+	m := NewEC2Mapper()
+	store := newTestStore()
+	id := testIdentity()
+
+	// Create VPC
+	vpcResult, _ := m.Handle("CreateVpc", map[string]any{"CidrBlock": "10.0.0.0/16"}, store, id)
+	vpcID := vpcResult.(*CreateVpcResult).VpcId
+
+	// Create IGW
+	igwResult, err := m.Handle("CreateInternetGateway", map[string]any{}, store, id)
+	if err != nil {
+		t.Fatalf("CreateInternetGateway error: %v", err)
+	}
+	igw := igwResult.(*CreateIGWResult)
+	if igw.InternetGatewayId == "" {
+		t.Fatal("IGW ID is empty")
+	}
+	// Should have no attachments initially
+	if len(igw.AttachmentSet.Items) != 0 {
+		t.Errorf("expected 0 attachments, got %d", len(igw.AttachmentSet.Items))
+	}
+
+	// Attach
+	_, err = m.Handle("AttachInternetGateway", map[string]any{
+		"InternetGatewayId": igw.InternetGatewayId,
+		"VpcId":             vpcID,
+	}, store, id)
+	if err != nil {
+		t.Fatalf("AttachInternetGateway error: %v", err)
+	}
+
+	// Describe - should show attachment
+	descResult, _ := m.Handle("DescribeInternetGateways", map[string]any{
+		"InternetGatewayId": igw.InternetGatewayId,
+	}, store, id)
+	igws := descResult.(*DescribeIGWsResult)
+	if len(igws.Items) != 1 {
+		t.Fatalf("expected 1 IGW, got %d", len(igws.Items))
+	}
+	if len(igws.Items[0].AttachmentSet.Items) != 1 {
+		t.Errorf("expected 1 attachment, got %d", len(igws.Items[0].AttachmentSet.Items))
+	}
+
+	// Detach
+	_, err = m.Handle("DetachInternetGateway", map[string]any{
+		"InternetGatewayId": igw.InternetGatewayId,
+		"VpcId":             vpcID,
+	}, store, id)
+	if err != nil {
+		t.Fatalf("DetachInternetGateway error: %v", err)
+	}
+
+	// Delete IGW
+	_, err = m.Handle("DeleteInternetGateway", map[string]any{
+		"InternetGatewayId": igw.InternetGatewayId,
+	}, store, id)
+	if err != nil {
+		t.Fatalf("DeleteInternetGateway error: %v", err)
+	}
+}
+
+func TestEIPLifecycle(t *testing.T) {
+	m := NewEC2Mapper()
+	store := newTestStore()
+	id := testIdentity()
+
+	// Allocate
+	result, err := m.Handle("AllocateAddress", map[string]any{"Domain": "vpc"}, store, id)
+	if err != nil {
+		t.Fatalf("AllocateAddress error: %v", err)
+	}
+	eip := result.(*AllocateAddressResult)
+	if eip.AllocationId == "" {
+		t.Fatal("AllocationId is empty")
+	}
+	if eip.PublicIp == "" {
+		t.Fatal("PublicIp is empty")
+	}
+	if eip.Domain != "vpc" {
+		t.Errorf("Domain = %q, want vpc", eip.Domain)
+	}
+
+	// Describe
+	descResult, err := m.Handle("DescribeAddresses", map[string]any{
+		"AllocationId": eip.AllocationId,
+	}, store, id)
+	if err != nil {
+		t.Fatalf("DescribeAddresses error: %v", err)
+	}
+	addrs := descResult.(*DescribeAddressesResult)
+	if len(addrs.Items) != 1 {
+		t.Fatalf("expected 1 address, got %d", len(addrs.Items))
+	}
+
+	// Release
+	_, err = m.Handle("ReleaseAddress", map[string]any{
+		"AllocationId": eip.AllocationId,
+	}, store, id)
+	if err != nil {
+		t.Fatalf("ReleaseAddress error: %v", err)
+	}
+}
+
+func TestNATGatewayLifecycle(t *testing.T) {
+	m := NewEC2Mapper()
+	store := newTestStore()
+	id := testIdentity()
+
+	// Setup: VPC + Subnet + EIP
+	vpcResult, _ := m.Handle("CreateVpc", map[string]any{"CidrBlock": "10.0.0.0/16"}, store, id)
+	vpcID := vpcResult.(*CreateVpcResult).VpcId
+
+	subResult, _ := m.Handle("CreateSubnet", map[string]any{
+		"VpcId": vpcID, "CidrBlock": "10.0.1.0/24", "AvailabilityZone": "us-east-1a",
+	}, store, id)
+	subnetID := subResult.(*CreateSubnetResult).SubnetId
+
+	eipResult, _ := m.Handle("AllocateAddress", map[string]any{"Domain": "vpc"}, store, id)
+	allocID := eipResult.(*AllocateAddressResult).AllocationId
+
+	// Create NAT GW
+	result, err := m.Handle("CreateNatGateway", map[string]any{
+		"SubnetId":     subnetID,
+		"AllocationId": allocID,
+	}, store, id)
+	if err != nil {
+		t.Fatalf("CreateNatGateway error: %v", err)
+	}
+	nat := result.(*CreateNatGatewayResult)
+	if nat.State != "available" {
+		t.Errorf("State = %q, want available", nat.State)
+	}
+	if nat.NatGatewayId == "" {
+		t.Fatal("NatGatewayId is empty")
+	}
+
+	// Describe
+	descResult, err := m.Handle("DescribeNatGateways", map[string]any{
+		"NatGatewayId": nat.NatGatewayId,
+	}, store, id)
+	if err != nil {
+		t.Fatalf("DescribeNatGateways error: %v", err)
+	}
+	nats := descResult.(*DescribeNatGatewaysResult)
+	if len(nats.Items) != 1 {
+		t.Fatalf("expected 1 NAT GW, got %d", len(nats.Items))
+	}
+
+	// Delete
+	_, err = m.Handle("DeleteNatGateway", map[string]any{
+		"NatGatewayId": nat.NatGatewayId,
+	}, store, id)
+	if err != nil {
+		t.Fatalf("DeleteNatGateway error: %v", err)
+	}
+}
+
 func TestDescribeAvailabilityZones(t *testing.T) {
 	m := NewEC2Mapper()
 	id := testIdentity()

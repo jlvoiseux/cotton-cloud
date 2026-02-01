@@ -40,6 +40,28 @@ func (m *EC2Mapper) Handle(action string, params map[string]any, store *core.Sto
 		return m.deleteSubnet(params, store, identity)
 	case "ModifySubnetAttribute":
 		return m.modifySubnetAttribute(params, store, identity)
+	case "CreateInternetGateway":
+		return m.createInternetGateway(params, store, identity)
+	case "DescribeInternetGateways":
+		return m.describeInternetGateways(params, store, identity)
+	case "DeleteInternetGateway":
+		return m.deleteInternetGateway(params, store, identity)
+	case "AttachInternetGateway":
+		return m.attachInternetGateway(params, store, identity)
+	case "DetachInternetGateway":
+		return m.detachInternetGateway(params, store, identity)
+	case "AllocateAddress":
+		return m.allocateAddress(params, store, identity)
+	case "DescribeAddresses":
+		return m.describeAddresses(params, store, identity)
+	case "ReleaseAddress":
+		return m.releaseAddress(params, store, identity)
+	case "CreateNatGateway":
+		return m.createNatGateway(params, store, identity)
+	case "DescribeNatGateways":
+		return m.describeNatGateways(params, store, identity)
+	case "DeleteNatGateway":
+		return m.deleteNatGateway(params, store, identity)
 	default:
 		return nil, fmt.Errorf("EC2 action not implemented: %s", action)
 	}
@@ -590,4 +612,459 @@ func (m *EC2Mapper) modifySubnetAttribute(params map[string]any, store *core.Sto
 	}
 
 	return nil, nil
+}
+
+// --- CreateInternetGateway ---
+
+type CreateIGWResult struct {
+	XMLName xml.Name `xml:"internetGateway"`
+	IGWItem
+}
+
+type IGWItem struct {
+	InternetGatewayId string       `xml:"internetGatewayId"`
+	AttachmentSet     IGWAttachSet `xml:"attachmentSet"`
+	TagSet            EC2TagSet    `xml:"tagSet"`
+}
+
+type IGWAttachSet struct {
+	Items []IGWAttachment `xml:"item"`
+}
+
+type IGWAttachment struct {
+	VpcId string `xml:"vpcId"`
+	State string `xml:"state"`
+}
+
+func (m *EC2Mapper) createInternetGateway(params map[string]any, store *core.Store, identity *Identity) (*CreateIGWResult, error) {
+	var tags map[string]string
+	if tagSpecs, ok := params["TagSpecification"].([]any); ok {
+		tags = awsutil.ParseTagSpecifications(tagSpecs)
+	}
+
+	r, err := store.Create("internet-gateway", "", map[string]any{})
+	if err != nil {
+		return nil, err
+	}
+
+	if len(tags) > 0 {
+		store.SetTags(r.URN, tags)
+	}
+
+	igwID := awsutil.GenerateIGWID()
+	awsID := awsutil.NewAWSIdentity(identity.AccountID, identity.Region)
+	store.SetProviderID(r.URN, "aws", igwID)
+	store.SetProviderARN(r.URN, "aws", awsID.EC2ARN("internet-gateway", igwID))
+
+	return &CreateIGWResult{IGWItem: buildIGWItem(r, store)}, nil
+}
+
+func buildIGWItem(r *core.Resource, store *core.Store) IGWItem {
+	item := IGWItem{
+		InternetGatewayId: r.ProviderID["aws"],
+	}
+
+	if networkRef, ok := r.Spec["NetworkRef"].(string); ok && networkRef != "" {
+		network, err := store.Get(networkRef)
+		if err == nil {
+			item.AttachmentSet.Items = append(item.AttachmentSet.Items, IGWAttachment{
+				VpcId: network.ProviderID["aws"],
+				State: "available",
+			})
+		}
+	}
+
+	if len(r.Tags) > 0 {
+		for k, v := range r.Tags {
+			item.TagSet.Items = append(item.TagSet.Items, EC2TagItem{Key: k, Value: v})
+		}
+	}
+
+	return item
+}
+
+// --- DescribeInternetGateways ---
+
+type DescribeIGWsResult struct {
+	XMLName xml.Name  `xml:"internetGatewaySet"`
+	Items   []IGWItem `xml:"item"`
+}
+
+func (m *EC2Mapper) describeInternetGateways(params map[string]any, store *core.Store, identity *Identity) (*DescribeIGWsResult, error) {
+	var filters []core.Filter
+
+	if igwIDs, ok := params["InternetGatewayId"].([]any); ok {
+		var values []string
+		for _, v := range igwIDs {
+			if s, ok := v.(string); ok {
+				values = append(values, s)
+			}
+		}
+		if len(values) > 0 {
+			filters = append(filters, core.Filter{Field: "ProviderID.aws", Values: values})
+		}
+	} else if igwID, ok := params["InternetGatewayId"].(string); ok {
+		filters = append(filters, core.Filter{Field: "ProviderID.aws", Values: []string{igwID}})
+	}
+
+	resources := store.FilterResources("internet-gateway", filters)
+
+	result := &DescribeIGWsResult{}
+	for _, r := range resources {
+		result.Items = append(result.Items, buildIGWItem(r, store))
+	}
+	return result, nil
+}
+
+// --- DeleteInternetGateway ---
+
+func (m *EC2Mapper) deleteInternetGateway(params map[string]any, store *core.Store, identity *Identity) (any, error) {
+	igwID, _ := params["InternetGatewayId"].(string)
+	if igwID == "" {
+		return nil, &core.InvalidParameterError{Field: "InternetGatewayId", Message: "InternetGatewayId is required"}
+	}
+
+	r, err := store.GetByProviderID("aws", igwID)
+	if err != nil {
+		return nil, err
+	}
+
+	if err := store.Delete(r.URN); err != nil {
+		return nil, err
+	}
+
+	return nil, nil
+}
+
+// --- AttachInternetGateway ---
+
+func (m *EC2Mapper) attachInternetGateway(params map[string]any, store *core.Store, identity *Identity) (any, error) {
+	igwID, _ := params["InternetGatewayId"].(string)
+	vpcID, _ := params["VpcId"].(string)
+
+	igw, err := store.GetByProviderID("aws", igwID)
+	if err != nil {
+		return nil, err
+	}
+
+	network, err := store.GetByProviderID("aws", vpcID)
+	if err != nil {
+		return nil, err
+	}
+
+	store.Update(igw.URN, map[string]any{"NetworkRef": network.URN})
+	return nil, nil
+}
+
+// --- DetachInternetGateway ---
+
+func (m *EC2Mapper) detachInternetGateway(params map[string]any, store *core.Store, identity *Identity) (any, error) {
+	igwID, _ := params["InternetGatewayId"].(string)
+
+	igw, err := store.GetByProviderID("aws", igwID)
+	if err != nil {
+		return nil, err
+	}
+
+	igw.Spec["NetworkRef"] = ""
+	igw.Status["State"] = "detached"
+	return nil, nil
+}
+
+// --- AllocateAddress ---
+
+type AllocateAddressResult struct {
+	XMLName      xml.Name `xml:"AllocateAddressResponse"`
+	PublicIp     string   `xml:"publicIp"`
+	AllocationId string   `xml:"allocationId"`
+	Domain       string   `xml:"domain"`
+}
+
+func (m *EC2Mapper) allocateAddress(params map[string]any, store *core.Store, identity *Identity) (*AllocateAddressResult, error) {
+	var tags map[string]string
+	if tagSpecs, ok := params["TagSpecification"].([]any); ok {
+		tags = awsutil.ParseTagSpecifications(tagSpecs)
+	}
+
+	r, err := store.Create("elastic-address", "", map[string]any{"Domain": "vpc"})
+	if err != nil {
+		return nil, err
+	}
+
+	if len(tags) > 0 {
+		store.SetTags(r.URN, tags)
+	}
+
+	eipAllocID := awsutil.GenerateEIPAllocID()
+	store.SetProviderID(r.URN, "aws", eipAllocID)
+
+	publicIP, _ := r.Outputs["PublicIP"].(string)
+	return &AllocateAddressResult{
+		PublicIp:     publicIP,
+		AllocationId: eipAllocID,
+		Domain:       "vpc",
+	}, nil
+}
+
+// --- DescribeAddresses ---
+
+type DescribeAddressesResult struct {
+	XMLName xml.Name      `xml:"addressesSet"`
+	Items   []AddressItem `xml:"item"`
+}
+
+type AddressItem struct {
+	PublicIp     string    `xml:"publicIp"`
+	AllocationId string    `xml:"allocationId"`
+	Domain       string    `xml:"domain"`
+	TagSet       EC2TagSet `xml:"tagSet"`
+}
+
+func (m *EC2Mapper) describeAddresses(params map[string]any, store *core.Store, identity *Identity) (*DescribeAddressesResult, error) {
+	var filters []core.Filter
+
+	if allocIDs, ok := params["AllocationId"].([]any); ok {
+		var values []string
+		for _, v := range allocIDs {
+			if s, ok := v.(string); ok {
+				values = append(values, s)
+			}
+		}
+		if len(values) > 0 {
+			filters = append(filters, core.Filter{Field: "ProviderID.aws", Values: values})
+		}
+	} else if allocID, ok := params["AllocationId"].(string); ok {
+		filters = append(filters, core.Filter{Field: "ProviderID.aws", Values: []string{allocID}})
+	}
+
+	resources := store.FilterResources("elastic-address", filters)
+
+	result := &DescribeAddressesResult{}
+	for _, r := range resources {
+		publicIP, _ := r.Outputs["PublicIP"].(string)
+		item := AddressItem{
+			PublicIp:     publicIP,
+			AllocationId: r.ProviderID["aws"],
+			Domain:       "vpc",
+		}
+		if len(r.Tags) > 0 {
+			for k, v := range r.Tags {
+				item.TagSet.Items = append(item.TagSet.Items, EC2TagItem{Key: k, Value: v})
+			}
+		}
+		result.Items = append(result.Items, item)
+	}
+	return result, nil
+}
+
+// --- ReleaseAddress ---
+
+func (m *EC2Mapper) releaseAddress(params map[string]any, store *core.Store, identity *Identity) (any, error) {
+	allocID, _ := params["AllocationId"].(string)
+	if allocID == "" {
+		return nil, &core.InvalidParameterError{Field: "AllocationId", Message: "AllocationId is required"}
+	}
+
+	r, err := store.GetByProviderID("aws", allocID)
+	if err != nil {
+		return nil, err
+	}
+
+	if err := store.Delete(r.URN); err != nil {
+		return nil, err
+	}
+
+	return nil, nil
+}
+
+// --- CreateNatGateway ---
+
+type CreateNatGatewayResult struct {
+	XMLName xml.Name `xml:"natGateway"`
+	NatGWItem
+}
+
+type NatGWItem struct {
+	NatGatewayId         string          `xml:"natGatewayId"`
+	State                string          `xml:"state"`
+	SubnetId             string          `xml:"subnetId"`
+	VpcId                string          `xml:"vpcId"`
+	NatGatewayAddressSet NatGWAddressSet `xml:"natGatewayAddressSet"`
+	TagSet               EC2TagSet       `xml:"tagSet"`
+}
+
+type NatGWAddressSet struct {
+	Items []NatGWAddress `xml:"item"`
+}
+
+type NatGWAddress struct {
+	AllocationId       string `xml:"allocationId"`
+	PublicIp           string `xml:"publicIp"`
+	NetworkInterfaceId string `xml:"networkInterfaceId"`
+}
+
+func (m *EC2Mapper) createNatGateway(params map[string]any, store *core.Store, identity *Identity) (*CreateNatGatewayResult, error) {
+	subnetID, _ := params["SubnetId"].(string)
+	allocID, _ := params["AllocationId"].(string)
+
+	if subnetID == "" {
+		return nil, &core.InvalidParameterError{Field: "SubnetId", Message: "SubnetId is required"}
+	}
+	if allocID == "" {
+		return nil, &core.InvalidParameterError{Field: "AllocationId", Message: "AllocationId is required"}
+	}
+
+	subnet, err := store.GetByProviderID("aws", subnetID)
+	if err != nil {
+		return nil, &core.InvalidParameterError{Field: "SubnetId", Message: "Subnet not found: " + subnetID}
+	}
+
+	eip, err := store.GetByProviderID("aws", allocID)
+	if err != nil {
+		return nil, &core.InvalidParameterError{Field: "AllocationId", Message: "EIP not found: " + allocID}
+	}
+
+	var tags map[string]string
+	if tagSpecs, ok := params["TagSpecification"].([]any); ok {
+		tags = awsutil.ParseTagSpecifications(tagSpecs)
+	}
+
+	r, err := store.Create("nat-gateway", "", map[string]any{
+		"SubnetRef":         subnet.URN,
+		"ElasticAddressRef": eip.URN,
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	if len(tags) > 0 {
+		store.SetTags(r.URN, tags)
+	}
+
+	natID := awsutil.GenerateNATID()
+	awsID := awsutil.NewAWSIdentity(identity.AccountID, identity.Region)
+	store.SetProviderID(r.URN, "aws", natID)
+	store.SetProviderARN(r.URN, "aws", awsID.EC2ARN("natgateway", natID))
+
+	vpcID := resolveVpcID(subnet, store)
+	publicIP, _ := r.Outputs["PublicIP"].(string)
+	eniID, _ := r.Outputs["NetworkInterfaceID"].(string)
+
+	item := NatGWItem{
+		NatGatewayId: natID,
+		State:        "available",
+		SubnetId:     subnetID,
+		VpcId:        vpcID,
+		NatGatewayAddressSet: NatGWAddressSet{
+			Items: []NatGWAddress{{
+				AllocationId:       allocID,
+				PublicIp:           publicIP,
+				NetworkInterfaceId: eniID,
+			}},
+		},
+	}
+
+	if len(r.Tags) > 0 {
+		for k, v := range r.Tags {
+			item.TagSet.Items = append(item.TagSet.Items, EC2TagItem{Key: k, Value: v})
+		}
+	}
+
+	return &CreateNatGatewayResult{NatGWItem: item}, nil
+}
+
+// --- DescribeNatGateways ---
+
+type DescribeNatGatewaysResult struct {
+	XMLName xml.Name    `xml:"natGatewaySet"`
+	Items   []NatGWItem `xml:"item"`
+}
+
+func (m *EC2Mapper) describeNatGateways(params map[string]any, store *core.Store, identity *Identity) (*DescribeNatGatewaysResult, error) {
+	var filters []core.Filter
+
+	if natIDs, ok := params["NatGatewayId"].([]any); ok {
+		var values []string
+		for _, v := range natIDs {
+			if s, ok := v.(string); ok {
+				values = append(values, s)
+			}
+		}
+		if len(values) > 0 {
+			filters = append(filters, core.Filter{Field: "ProviderID.aws", Values: values})
+		}
+	} else if natID, ok := params["NatGatewayId"].(string); ok {
+		filters = append(filters, core.Filter{Field: "ProviderID.aws", Values: []string{natID}})
+	}
+
+	resources := store.FilterResources("nat-gateway", filters)
+
+	result := &DescribeNatGatewaysResult{}
+	for _, r := range resources {
+		subnetRef, _ := r.Spec["SubnetRef"].(string)
+		eipRef, _ := r.Spec["ElasticAddressRef"].(string)
+
+		var subnetID, vpcID, allocID, publicIP string
+		if sub, err := store.Get(subnetRef); err == nil {
+			subnetID = sub.ProviderID["aws"]
+			vpcID = resolveVpcID(sub, store)
+		}
+		if eipRes, err := store.Get(eipRef); err == nil {
+			allocID = eipRes.ProviderID["aws"]
+			if ip, ok := eipRes.Outputs["PublicIP"].(string); ok {
+				publicIP = ip
+			}
+		}
+
+		eniID, _ := r.Outputs["NetworkInterfaceID"].(string)
+		state, _ := r.Status["State"].(string)
+
+		item := NatGWItem{
+			NatGatewayId: r.ProviderID["aws"],
+			State:        state,
+			SubnetId:     subnetID,
+			VpcId:        vpcID,
+			NatGatewayAddressSet: NatGWAddressSet{
+				Items: []NatGWAddress{{
+					AllocationId:       allocID,
+					PublicIp:           publicIP,
+					NetworkInterfaceId: eniID,
+				}},
+			},
+		}
+
+		if len(r.Tags) > 0 {
+			for k, v := range r.Tags {
+				item.TagSet.Items = append(item.TagSet.Items, EC2TagItem{Key: k, Value: v})
+			}
+		}
+
+		result.Items = append(result.Items, item)
+	}
+	return result, nil
+}
+
+// --- DeleteNatGateway ---
+
+type DeleteNatGatewayResult struct {
+	XMLName      xml.Name `xml:"DeleteNatGatewayResponse"`
+	NatGatewayId string   `xml:"natGatewayId"`
+}
+
+func (m *EC2Mapper) deleteNatGateway(params map[string]any, store *core.Store, identity *Identity) (*DeleteNatGatewayResult, error) {
+	natID, _ := params["NatGatewayId"].(string)
+	if natID == "" {
+		return nil, &core.InvalidParameterError{Field: "NatGatewayId", Message: "NatGatewayId is required"}
+	}
+
+	r, err := store.GetByProviderID("aws", natID)
+	if err != nil {
+		return nil, err
+	}
+
+	if err := store.Delete(r.URN); err != nil {
+		return nil, err
+	}
+
+	return &DeleteNatGatewayResult{NatGatewayId: natID}, nil
 }
