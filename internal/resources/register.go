@@ -21,4 +21,6 @@ func RegisterAll(reg *core.SchemaRegistry) {
 	RegisterRole(reg)
 	RegisterPolicy(reg)
 	RegisterPolicyBinding(reg)
+	RegisterBucket(reg)
+	RegisterTable(reg)
 }
