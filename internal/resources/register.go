@@ -14,4 +14,7 @@ func RegisterAll(reg *core.SchemaRegistry) {
 	RegisterLoadBalancer(reg)
 	RegisterTargetGroup(reg)
 	RegisterListener(reg)
+	RegisterContainerCluster(reg)
+	RegisterTaskDefinition(reg)
+	RegisterContainerService(reg)
 }

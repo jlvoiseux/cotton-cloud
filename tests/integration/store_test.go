@@ -255,3 +255,73 @@ func TestNetworkingGraphIntegration(t *testing.T) {
 		t.Errorf("store should be empty, got %d", s.Count())
 	}
 }
+
+func TestComputeNetworkingStackIntegration(t *testing.T) {
+	s := newResourceStore()
+
+	// Build full compute + networking stack
+	net, _ := s.Create("network", "vpc1", map[string]any{"CIDRBlock": "10.0.0.0/16"})
+	sub, _ := s.Create("subnet", "sub1", map[string]any{
+		"NetworkRef": net.URN, "CIDRBlock": "10.0.1.0/24", "AvailabilityZone": "us-east-1a",
+	})
+	sgURN := core.FormatURN("security-group", net.Outputs["DefaultSecurityGroupID"].(string))
+
+	// Identity resources (roles) - need to register them
+	// For now, create task def without role refs
+	cluster, _ := s.Create("container-cluster", "cluster1", map[string]any{"Name": "cluster1"})
+	td, _ := s.Create("task-definition", "td1", map[string]any{
+		"Family":               "web",
+		"ContainerDefinitions": []map[string]any{{"name": "web", "image": "nginx"}},
+	})
+
+	// Verify revision
+	if td.Outputs["Revision"] != 1 {
+		t.Errorf("Revision = %v, want 1", td.Outputs["Revision"])
+	}
+
+	// LB stack
+	sub2, _ := s.Create("subnet", "sub2", map[string]any{
+		"NetworkRef": net.URN, "CIDRBlock": "10.0.2.0/24", "AvailabilityZone": "us-east-1b",
+	})
+	lb, _ := s.Create("load-balancer", "my-lb", map[string]any{
+		"Name":       "my-lb",
+		"SubnetRefs": []string{sub.URN, sub2.URN},
+	})
+	tg, _ := s.Create("target-group", "my-tg", map[string]any{
+		"Name": "my-tg", "Port": 80, "Protocol": "HTTP", "NetworkRef": net.URN,
+	})
+	listener, _ := s.Create("listener", "my-listener", map[string]any{
+		"LoadBalancerRef": lb.URN, "Port": 80, "Protocol": "HTTP",
+		"DefaultActions": []map[string]any{{"Type": "forward"}},
+	})
+
+	// Container service
+	svc, _ := s.Create("container-service", "web-svc", map[string]any{
+		"Name":              "web-svc",
+		"ClusterRef":        cluster.URN,
+		"TaskDefinitionRef": td.URN,
+		"DesiredCount":      2,
+		"SubnetRefs":        []string{sub.URN},
+		"SecurityGroupRefs": []string{sgURN},
+		"TargetGroupRef":    tg.URN,
+	})
+
+	// Verify all outputs populated
+	if svc.Status["State"] != "ACTIVE" {
+		t.Errorf("service State = %v, want ACTIVE", svc.Status["State"])
+	}
+	if cluster.Outputs["RunningTasksCount"] != 0 {
+		t.Errorf("RunningTasksCount = %v, want 0", cluster.Outputs["RunningTasksCount"])
+	}
+
+	// Delete in reverse order
+	for _, urn := range []string{svc.URN, listener.URN, tg.URN, lb.URN, td.URN, cluster.URN, sub2.URN, sub.URN, net.URN} {
+		if err := s.Delete(urn); err != nil {
+			t.Fatalf("Delete %s: %v", urn, err)
+		}
+	}
+
+	if s.Count() != 0 {
+		t.Errorf("store should be empty, got %d", s.Count())
+	}
+}
