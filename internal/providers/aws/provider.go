@@ -56,8 +56,12 @@ func (p *AWSProvider) HTTPHandler(store *core.Store) http.Handler {
 			p.handleQuery(w, r, store, service, requestID, "elbv2")
 		case "sts":
 			p.handleQuery(w, r, store, service, requestID, "sts")
-		case "ecs", "ecr", "dynamodb", "logs", "monitoring", "codebuild", "codedeploy",
-			"codepipeline", "sns", "application-autoscaling":
+		case "monitoring":
+			p.handleQuery(w, r, store, service, requestID, "monitoring")
+		case "sns":
+			p.handleQuery(w, r, store, service, requestID, "sns")
+		case "ecs", "ecr", "dynamodb", "logs", "codebuild", "codedeploy",
+			"codepipeline", "application-autoscaling":
 			p.handleJSON(w, r, store, service, requestID)
 		default:
 			// Try JSON first (X-Amz-Target present)
@@ -107,8 +111,6 @@ func (p *AWSProvider) handleQuery(w http.ResponseWriter, r *http.Request, store 
 	var resp []byte
 	if service == "ec2" {
 		resp, err = protocol.EncodeEC2Response(action, requestID, result)
-	} else if service == "iam" || service == "sts" {
-		resp, err = protocol.EncodeIAMResponse(action, requestID, result)
 	} else {
 		resp, err = protocol.EncodeResultResponse(action, requestID, result)
 	}

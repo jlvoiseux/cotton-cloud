@@ -33,6 +33,9 @@ func startTestServer(t *testing.T) (string, func()) {
 	provider.RegisterMapper("ecr", mappers.NewECRMapper())
 	provider.RegisterMapper("s3", mappers.NewS3Mapper())
 	provider.RegisterMapper("dynamodb", mappers.NewDynamoDBMapper())
+	provider.RegisterMapper("logs", mappers.NewLogsMapper())
+	provider.RegisterMapper("monitoring", mappers.NewCloudWatchMapper())
+	provider.RegisterMapper("sns", mappers.NewSNSMapper())
 
 	ln, err := net.Listen("tcp", ":0")
 	if err != nil {
@@ -1045,6 +1048,104 @@ func TestDynamoDBRoundTrip(t *testing.T) {
 	ddb("DeleteTable", map[string]any{
 		"TableName": "test-table",
 	})
+}
+
+func logsRequest(t *testing.T, addr, action string, params map[string]any) (int, map[string]any) {
+	t.Helper()
+	body, _ := json.Marshal(params)
+	status, respBody := awsRequest(t, addr, "logs", string(body), map[string]string{
+		"X-Amz-Target": "Logs_20140328." + action,
+		"Content-Type":  "application/x-amz-json-1.1",
+	})
+	var result map[string]any
+	json.Unmarshal([]byte(respBody), &result)
+	return status, result
+}
+
+func TestLogsCloudWatchSNSRoundTrip(t *testing.T) {
+	addr, cleanup := startTestServer(t)
+	defer cleanup()
+
+	// === Logs (JSON protocol) ===
+	logs := func(action string, params map[string]any) map[string]any {
+		t.Helper()
+		status, result := logsRequest(t, addr, action, params)
+		if status != 200 {
+			t.Fatalf("Logs %s: status=%d body=%v", action, status, result)
+		}
+		return result
+	}
+
+	// Create log group
+	logs("CreateLogGroup", map[string]any{"logGroupName": "/ecs/test-app"})
+
+	// Describe log groups
+	descLogs := logs("DescribeLogGroups", map[string]any{"logGroupNamePrefix": "/ecs/"})
+	logGroups := descLogs["logGroups"].([]any)
+	if len(logGroups) != 1 {
+		t.Fatalf("expected 1 log group, got %d", len(logGroups))
+	}
+
+	// Set retention
+	logs("PutRetentionPolicy", map[string]any{
+		"logGroupName":    "/ecs/test-app",
+		"retentionInDays": float64(30),
+	})
+
+	// === CloudWatch (Query protocol) ===
+	cw := func(action string, extra string) (int, string) {
+		t.Helper()
+		body := fmt.Sprintf("Action=%s%s", action, extra)
+		return awsRequest(t, addr, "monitoring", body,
+			map[string]string{"Content-Type": "application/x-www-form-urlencoded"})
+	}
+
+	// Create alarm
+	status, body := cw("PutMetricAlarm", "&AlarmName=test-alarm&Namespace=AWS/ECS&MetricName=CPUUtilization&Statistic=Average&Period=60&EvaluationPeriods=2&Threshold=80&ComparisonOperator=GreaterThanThreshold")
+	if status != 200 {
+		t.Fatalf("PutMetricAlarm: status=%d body=%s", status, body)
+	}
+
+	// Describe alarms
+	status, body = cw("DescribeAlarms", "&AlarmNames.member.1=test-alarm")
+	if status != 200 {
+		t.Fatalf("DescribeAlarms: status=%d body=%s", status, body)
+	}
+	if !strings.Contains(body, "test-alarm") {
+		t.Errorf("DescribeAlarms body should contain alarm name: %s", body)
+	}
+
+	// === SNS (Query protocol) ===
+	sns := func(action string, extra string) (int, string) {
+		t.Helper()
+		body := fmt.Sprintf("Action=%s%s", action, extra)
+		return awsRequest(t, addr, "sns", body,
+			map[string]string{"Content-Type": "application/x-www-form-urlencoded"})
+	}
+
+	// Create topic
+	status, body = sns("CreateTopic", "&Name=test-topic")
+	if status != 200 {
+		t.Fatalf("CreateTopic: status=%d body=%s", status, body)
+	}
+	topicArn := extractXMLField(body, "TopicArn")
+	if topicArn == "" {
+		t.Fatal("TopicArn is empty")
+	}
+
+	// Get topic attributes
+	status, body = sns("GetTopicAttributes", "&TopicArn="+topicArn)
+	if status != 200 {
+		t.Fatalf("GetTopicAttributes: status=%d body=%s", status, body)
+	}
+	if !strings.Contains(body, "DisplayName") {
+		t.Errorf("GetTopicAttributes should contain DisplayName: %s", body)
+	}
+
+	// Cleanup
+	logs("DeleteLogGroup", map[string]any{"logGroupName": "/ecs/test-app"})
+	cw("DeleteAlarms", "&AlarmNames.member.1=test-alarm")
+	sns("DeleteTopic", "&TopicArn="+topicArn)
 }
 
 // extractXMLField extracts the text content of a simple XML element.

@@ -41,6 +41,9 @@ func main() {
 	provider.RegisterMapper("ecr", mappers.NewECRMapper())
 	provider.RegisterMapper("s3", mappers.NewS3Mapper())
 	provider.RegisterMapper("dynamodb", mappers.NewDynamoDBMapper())
+	provider.RegisterMapper("logs", mappers.NewLogsMapper())
+	provider.RegisterMapper("monitoring", mappers.NewCloudWatchMapper())
+	provider.RegisterMapper("sns", mappers.NewSNSMapper())
 
 	srv := server.New(store, provider, cfg.AWSPort)
 	if err := srv.Start(); err != nil {
