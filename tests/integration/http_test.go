@@ -31,6 +31,7 @@ func startTestServer(t *testing.T) (string, func()) {
 	provider.RegisterMapper("elbv2", mappers.NewELBv2Mapper())
 	provider.RegisterMapper("ecs", mappers.NewECSMapper())
 	provider.RegisterMapper("ecr", mappers.NewECRMapper())
+	provider.RegisterMapper("s3", mappers.NewS3Mapper())
 
 	ln, err := net.Listen("tcp", ":0")
 	if err != nil {
@@ -105,11 +106,9 @@ func TestECSReturns500ForUnimplemented(t *testing.T) {
 	}
 }
 
-func TestS3Returns501XML(t *testing.T) {
-	addr, cleanup := startTestServer(t)
-	defer cleanup()
-
-	req, _ := http.NewRequest("PUT", addr+"/test-bucket", nil)
+func s3Request(t *testing.T, addr, method, path string) (int, string) {
+	t.Helper()
+	req, _ := http.NewRequest(method, addr+path, nil)
 	req.Header.Set("Authorization", "AWS4-HMAC-SHA256 Credential=AKID/20230101/us-east-1/s3/aws4_request, SignedHeaders=host, Signature=abc")
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
@@ -117,12 +116,125 @@ func TestS3Returns501XML(t *testing.T) {
 	}
 	defer resp.Body.Close()
 	b, _ := io.ReadAll(resp.Body)
+	return resp.StatusCode, string(b)
+}
 
-	if resp.StatusCode != 501 {
-		t.Errorf("status = %d, want 501", resp.StatusCode)
+func TestS3RoundTrip(t *testing.T) {
+	addr, cleanup := startTestServer(t)
+	defer cleanup()
+
+	// Create bucket
+	status, _ := s3Request(t, addr, "PUT", "/test-bucket")
+	if status != 200 {
+		t.Fatalf("PUT /test-bucket: status=%d", status)
 	}
-	if !strings.Contains(string(b), "NotImplemented") {
-		t.Errorf("body should contain NotImplemented: %s", b)
+
+	// Head bucket
+	status, _ = s3Request(t, addr, "HEAD", "/test-bucket")
+	if status != 200 {
+		t.Fatalf("HEAD /test-bucket: status=%d", status)
+	}
+
+	// GetBucketLocation
+	status, body := s3Request(t, addr, "GET", "/test-bucket?location")
+	if status != 200 {
+		t.Fatalf("GET location: status=%d", status)
+	}
+	if !strings.Contains(body, "us-east-1") {
+		t.Errorf("location body: %s", body)
+	}
+
+	// GetBucketAcl
+	status, body = s3Request(t, addr, "GET", "/test-bucket?acl")
+	if status != 200 {
+		t.Fatalf("GET acl: status=%d", status)
+	}
+	if !strings.Contains(body, "FULL_CONTROL") {
+		t.Errorf("acl body: %s", body)
+	}
+
+	// GetBucketPolicy → 404
+	status, body = s3Request(t, addr, "GET", "/test-bucket?policy")
+	if status != 404 {
+		t.Errorf("GET policy: status=%d, want 404", status)
+	}
+	if !strings.Contains(body, "NoSuchBucketPolicy") {
+		t.Errorf("policy body: %s", body)
+	}
+
+	// GetBucketVersioning → 200
+	status, _ = s3Request(t, addr, "GET", "/test-bucket?versioning")
+	if status != 200 {
+		t.Errorf("GET versioning: status=%d, want 200", status)
+	}
+
+	// GetBucketCors → 404
+	status, _ = s3Request(t, addr, "GET", "/test-bucket?cors")
+	if status != 404 {
+		t.Errorf("GET cors: status=%d, want 404", status)
+	}
+
+	// GetBucketLifecycle → 404
+	status, _ = s3Request(t, addr, "GET", "/test-bucket?lifecycle")
+	if status != 404 {
+		t.Errorf("GET lifecycle: status=%d, want 404", status)
+	}
+
+	// GetBucketLogging → 200
+	status, _ = s3Request(t, addr, "GET", "/test-bucket?logging")
+	if status != 200 {
+		t.Errorf("GET logging: status=%d, want 200", status)
+	}
+
+	// GetBucketReplication → 404
+	status, _ = s3Request(t, addr, "GET", "/test-bucket?replication")
+	if status != 404 {
+		t.Errorf("GET replication: status=%d, want 404", status)
+	}
+
+	// GetBucketEncryption → 404
+	status, _ = s3Request(t, addr, "GET", "/test-bucket?encryption")
+	if status != 404 {
+		t.Errorf("GET encryption: status=%d, want 404", status)
+	}
+
+	// GetBucketTagging → 404
+	status, _ = s3Request(t, addr, "GET", "/test-bucket?tagging")
+	if status != 404 {
+		t.Errorf("GET tagging: status=%d, want 404", status)
+	}
+
+	// GetBucketRequestPayment → 200
+	status, body = s3Request(t, addr, "GET", "/test-bucket?requestPayment")
+	if status != 200 {
+		t.Errorf("GET requestPayment: status=%d, want 200", status)
+	}
+	if !strings.Contains(body, "BucketOwner") {
+		t.Errorf("requestPayment body: %s", body)
+	}
+
+	// GetBucketAccelerate → 200
+	status, _ = s3Request(t, addr, "GET", "/test-bucket?accelerate")
+	if status != 200 {
+		t.Errorf("GET accelerate: status=%d, want 200", status)
+	}
+
+	// GetBucketObjectLock → 404
+	status, _ = s3Request(t, addr, "GET", "/test-bucket?object-lock")
+	if status != 404 {
+		t.Errorf("GET object-lock: status=%d, want 404", status)
+	}
+
+	// Delete bucket
+	status, _ = s3Request(t, addr, "DELETE", "/test-bucket")
+	if status != 200 {
+		t.Errorf("DELETE /test-bucket: status=%d", status)
+	}
+
+	// Head after delete → 404
+	status, _ = s3Request(t, addr, "HEAD", "/test-bucket")
+	if status != 404 {
+		t.Errorf("HEAD after delete: status=%d, want 404", status)
 	}
 }
 

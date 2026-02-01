@@ -174,6 +174,10 @@ func (p *AWSProvider) handleS3(w http.ResponseWriter, r *http.Request, store *co
 
 	result, err := mapper.Handle(s3req.Action, params, store, p.mapperID)
 	if err != nil {
+		if s3Err, ok := err.(*mappers.S3Error); ok {
+			protocol.EncodeS3Error(w, s3Err.StatusCode, s3Err.Code, s3Err.Message, requestID, s3req.Bucket, s3req.Key)
+			return
+		}
 		awsErr := MapCoreError(err, "s3")
 		protocol.EncodeS3Error(w, awsErr.StatusCode, awsErr.Code, awsErr.Message, requestID, s3req.Bucket, s3req.Key)
 		return
