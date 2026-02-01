@@ -4,12 +4,12 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
-	"net/http"
 	"os"
 	"os/signal"
 	"syscall"
 
 	"github.com/jlvoiseux/cotton_cloud/internal/core"
+	awsprovider "github.com/jlvoiseux/cotton_cloud/internal/providers/aws"
 	"github.com/jlvoiseux/cotton_cloud/internal/resources"
 	"github.com/jlvoiseux/cotton_cloud/internal/server"
 )
@@ -31,8 +31,7 @@ func main() {
 	resources.RegisterAll(reg)
 	store := core.NewStore(reg)
 
-	// For now, use a stub provider that returns 404 for everything
-	provider := &stubProvider{}
+	provider := awsprovider.NewAWSProvider(cfg.AccountID, cfg.Region)
 
 	srv := server.New(store, provider, cfg.AWSPort)
 	if err := srv.Start(); err != nil {
@@ -42,7 +41,6 @@ func main() {
 
 	slog.Info("cotton_cloud ready", "port", cfg.AWSPort)
 
-	// Wait for signal
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 	<-ctx.Done()
@@ -64,14 +62,4 @@ func setupLogging(level string) {
 		lvl = slog.LevelInfo
 	}
 	slog.SetDefault(slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: lvl})))
-}
-
-type stubProvider struct{}
-
-func (p *stubProvider) Name() string { return "stub" }
-
-func (p *stubProvider) HTTPHandler(store *core.Store) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		http.NotFound(w, r)
-	})
 }
