@@ -2,6 +2,7 @@ package integration
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net"
@@ -28,6 +29,7 @@ func startTestServer(t *testing.T) (string, func()) {
 	provider.RegisterMapper("ec2", mappers.NewEC2Mapper())
 	provider.RegisterMapper("iam", mappers.NewIAMMapper())
 	provider.RegisterMapper("elbv2", mappers.NewELBv2Mapper())
+	provider.RegisterMapper("ecs", mappers.NewECSMapper())
 
 	ln, err := net.Listen("tcp", ":0")
 	if err != nil {
@@ -84,21 +86,21 @@ func TestEC2Returns501XML(t *testing.T) {
 	}
 }
 
-func TestECSReturns501JSON(t *testing.T) {
+func TestECSReturns500ForUnimplemented(t *testing.T) {
 	addr, cleanup := startTestServer(t)
 	defer cleanup()
 
 	status, body := awsRequest(t, addr, "ecs", "{}",
 		map[string]string{
-			"X-Amz-Target": "AmazonEC2ContainerServiceV20141113.CreateCluster",
+			"X-Amz-Target": "AmazonEC2ContainerServiceV20141113.ListTasks",
 			"Content-Type":  "application/x-amz-json-1.1",
 		})
 
-	if status != 501 {
-		t.Errorf("status = %d, want 501", status)
+	if status != 500 {
+		t.Errorf("status = %d, want 500", status)
 	}
-	if !strings.Contains(body, "NotImplemented") {
-		t.Errorf("body should contain NotImplemented: %s", body)
+	if !strings.Contains(body, "InternalError") {
+		t.Errorf("body should contain InternalError: %s", body)
 	}
 }
 
@@ -638,6 +640,131 @@ func TestELBv2RoundTrip(t *testing.T) {
 	ec2(fmt.Sprintf("Action=DeleteSubnet&SubnetId=%s", sub1ID))
 	ec2(fmt.Sprintf("Action=DeleteSubnet&SubnetId=%s", sub2ID))
 	ec2(fmt.Sprintf("Action=DeleteVpc&VpcId=%s", vpcID))
+}
+
+func ecsRequest(t *testing.T, addr, action string, params map[string]any) (int, map[string]any) {
+	t.Helper()
+	body, _ := json.Marshal(params)
+	status, respBody := awsRequest(t, addr, "ecs", string(body), map[string]string{
+		"X-Amz-Target": "AmazonEC2ContainerServiceV20141113." + action,
+		"Content-Type":  "application/x-amz-json-1.1",
+	})
+	var result map[string]any
+	json.Unmarshal([]byte(respBody), &result)
+	return status, result
+}
+
+func TestECSRoundTrip(t *testing.T) {
+	addr, cleanup := startTestServer(t)
+	defer cleanup()
+
+	ecs := func(action string, params map[string]any) map[string]any {
+		t.Helper()
+		status, result := ecsRequest(t, addr, action, params)
+		if status != 200 {
+			t.Fatalf("%s: status=%d body=%v", action, status, result)
+		}
+		return result
+	}
+
+	// Create cluster
+	clusterResp := ecs("CreateCluster", map[string]any{
+		"clusterName": "test-cluster",
+	})
+	cluster := clusterResp["cluster"].(map[string]any)
+	clusterARN := cluster["clusterArn"].(string)
+	if !strings.Contains(clusterARN, "cluster/test-cluster") {
+		t.Errorf("cluster ARN: %q", clusterARN)
+	}
+
+	// Register task definition
+	tdResp := ecs("RegisterTaskDefinition", map[string]any{
+		"family": "web-app",
+		"cpu":    "256",
+		"memory": "512",
+		"containerDefinitions": []any{
+			map[string]any{
+				"name":  "web",
+				"image": "nginx:latest",
+				"portMappings": []any{
+					map[string]any{"containerPort": 80, "protocol": "tcp"},
+				},
+			},
+		},
+		"requiresCompatibilities": []any{"FARGATE"},
+		"networkMode":             "awsvpc",
+	})
+	td := tdResp["taskDefinition"].(map[string]any)
+	tdARN := td["taskDefinitionArn"].(string)
+	if !strings.Contains(tdARN, "task-definition/web-app:1") {
+		t.Errorf("task def ARN: %q", tdARN)
+	}
+	if td["family"] != "web-app" {
+		t.Errorf("family = %q", td["family"])
+	}
+
+	// Describe task definition
+	descTDResp := ecs("DescribeTaskDefinition", map[string]any{
+		"taskDefinition": "web-app:1",
+	})
+	descTD := descTDResp["taskDefinition"].(map[string]any)
+	if descTD["family"] != "web-app" {
+		t.Errorf("describe family = %q", descTD["family"])
+	}
+
+	// Create service
+	svcResp := ecs("CreateService", map[string]any{
+		"cluster":        clusterARN,
+		"serviceName":    "web-svc",
+		"taskDefinition": tdARN,
+		"desiredCount":   float64(1),
+		"launchType":     "FARGATE",
+	})
+	svc := svcResp["service"].(map[string]any)
+	if svc["serviceName"] != "web-svc" {
+		t.Errorf("serviceName = %q", svc["serviceName"])
+	}
+	if svc["status"] != "ACTIVE" {
+		t.Errorf("status = %q", svc["status"])
+	}
+	deployments := svc["deployments"].([]any)
+	if len(deployments) != 1 {
+		t.Fatalf("expected 1 deployment, got %d", len(deployments))
+	}
+	dep := deployments[0].(map[string]any)
+	if dep["status"] != "PRIMARY" {
+		t.Errorf("deployment status = %q", dep["status"])
+	}
+
+	// Describe services
+	descSvcResp := ecs("DescribeServices", map[string]any{
+		"cluster":  clusterARN,
+		"services": []any{"web-svc"},
+	})
+	services := descSvcResp["services"].([]any)
+	if len(services) != 1 {
+		t.Fatalf("expected 1 service, got %d", len(services))
+	}
+
+	// Delete service
+	ecs("DeleteService", map[string]any{
+		"cluster": clusterARN,
+		"service": "web-svc",
+	})
+
+	// Deregister task definition
+	ecs("DeregisterTaskDefinition", map[string]any{
+		"taskDefinition": tdARN,
+	})
+
+	// Delete cluster
+	delResp := ecs("DeleteCluster", map[string]any{
+		"cluster": clusterARN,
+	})
+	delCluster := delResp["cluster"].(map[string]any)
+	if delCluster["status"] != "INACTIVE" {
+		t.Errorf("deleted cluster status = %q", delCluster["status"])
+	}
 }
 
 // extractXMLField extracts the text content of a simple XML element.
