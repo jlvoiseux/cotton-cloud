@@ -8,4 +8,7 @@ func RegisterAll(reg *core.SchemaRegistry) {
 	RegisterRouteTable(reg)
 	RegisterRouteTableAssociation(reg)
 	RegisterSecurityGroup(reg)
+	RegisterInternetGateway(reg)
+	RegisterElasticAddress(reg)
+	RegisterNATGateway(reg)
 }
