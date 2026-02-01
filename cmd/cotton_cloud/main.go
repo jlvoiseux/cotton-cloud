@@ -1,13 +1,77 @@
 package main
 
 import (
+	"context"
 	"fmt"
+	"log/slog"
+	"net/http"
 	"os"
+	"os/signal"
+	"syscall"
+
+	"github.com/jlvoiseux/cotton_cloud/internal/core"
+	"github.com/jlvoiseux/cotton_cloud/internal/resources"
+	"github.com/jlvoiseux/cotton_cloud/internal/server"
 )
 
 const Version = "0.1.0"
 
 func main() {
-	fmt.Printf("cotton_cloud %s\n", Version)
-	os.Exit(0)
+	cfg, err := core.ParseConfig(os.Args[1:])
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "error: %v\n", err)
+		os.Exit(1)
+	}
+
+	setupLogging(cfg.LogLevel)
+
+	slog.Info("cotton_cloud starting", "version", Version)
+
+	reg := core.NewSchemaRegistry()
+	resources.RegisterAll(reg)
+	store := core.NewStore(reg)
+
+	// For now, use a stub provider that returns 404 for everything
+	provider := &stubProvider{}
+
+	srv := server.New(store, provider, cfg.AWSPort)
+	if err := srv.Start(); err != nil {
+		slog.Error("failed to start server", "error", err)
+		os.Exit(1)
+	}
+
+	slog.Info("cotton_cloud ready", "port", cfg.AWSPort)
+
+	// Wait for signal
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+	<-ctx.Done()
+
+	slog.Info("shutting down")
+	srv.Shutdown(context.Background())
+}
+
+func setupLogging(level string) {
+	var lvl slog.Level
+	switch level {
+	case "debug":
+		lvl = slog.LevelDebug
+	case "warn":
+		lvl = slog.LevelWarn
+	case "error":
+		lvl = slog.LevelError
+	default:
+		lvl = slog.LevelInfo
+	}
+	slog.SetDefault(slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: lvl})))
+}
+
+type stubProvider struct{}
+
+func (p *stubProvider) Name() string { return "stub" }
+
+func (p *stubProvider) HTTPHandler(store *core.Store) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.NotFound(w, r)
+	})
 }
