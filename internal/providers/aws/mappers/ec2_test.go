@@ -400,6 +400,130 @@ func TestNATGatewayLifecycle(t *testing.T) {
 	}
 }
 
+func TestDescribeRouteTablesMainFilter(t *testing.T) {
+	m := NewEC2Mapper()
+	store := newTestStore()
+	id := testIdentity()
+
+	// Create VPC - this auto-creates default RT
+	vpcResult, _ := m.Handle("CreateVpc", map[string]any{"CidrBlock": "10.0.0.0/16"}, store, id)
+	vpcID := vpcResult.(*CreateVpcResult).VpcId
+
+	// DescribeRouteTables with association.main=true and vpc-id filter
+	descResult, err := m.Handle("DescribeRouteTables", map[string]any{
+		"Filter": []any{
+			map[string]any{"Name": "association.main", "Value": []any{"true"}},
+			map[string]any{"Name": "vpc-id", "Value": []any{vpcID}},
+		},
+	}, store, id)
+	if err != nil {
+		t.Fatalf("DescribeRouteTables error: %v", err)
+	}
+	rts := descResult.(*DescribeRouteTablesResult)
+	if len(rts.Items) != 1 {
+		t.Fatalf("expected 1 default RT, got %d", len(rts.Items))
+	}
+	if rts.Items[0].VpcId != vpcID {
+		t.Errorf("VpcId = %q, want %q", rts.Items[0].VpcId, vpcID)
+	}
+	// Should have a main association
+	hasMain := false
+	for _, a := range rts.Items[0].AssociationSet.Items {
+		if a.Main {
+			hasMain = true
+		}
+	}
+	if !hasMain {
+		t.Error("default RT should have main association")
+	}
+}
+
+func TestCreateRouteWithIGW(t *testing.T) {
+	m := NewEC2Mapper()
+	store := newTestStore()
+	id := testIdentity()
+
+	vpcResult, _ := m.Handle("CreateVpc", map[string]any{"CidrBlock": "10.0.0.0/16"}, store, id)
+	vpcID := vpcResult.(*CreateVpcResult).VpcId
+
+	igwResult, _ := m.Handle("CreateInternetGateway", map[string]any{}, store, id)
+	igwID := igwResult.(*CreateIGWResult).InternetGatewayId
+
+	m.Handle("AttachInternetGateway", map[string]any{"InternetGatewayId": igwID, "VpcId": vpcID}, store, id)
+
+	rtResult, _ := m.Handle("CreateRouteTable", map[string]any{"VpcId": vpcID}, store, id)
+	rtbID := rtResult.(*CreateRouteTableResult).RouteTableId
+
+	_, err := m.Handle("CreateRoute", map[string]any{
+		"RouteTableId":         rtbID,
+		"DestinationCidrBlock": "0.0.0.0/0",
+		"GatewayId":            igwID,
+	}, store, id)
+	if err != nil {
+		t.Fatalf("CreateRoute error: %v", err)
+	}
+
+	// Describe to verify route
+	descResult, _ := m.Handle("DescribeRouteTables", map[string]any{"RouteTableId": rtbID}, store, id)
+	rts := descResult.(*DescribeRouteTablesResult)
+	if len(rts.Items) != 1 {
+		t.Fatalf("expected 1 RT, got %d", len(rts.Items))
+	}
+	foundIGWRoute := false
+	for _, route := range rts.Items[0].RouteSet.Items {
+		if route.DestinationCidrBlock == "0.0.0.0/0" && route.GatewayId == igwID {
+			foundIGWRoute = true
+		}
+	}
+	if !foundIGWRoute {
+		t.Error("expected route to IGW")
+	}
+}
+
+func TestAssociateDisassociateRouteTable(t *testing.T) {
+	m := NewEC2Mapper()
+	store := newTestStore()
+	id := testIdentity()
+
+	vpcResult, _ := m.Handle("CreateVpc", map[string]any{"CidrBlock": "10.0.0.0/16"}, store, id)
+	vpcID := vpcResult.(*CreateVpcResult).VpcId
+
+	subResult, _ := m.Handle("CreateSubnet", map[string]any{
+		"VpcId": vpcID, "CidrBlock": "10.0.1.0/24", "AvailabilityZone": "us-east-1a",
+	}, store, id)
+	subnetID := subResult.(*CreateSubnetResult).SubnetId
+
+	rtResult, _ := m.Handle("CreateRouteTable", map[string]any{"VpcId": vpcID}, store, id)
+	rtbID := rtResult.(*CreateRouteTableResult).RouteTableId
+
+	// Associate
+	assocResult, err := m.Handle("AssociateRouteTable", map[string]any{
+		"RouteTableId": rtbID,
+		"SubnetId":     subnetID,
+	}, store, id)
+	if err != nil {
+		t.Fatalf("AssociateRouteTable error: %v", err)
+	}
+	assocID := assocResult.(*AssociateRouteTableResult).AssociationId
+	if assocID == "" {
+		t.Fatal("AssociationId is empty")
+	}
+
+	// Disassociate
+	_, err = m.Handle("DisassociateRouteTable", map[string]any{
+		"AssociationId": assocID,
+	}, store, id)
+	if err != nil {
+		t.Fatalf("DisassociateRouteTable error: %v", err)
+	}
+
+	// Verify RTA deleted
+	rtas := store.List("route-table-association")
+	if len(rtas) != 0 {
+		t.Errorf("expected 0 RTAs, got %d", len(rtas))
+	}
+}
+
 func TestDescribeAvailabilityZones(t *testing.T) {
 	m := NewEC2Mapper()
 	id := testIdentity()

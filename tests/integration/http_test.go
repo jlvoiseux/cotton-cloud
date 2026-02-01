@@ -331,6 +331,97 @@ func TestEC2NetworkingFlow(t *testing.T) {
 		map[string]string{"Content-Type": "application/x-www-form-urlencoded"})
 }
 
+func TestEC2RouteTableFlow(t *testing.T) {
+	addr, cleanup := startTestServer(t)
+	defer cleanup()
+
+	// CreateVpc
+	status, body := awsRequest(t, addr, "ec2",
+		"Action=CreateVpc&CidrBlock=10.0.0.0/16",
+		map[string]string{"Content-Type": "application/x-www-form-urlencoded"})
+	if status != 200 {
+		t.Fatalf("CreateVpc status = %d; body: %s", status, body)
+	}
+	vpcID := extractXMLField(body, "vpcId")
+
+	// Describe default RT via main filter
+	status, body = awsRequest(t, addr, "ec2",
+		fmt.Sprintf("Action=DescribeRouteTables&Filter.1.Name=association.main&Filter.1.Value.1=true&Filter.2.Name=vpc-id&Filter.2.Value.1=%s", vpcID),
+		map[string]string{"Content-Type": "application/x-www-form-urlencoded"})
+	if status != 200 {
+		t.Fatalf("DescribeRouteTables status = %d; body: %s", status, body)
+	}
+	if !strings.Contains(body, "routeTableId") {
+		t.Errorf("should contain routeTableId: %s", body)
+	}
+
+	// Create subnet for association
+	status, body = awsRequest(t, addr, "ec2",
+		fmt.Sprintf("Action=CreateSubnet&VpcId=%s&CidrBlock=10.0.1.0/24&AvailabilityZone=us-east-1a", vpcID),
+		map[string]string{"Content-Type": "application/x-www-form-urlencoded"})
+	if status != 200 {
+		t.Fatalf("CreateSubnet status = %d; body: %s", status, body)
+	}
+	subnetID := extractXMLField(body, "subnetId")
+
+	// Create IGW for route
+	status, body = awsRequest(t, addr, "ec2",
+		"Action=CreateInternetGateway",
+		map[string]string{"Content-Type": "application/x-www-form-urlencoded"})
+	if status != 200 {
+		t.Fatalf("CreateInternetGateway status = %d; body: %s", status, body)
+	}
+	igwID := extractXMLField(body, "internetGatewayId")
+	awsRequest(t, addr, "ec2", fmt.Sprintf("Action=AttachInternetGateway&InternetGatewayId=%s&VpcId=%s", igwID, vpcID),
+		map[string]string{"Content-Type": "application/x-www-form-urlencoded"})
+
+	// Create custom RT
+	status, body = awsRequest(t, addr, "ec2",
+		fmt.Sprintf("Action=CreateRouteTable&VpcId=%s", vpcID),
+		map[string]string{"Content-Type": "application/x-www-form-urlencoded"})
+	if status != 200 {
+		t.Fatalf("CreateRouteTable status = %d; body: %s", status, body)
+	}
+	rtbID := extractXMLField(body, "routeTableId")
+
+	// Add route
+	status, body = awsRequest(t, addr, "ec2",
+		fmt.Sprintf("Action=CreateRoute&RouteTableId=%s&DestinationCidrBlock=0.0.0.0/0&GatewayId=%s", rtbID, igwID),
+		map[string]string{"Content-Type": "application/x-www-form-urlencoded"})
+	if status != 200 {
+		t.Fatalf("CreateRoute status = %d; body: %s", status, body)
+	}
+
+	// Associate
+	status, body = awsRequest(t, addr, "ec2",
+		fmt.Sprintf("Action=AssociateRouteTable&RouteTableId=%s&SubnetId=%s", rtbID, subnetID),
+		map[string]string{"Content-Type": "application/x-www-form-urlencoded"})
+	if status != 200 {
+		t.Fatalf("AssociateRouteTable status = %d; body: %s", status, body)
+	}
+	assocID := extractXMLField(body, "associationId")
+
+	// Disassociate
+	status, body = awsRequest(t, addr, "ec2",
+		fmt.Sprintf("Action=DisassociateRouteTable&AssociationId=%s", assocID),
+		map[string]string{"Content-Type": "application/x-www-form-urlencoded"})
+	if status != 200 {
+		t.Fatalf("DisassociateRouteTable status = %d; body: %s", status, body)
+	}
+
+	// Cleanup
+	awsRequest(t, addr, "ec2", fmt.Sprintf("Action=DeleteRouteTable&RouteTableId=%s", rtbID),
+		map[string]string{"Content-Type": "application/x-www-form-urlencoded"})
+	awsRequest(t, addr, "ec2", fmt.Sprintf("Action=DeleteSubnet&SubnetId=%s", subnetID),
+		map[string]string{"Content-Type": "application/x-www-form-urlencoded"})
+	awsRequest(t, addr, "ec2", fmt.Sprintf("Action=DetachInternetGateway&InternetGatewayId=%s&VpcId=%s", igwID, vpcID),
+		map[string]string{"Content-Type": "application/x-www-form-urlencoded"})
+	awsRequest(t, addr, "ec2", fmt.Sprintf("Action=DeleteInternetGateway&InternetGatewayId=%s", igwID),
+		map[string]string{"Content-Type": "application/x-www-form-urlencoded"})
+	awsRequest(t, addr, "ec2", fmt.Sprintf("Action=DeleteVpc&VpcId=%s", vpcID),
+		map[string]string{"Content-Type": "application/x-www-form-urlencoded"})
+}
+
 // extractXMLField extracts the text content of a simple XML element.
 func extractXMLField(xml, field string) string {
 	open := "<" + field + ">"

@@ -12,6 +12,11 @@ var ec2FilterMapping = map[string]map[string]string{
 		"state":      "Status.State",
 		"tag:Name":   "Tags.Name",
 	},
+	"route-table": {
+		"route-table-id": "ProviderID.aws",
+		"vpc-id":         "ProviderID.aws", // handled specially for RT
+		"tag:Name":       "Tags.Name",
+	},
 	"subnet": {
 		"vpc-id":            "ProviderID.aws", // will be resolved via network lookup
 		"subnet-id":         "ProviderID.aws",

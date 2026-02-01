@@ -62,6 +62,22 @@ func (m *EC2Mapper) Handle(action string, params map[string]any, store *core.Sto
 		return m.describeNatGateways(params, store, identity)
 	case "DeleteNatGateway":
 		return m.deleteNatGateway(params, store, identity)
+	case "CreateRouteTable":
+		return m.createRouteTable(params, store, identity)
+	case "DescribeRouteTables":
+		return m.describeRouteTables(params, store, identity)
+	case "DeleteRouteTable":
+		return m.deleteRouteTable(params, store, identity)
+	case "CreateRoute":
+		return m.createRoute(params, store, identity)
+	case "ReplaceRoute":
+		return m.replaceRoute(params, store, identity)
+	case "AssociateRouteTable":
+		return m.associateRouteTable(params, store, identity)
+	case "DisassociateRouteTable":
+		return m.disassociateRouteTable(params, store, identity)
+	case "ReplaceRouteTableAssociation":
+		return m.replaceRouteTableAssociation(params, store, identity)
 	default:
 		return nil, fmt.Errorf("EC2 action not implemented: %s", action)
 	}
@@ -1067,4 +1083,441 @@ func (m *EC2Mapper) deleteNatGateway(params map[string]any, store *core.Store, i
 	}
 
 	return &DeleteNatGatewayResult{NatGatewayId: natID}, nil
+}
+
+// --- CreateRouteTable ---
+
+type CreateRouteTableResult struct {
+	XMLName xml.Name `xml:"routeTable"`
+	RouteTableItem
+}
+
+type RouteTableItem struct {
+	RouteTableId   string              `xml:"routeTableId"`
+	VpcId          string              `xml:"vpcId"`
+	RouteSet       RouteSet            `xml:"routeSet"`
+	AssociationSet RTAssociationSet    `xml:"associationSet"`
+	TagSet         EC2TagSet           `xml:"tagSet"`
+}
+
+type RouteSet struct {
+	Items []RouteItem `xml:"item"`
+}
+
+type RouteItem struct {
+	DestinationCidrBlock string `xml:"destinationCidrBlock"`
+	GatewayId            string `xml:"gatewayId,omitempty"`
+	NatGatewayId         string `xml:"natGatewayId,omitempty"`
+	State                string `xml:"state"`
+	Origin               string `xml:"origin"`
+}
+
+type RTAssociationSet struct {
+	Items []RTAssociationItem `xml:"item"`
+}
+
+type RTAssociationItem struct {
+	RouteTableAssociationId string `xml:"routeTableAssociationId"`
+	RouteTableId            string `xml:"routeTableId"`
+	SubnetId                string `xml:"subnetId,omitempty"`
+	Main                    bool   `xml:"main"`
+}
+
+func (m *EC2Mapper) createRouteTable(params map[string]any, store *core.Store, identity *Identity) (*CreateRouteTableResult, error) {
+	vpcID, _ := params["VpcId"].(string)
+	if vpcID == "" {
+		return nil, &core.InvalidParameterError{Field: "VpcId", Message: "VpcId is required"}
+	}
+
+	network, err := store.GetByProviderID("aws", vpcID)
+	if err != nil {
+		return nil, &core.InvalidParameterError{Field: "VpcId", Message: "VPC not found: " + vpcID}
+	}
+
+	var tags map[string]string
+	if tagSpecs, ok := params["TagSpecification"].([]any); ok {
+		tags = awsutil.ParseTagSpecifications(tagSpecs)
+	}
+
+	r, err := store.Create("route-table", "", map[string]any{
+		"NetworkRef": network.URN,
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	if len(tags) > 0 {
+		store.SetTags(r.URN, tags)
+	}
+
+	rtbID := awsutil.GenerateRTBID()
+	awsID := awsutil.NewAWSIdentity(identity.AccountID, identity.Region)
+	store.SetProviderID(r.URN, "aws", rtbID)
+	store.SetProviderARN(r.URN, "aws", awsID.EC2ARN("route-table", rtbID))
+
+	return &CreateRouteTableResult{RouteTableItem: buildRouteTableItem(r, vpcID, store, identity)}, nil
+}
+
+func buildRouteTableItem(r *core.Resource, vpcID string, store *core.Store, identity *Identity) RouteTableItem {
+	item := RouteTableItem{
+		RouteTableId: r.ProviderID["aws"],
+		VpcId:        vpcID,
+	}
+
+	// Build routes
+	if routes, ok := r.Spec["Routes"].([]map[string]any); ok {
+		for _, route := range routes {
+			ri := RouteItem{
+				State:  "active",
+				Origin: "CreateRoute",
+			}
+			if dest, ok := route["DestinationCidrBlock"].(string); ok {
+				ri.DestinationCidrBlock = dest
+			}
+			if gwURN, ok := route["GatewayRef"].(string); ok {
+				if gw, err := store.Get(gwURN); err == nil {
+					ri.GatewayId = gw.ProviderID["aws"]
+				}
+			}
+			if natURN, ok := route["NatGatewayRef"].(string); ok {
+				if nat, err := store.Get(natURN); err == nil {
+					ri.NatGatewayId = nat.ProviderID["aws"]
+				}
+			}
+			item.RouteSet.Items = append(item.RouteSet.Items, ri)
+		}
+	}
+
+	// Add local route
+	if networkRef, ok := r.Spec["NetworkRef"].(string); ok {
+		if network, err := store.Get(networkRef); err == nil {
+			if cidr, ok := network.Spec["CIDRBlock"].(string); ok {
+				item.RouteSet.Items = append([]RouteItem{{
+					DestinationCidrBlock: cidr,
+					GatewayId:            "local",
+					State:                "active",
+					Origin:               "CreateRouteTable",
+				}}, item.RouteSet.Items...)
+			}
+		}
+	}
+
+	// Build associations
+	isDefault, _ := r.Spec["IsDefault"].(bool)
+	if isDefault {
+		// Default RT has a main association
+		assocID := awsutil.GenerateRTBAssocID()
+		item.AssociationSet.Items = append(item.AssociationSet.Items, RTAssociationItem{
+			RouteTableAssociationId: assocID,
+			RouteTableId:            r.ProviderID["aws"],
+			Main:                    true,
+		})
+	}
+
+	// Find explicit associations
+	rtas := store.List("route-table-association")
+	for _, rta := range rtas {
+		if rtRef, ok := rta.Spec["RouteTableRef"].(string); ok && rtRef == r.URN {
+			assocItem := RTAssociationItem{
+				RouteTableAssociationId: rta.ProviderID["aws"],
+				RouteTableId:            r.ProviderID["aws"],
+				Main:                    false,
+			}
+			if subRef, ok := rta.Spec["SubnetRef"].(string); ok {
+				if sub, err := store.Get(subRef); err == nil {
+					assocItem.SubnetId = sub.ProviderID["aws"]
+				}
+			}
+			item.AssociationSet.Items = append(item.AssociationSet.Items, assocItem)
+		}
+	}
+
+	if len(r.Tags) > 0 {
+		for k, v := range r.Tags {
+			item.TagSet.Items = append(item.TagSet.Items, EC2TagItem{Key: k, Value: v})
+		}
+	}
+
+	return item
+}
+
+// --- DescribeRouteTables ---
+
+type DescribeRouteTablesResult struct {
+	XMLName xml.Name         `xml:"routeTableSet"`
+	Items   []RouteTableItem `xml:"item"`
+}
+
+func (m *EC2Mapper) describeRouteTables(params map[string]any, store *core.Store, identity *Identity) (*DescribeRouteTablesResult, error) {
+	var filters []core.Filter
+	var mainFilter bool
+	var vpcFilter string
+
+	if rtIDs, ok := params["RouteTableId"].([]any); ok {
+		var values []string
+		for _, v := range rtIDs {
+			if s, ok := v.(string); ok {
+				values = append(values, s)
+			}
+		}
+		if len(values) > 0 {
+			filters = append(filters, core.Filter{Field: "ProviderID.aws", Values: values})
+		}
+	} else if rtID, ok := params["RouteTableId"].(string); ok {
+		filters = append(filters, core.Filter{Field: "ProviderID.aws", Values: []string{rtID}})
+	}
+
+	// Check for association.main and vpc-id filters
+	if filterList, ok := params["Filter"].([]any); ok {
+		for _, item := range filterList {
+			fm, ok := item.(map[string]any)
+			if !ok {
+				continue
+			}
+			name, _ := fm["Name"].(string)
+			if name == "association.main" {
+				if valList, ok := fm["Value"].([]any); ok && len(valList) > 0 {
+					if v, ok := valList[0].(string); ok && v == "true" {
+						mainFilter = true
+					}
+				}
+			}
+			if name == "vpc-id" {
+				if valList, ok := fm["Value"].([]any); ok && len(valList) > 0 {
+					if v, ok := valList[0].(string); ok {
+						vpcFilter = v
+					}
+				}
+			}
+		}
+	}
+
+	resources := store.FilterResources("route-table", filters)
+
+	// Apply main and vpc filters manually
+	result := &DescribeRouteTablesResult{}
+	for _, r := range resources {
+		if mainFilter {
+			isDefault, _ := r.Spec["IsDefault"].(bool)
+			if !isDefault {
+				continue
+			}
+		}
+		if vpcFilter != "" {
+			networkRef, _ := r.Spec["NetworkRef"].(string)
+			if networkRef != "" {
+				if network, err := store.Get(networkRef); err == nil {
+					if network.ProviderID["aws"] != vpcFilter {
+						continue
+					}
+				}
+			}
+		}
+
+		vpcID := ""
+		if networkRef, _ := r.Spec["NetworkRef"].(string); networkRef != "" {
+			if network, err := store.Get(networkRef); err == nil {
+				vpcID = network.ProviderID["aws"]
+			}
+		}
+
+		result.Items = append(result.Items, buildRouteTableItem(r, vpcID, store, identity))
+	}
+	return result, nil
+}
+
+// --- DeleteRouteTable ---
+
+func (m *EC2Mapper) deleteRouteTable(params map[string]any, store *core.Store, identity *Identity) (any, error) {
+	rtbID, _ := params["RouteTableId"].(string)
+	if rtbID == "" {
+		return nil, &core.InvalidParameterError{Field: "RouteTableId", Message: "RouteTableId is required"}
+	}
+
+	r, err := store.GetByProviderID("aws", rtbID)
+	if err != nil {
+		return nil, err
+	}
+
+	if err := store.Delete(r.URN); err != nil {
+		return nil, err
+	}
+
+	return nil, nil
+}
+
+// --- CreateRoute ---
+
+func (m *EC2Mapper) createRoute(params map[string]any, store *core.Store, identity *Identity) (any, error) {
+	rtbID, _ := params["RouteTableId"].(string)
+	dest, _ := params["DestinationCidrBlock"].(string)
+
+	rt, err := store.GetByProviderID("aws", rtbID)
+	if err != nil {
+		return nil, err
+	}
+
+	route := map[string]any{
+		"DestinationCidrBlock": dest,
+	}
+
+	// Resolve gateway
+	if gwID, ok := params["GatewayId"].(string); ok && gwID != "" {
+		gw, err := store.GetByProviderID("aws", gwID)
+		if err != nil {
+			return nil, err
+		}
+		route["GatewayRef"] = gw.URN
+	}
+	if natID, ok := params["NatGatewayId"].(string); ok && natID != "" {
+		nat, err := store.GetByProviderID("aws", natID)
+		if err != nil {
+			return nil, err
+		}
+		route["NatGatewayRef"] = nat.URN
+	}
+
+	routes, _ := rt.Spec["Routes"].([]map[string]any)
+	routes = append(routes, route)
+	store.Update(rt.URN, map[string]any{"Routes": routes})
+
+	return nil, nil
+}
+
+// --- ReplaceRoute ---
+
+func (m *EC2Mapper) replaceRoute(params map[string]any, store *core.Store, identity *Identity) (any, error) {
+	rtbID, _ := params["RouteTableId"].(string)
+	dest, _ := params["DestinationCidrBlock"].(string)
+
+	rt, err := store.GetByProviderID("aws", rtbID)
+	if err != nil {
+		return nil, err
+	}
+
+	routes, _ := rt.Spec["Routes"].([]map[string]any)
+	for i, r := range routes {
+		if d, ok := r["DestinationCidrBlock"].(string); ok && d == dest {
+			routes = append(routes[:i], routes[i+1:]...)
+			break
+		}
+	}
+
+	route := map[string]any{"DestinationCidrBlock": dest}
+	if gwID, ok := params["GatewayId"].(string); ok && gwID != "" {
+		gw, err := store.GetByProviderID("aws", gwID)
+		if err != nil {
+			return nil, err
+		}
+		route["GatewayRef"] = gw.URN
+	}
+	if natID, ok := params["NatGatewayId"].(string); ok && natID != "" {
+		nat, err := store.GetByProviderID("aws", natID)
+		if err != nil {
+			return nil, err
+		}
+		route["NatGatewayRef"] = nat.URN
+	}
+
+	routes = append(routes, route)
+	store.Update(rt.URN, map[string]any{"Routes": routes})
+
+	return nil, nil
+}
+
+// --- AssociateRouteTable ---
+
+type AssociateRouteTableResult struct {
+	XMLName       xml.Name `xml:"AssociateRouteTableResponse"`
+	AssociationId string   `xml:"associationId"`
+}
+
+func (m *EC2Mapper) associateRouteTable(params map[string]any, store *core.Store, identity *Identity) (*AssociateRouteTableResult, error) {
+	rtbID, _ := params["RouteTableId"].(string)
+	subnetID, _ := params["SubnetId"].(string)
+
+	rt, err := store.GetByProviderID("aws", rtbID)
+	if err != nil {
+		return nil, err
+	}
+
+	subnet, err := store.GetByProviderID("aws", subnetID)
+	if err != nil {
+		return nil, err
+	}
+
+	rta, err := store.Create("route-table-association", "", map[string]any{
+		"SubnetRef":     subnet.URN,
+		"RouteTableRef": rt.URN,
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	assocID := awsutil.GenerateRTBAssocID()
+	store.SetProviderID(rta.URN, "aws", assocID)
+
+	return &AssociateRouteTableResult{AssociationId: assocID}, nil
+}
+
+// --- DisassociateRouteTable ---
+
+func (m *EC2Mapper) disassociateRouteTable(params map[string]any, store *core.Store, identity *Identity) (any, error) {
+	assocID, _ := params["AssociationId"].(string)
+	if assocID == "" {
+		return nil, &core.InvalidParameterError{Field: "AssociationId", Message: "AssociationId is required"}
+	}
+
+	rta, err := store.GetByProviderID("aws", assocID)
+	if err != nil {
+		return nil, err
+	}
+
+	if err := store.Delete(rta.URN); err != nil {
+		return nil, err
+	}
+
+	return nil, nil
+}
+
+// --- ReplaceRouteTableAssociation ---
+
+type ReplaceRTAssocResult struct {
+	XMLName          xml.Name `xml:"ReplaceRouteTableAssociationResponse"`
+	NewAssociationId string   `xml:"newAssociationId"`
+}
+
+func (m *EC2Mapper) replaceRouteTableAssociation(params map[string]any, store *core.Store, identity *Identity) (*ReplaceRTAssocResult, error) {
+	assocID, _ := params["AssociationId"].(string)
+	rtbID, _ := params["RouteTableId"].(string)
+
+	// Delete old association
+	oldRTA, err := store.GetByProviderID("aws", assocID)
+	if err != nil {
+		return nil, err
+	}
+
+	subnetRef, _ := oldRTA.Spec["SubnetRef"].(string)
+	if err := store.Delete(oldRTA.URN); err != nil {
+		return nil, err
+	}
+
+	// Create new association
+	rt, err := store.GetByProviderID("aws", rtbID)
+	if err != nil {
+		return nil, err
+	}
+
+	newRTA, err := store.Create("route-table-association", "", map[string]any{
+		"SubnetRef":     subnetRef,
+		"RouteTableRef": rt.URN,
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	newAssocID := awsutil.GenerateRTBAssocID()
+	store.SetProviderID(newRTA.URN, "aws", newAssocID)
+
+	return &ReplaceRTAssocResult{NewAssociationId: newAssocID}, nil
 }
