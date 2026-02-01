@@ -26,6 +26,7 @@ func startTestServer(t *testing.T) (string, func()) {
 	provider := awsprovider.NewAWSProvider("123456789012", "us-east-1")
 	provider.RegisterMapper("sts", mappers.NewSTSMapper())
 	provider.RegisterMapper("ec2", mappers.NewEC2Mapper())
+	provider.RegisterMapper("iam", mappers.NewIAMMapper())
 
 	ln, err := net.Listen("tcp", ":0")
 	if err != nil {
@@ -505,6 +506,67 @@ func TestEC2FullNetworkingFlow(t *testing.T) {
 	ec2(fmt.Sprintf("Action=DeleteSubnet&SubnetId=%s", sub1ID))
 	ec2(fmt.Sprintf("Action=DeleteSubnet&SubnetId=%s", sub2ID))
 	ec2(fmt.Sprintf("Action=DeleteVpc&VpcId=%s", vpcID))
+}
+
+func TestIAMRoundTrip(t *testing.T) {
+	addr, cleanup := startTestServer(t)
+	defer cleanup()
+
+	iam := func(body string) (int, string) {
+		return awsRequest(t, addr, "iam", body, map[string]string{"Content-Type": "application/x-www-form-urlencoded"})
+	}
+
+	// Create role
+	status, body := iam("Action=CreateRole&RoleName=test-role&Path=/&AssumeRolePolicyDocument=%7B%7D")
+	if status != 200 {
+		t.Fatalf("CreateRole status = %d; body: %s", status, body)
+	}
+	if !strings.Contains(body, "test-role") {
+		t.Errorf("CreateRole should contain role name: %s", body)
+	}
+
+	// GetRole
+	status, body = iam("Action=GetRole&RoleName=test-role")
+	if status != 200 {
+		t.Fatalf("GetRole status = %d; body: %s", status, body)
+	}
+
+	// Create policy
+	status, body = iam("Action=CreatePolicy&PolicyName=test-policy&PolicyDocument=%7B%7D")
+	if status != 200 {
+		t.Fatalf("CreatePolicy status = %d; body: %s", status, body)
+	}
+	policyArn := extractXMLField(body, "Arn")
+
+	// GetPolicyVersion
+	status, body = iam(fmt.Sprintf("Action=GetPolicyVersion&PolicyArn=%s&VersionId=v1", policyArn))
+	if status != 200 {
+		t.Fatalf("GetPolicyVersion status = %d; body: %s", status, body)
+	}
+
+	// Attach
+	status, body = iam(fmt.Sprintf("Action=AttachRolePolicy&RoleName=test-role&PolicyArn=%s", policyArn))
+	if status != 200 {
+		t.Fatalf("AttachRolePolicy status = %d; body: %s", status, body)
+	}
+
+	// ListAttachedRolePolicies
+	status, body = iam("Action=ListAttachedRolePolicies&RoleName=test-role")
+	if status != 200 {
+		t.Fatalf("ListAttachedRolePolicies status = %d; body: %s", status, body)
+	}
+
+	// Detach
+	status, body = iam(fmt.Sprintf("Action=DetachRolePolicy&RoleName=test-role&PolicyArn=%s", policyArn))
+	if status != 200 {
+		t.Fatalf("DetachRolePolicy status = %d; body: %s", status, body)
+	}
+
+	// Delete policy
+	iam(fmt.Sprintf("Action=DeletePolicy&PolicyArn=%s", policyArn))
+
+	// Delete role
+	iam("Action=DeleteRole&RoleName=test-role")
 }
 
 // extractXMLField extracts the text content of a simple XML element.
