@@ -205,3 +205,53 @@ func TestNetworkIntegrationLifecycle(t *testing.T) {
 		t.Errorf("store should be empty, got %d", s.Count())
 	}
 }
+
+func TestNetworkingGraphIntegration(t *testing.T) {
+	s := newResourceStore()
+
+	// Network → 2 subnets → IGW → custom RT → 2 RTAs → SG with rules
+	net, _ := s.Create("network", "vpc1", map[string]any{"CIDRBlock": "10.0.0.0/16"})
+	sub1, _ := s.Create("subnet", "sub-a", map[string]any{
+		"NetworkRef": net.URN, "CIDRBlock": "10.0.1.0/24", "AvailabilityZone": "us-east-1a",
+	})
+	sub2, _ := s.Create("subnet", "sub-b", map[string]any{
+		"NetworkRef": net.URN, "CIDRBlock": "10.0.2.0/24", "AvailabilityZone": "us-east-1b",
+	})
+	igw, _ := s.Create("internet-gateway", "igw1", map[string]any{})
+	rt, _ := s.Create("route-table", "custom-rt", map[string]any{"NetworkRef": net.URN})
+	rta1, _ := s.Create("route-table-association", "rta1", map[string]any{
+		"SubnetRef": sub1.URN, "RouteTableRef": rt.URN,
+	})
+	rta2, _ := s.Create("route-table-association", "rta2", map[string]any{
+		"SubnetRef": sub2.URN, "RouteTableRef": rt.URN,
+	})
+	sg, _ := s.Create("security-group", "web-sg", map[string]any{
+		"NetworkRef": net.URN,
+		"IngressRules": []map[string]any{
+			{"Protocol": "tcp", "FromPort": 80, "ToPort": 80, "CIDRBlocks": []string{"0.0.0.0/0"}},
+		},
+		"EgressRules": []map[string]any{
+			{"Protocol": "-1", "FromPort": 0, "ToPort": 0, "CIDRBlocks": []string{"0.0.0.0/0"}},
+		},
+	})
+
+	// Verify outputs
+	if sub1.Outputs["AvailabilityZoneID"] != "use1-az1" {
+		t.Errorf("sub1 AZ ID wrong: %v", sub1.Outputs["AvailabilityZoneID"])
+	}
+	ruleIDs := sg.Outputs["RuleIDs"].([]string)
+	if len(ruleIDs) != 2 {
+		t.Errorf("expected 2 rule IDs, got %d", len(ruleIDs))
+	}
+
+	// Delete in reverse dependency order
+	for _, urn := range []string{sg.URN, rta2.URN, rta1.URN, rt.URN, igw.URN, sub2.URN, sub1.URN, net.URN} {
+		if err := s.Delete(urn); err != nil {
+			t.Fatalf("Delete %s: %v", urn, err)
+		}
+	}
+
+	if s.Count() != 0 {
+		t.Errorf("store should be empty, got %d", s.Count())
+	}
+}
