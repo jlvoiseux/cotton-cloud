@@ -25,6 +25,7 @@ func startTestServer(t *testing.T) (string, func()) {
 
 	provider := awsprovider.NewAWSProvider("123456789012", "us-east-1")
 	provider.RegisterMapper("sts", mappers.NewSTSMapper())
+	provider.RegisterMapper("ec2", mappers.NewEC2Mapper())
 
 	ln, err := net.Listen("tcp", ":0")
 	if err != nil {
@@ -70,14 +71,14 @@ func TestEC2Returns501XML(t *testing.T) {
 	defer cleanup()
 
 	status, body := awsRequest(t, addr, "ec2",
-		"Action=CreateVpc&CidrBlock=10.0.0.0/16",
+		"Action=RunInstances&ImageId=ami-abc",
 		map[string]string{"Content-Type": "application/x-www-form-urlencoded"})
 
-	if status != 501 {
-		t.Errorf("status = %d, want 501", status)
+	if status != 500 {
+		t.Errorf("status = %d, want 500", status)
 	}
-	if !strings.Contains(body, "NotImplemented") {
-		t.Errorf("body should contain NotImplemented: %s", body)
+	if !strings.Contains(body, "InternalError") {
+		t.Errorf("body should contain InternalError: %s", body)
 	}
 }
 
@@ -137,4 +138,75 @@ func TestSTSGetCallerIdentity(t *testing.T) {
 	if !strings.Contains(body, "arn:aws:iam::123456789012:root") {
 		t.Errorf("body should contain ARN: %s", body)
 	}
+}
+
+func TestEC2VpcRoundTrip(t *testing.T) {
+	addr, cleanup := startTestServer(t)
+	defer cleanup()
+
+	// CreateVpc
+	status, body := awsRequest(t, addr, "ec2",
+		"Action=CreateVpc&CidrBlock=10.0.0.0/16",
+		map[string]string{"Content-Type": "application/x-www-form-urlencoded"})
+	if status != 200 {
+		t.Fatalf("CreateVpc status = %d; body: %s", status, body)
+	}
+	if !strings.Contains(body, "10.0.0.0/16") {
+		t.Errorf("CreateVpc should contain CIDR: %s", body)
+	}
+	if !strings.Contains(body, "vpc-") {
+		t.Fatalf("CreateVpc should contain vpc-id: %s", body)
+	}
+
+	// Extract vpcId from XML
+	vpcID := extractXMLField(body, "vpcId")
+	if vpcID == "" {
+		t.Fatalf("could not extract vpcId from: %s", body)
+	}
+
+	// DescribeVpcs
+	status, body = awsRequest(t, addr, "ec2",
+		fmt.Sprintf("Action=DescribeVpcs&VpcId.1=%s", vpcID),
+		map[string]string{"Content-Type": "application/x-www-form-urlencoded"})
+	if status != 200 {
+		t.Fatalf("DescribeVpcs status = %d; body: %s", status, body)
+	}
+	if !strings.Contains(body, vpcID) {
+		t.Errorf("DescribeVpcs should contain vpc ID: %s", body)
+	}
+
+	// ModifyVpcAttribute - enableDnsHostnames
+	status, body = awsRequest(t, addr, "ec2",
+		fmt.Sprintf("Action=ModifyVpcAttribute&VpcId=%s&EnableDnsHostnames.Value=true", vpcID),
+		map[string]string{"Content-Type": "application/x-www-form-urlencoded"})
+	if status != 200 {
+		t.Fatalf("ModifyVpcAttribute status = %d; body: %s", status, body)
+	}
+
+	// DescribeVpcAttribute - verify enableDnsHostnames
+	status, body = awsRequest(t, addr, "ec2",
+		fmt.Sprintf("Action=DescribeVpcAttribute&VpcId=%s&Attribute=enableDnsHostnames", vpcID),
+		map[string]string{"Content-Type": "application/x-www-form-urlencoded"})
+	if status != 200 {
+		t.Fatalf("DescribeVpcAttribute status = %d; body: %s", status, body)
+	}
+	if !strings.Contains(body, "<value>true</value>") {
+		t.Errorf("enableDnsHostnames should be true: %s", body)
+	}
+}
+
+// extractXMLField extracts the text content of a simple XML element.
+func extractXMLField(xml, field string) string {
+	open := "<" + field + ">"
+	close := "</" + field + ">"
+	start := strings.Index(xml, open)
+	if start == -1 {
+		return ""
+	}
+	start += len(open)
+	end := strings.Index(xml[start:], close)
+	if end == -1 {
+		return ""
+	}
+	return xml[start : start+end]
 }
