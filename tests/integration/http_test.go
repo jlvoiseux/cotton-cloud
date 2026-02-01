@@ -30,6 +30,7 @@ func startTestServer(t *testing.T) (string, func()) {
 	provider.RegisterMapper("iam", mappers.NewIAMMapper())
 	provider.RegisterMapper("elbv2", mappers.NewELBv2Mapper())
 	provider.RegisterMapper("ecs", mappers.NewECSMapper())
+	provider.RegisterMapper("ecr", mappers.NewECRMapper())
 
 	ln, err := net.Listen("tcp", ":0")
 	if err != nil {
@@ -765,6 +766,82 @@ func TestECSRoundTrip(t *testing.T) {
 	if delCluster["status"] != "INACTIVE" {
 		t.Errorf("deleted cluster status = %q", delCluster["status"])
 	}
+}
+
+func ecrRequest(t *testing.T, addr, action string, params map[string]any) (int, map[string]any) {
+	t.Helper()
+	body, _ := json.Marshal(params)
+	status, respBody := awsRequest(t, addr, "ecr", string(body), map[string]string{
+		"X-Amz-Target": "AmazonEC2ContainerRegistry_V20150921." + action,
+		"Content-Type":  "application/x-amz-json-1.1",
+	})
+	var result map[string]any
+	json.Unmarshal([]byte(respBody), &result)
+	return status, result
+}
+
+func TestECRRoundTrip(t *testing.T) {
+	addr, cleanup := startTestServer(t)
+	defer cleanup()
+
+	ecr := func(action string, params map[string]any) map[string]any {
+		t.Helper()
+		status, result := ecrRequest(t, addr, action, params)
+		if status != 200 {
+			t.Fatalf("%s: status=%d body=%v", action, status, result)
+		}
+		return result
+	}
+
+	// Create repository
+	createResp := ecr("CreateRepository", map[string]any{
+		"repositoryName": "my-app",
+	})
+	repo := createResp["repository"].(map[string]any)
+	repoARN := repo["repositoryArn"].(string)
+	if !strings.Contains(repo["repositoryUri"].(string), "my-app") {
+		t.Errorf("repositoryUri = %q", repo["repositoryUri"])
+	}
+
+	// Describe repositories
+	descResp := ecr("DescribeRepositories", map[string]any{
+		"repositoryNames": []any{"my-app"},
+	})
+	repos := descResp["repositories"].([]any)
+	if len(repos) != 1 {
+		t.Fatalf("expected 1 repo, got %d", len(repos))
+	}
+
+	// Get authorization token
+	authResp := ecr("GetAuthorizationToken", map[string]any{})
+	authData := authResp["authorizationData"].([]any)
+	if len(authData) != 1 {
+		t.Fatalf("expected 1 auth data, got %d", len(authData))
+	}
+	entry := authData[0].(map[string]any)
+	if entry["authorizationToken"] == nil || entry["authorizationToken"] == "" {
+		t.Error("missing authorization token")
+	}
+
+	// Tag resource
+	ecr("TagResource", map[string]any{
+		"resourceArn": repoARN,
+		"tags":        []any{map[string]any{"key": "env", "value": "test"}},
+	})
+
+	// List tags
+	tagResp := ecr("ListTagsForResource", map[string]any{
+		"resourceArn": repoARN,
+	})
+	tags := tagResp["tags"].([]any)
+	if len(tags) != 1 {
+		t.Errorf("expected 1 tag, got %d", len(tags))
+	}
+
+	// Delete repository
+	ecr("DeleteRepository", map[string]any{
+		"repositoryName": "my-app",
+	})
 }
 
 // extractXMLField extracts the text content of a simple XML element.
