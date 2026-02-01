@@ -17,4 +17,8 @@ func RegisterAll(reg *core.SchemaRegistry) {
 	RegisterContainerCluster(reg)
 	RegisterTaskDefinition(reg)
 	RegisterContainerService(reg)
+	RegisterContainerRegistry(reg)
+	RegisterRole(reg)
+	RegisterPolicy(reg)
+	RegisterPolicyBinding(reg)
 }
