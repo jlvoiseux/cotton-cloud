@@ -44,6 +44,9 @@ func main() {
 	provider.RegisterMapper("logs", mappers.NewLogsMapper())
 	provider.RegisterMapper("monitoring", mappers.NewCloudWatchMapper())
 	provider.RegisterMapper("sns", mappers.NewSNSMapper())
+	provider.RegisterMapper("codebuild", mappers.NewCodeBuildMapper())
+	provider.RegisterMapper("codedeploy", mappers.NewCodeDeployMapper())
+	provider.RegisterMapper("codepipeline", mappers.NewCodePipelineMapper())
 
 	srv := server.New(store, provider, cfg.AWSPort)
 	if err := srv.Start(); err != nil {

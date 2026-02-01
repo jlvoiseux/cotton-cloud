@@ -36,6 +36,9 @@ func startTestServer(t *testing.T) (string, func()) {
 	provider.RegisterMapper("logs", mappers.NewLogsMapper())
 	provider.RegisterMapper("monitoring", mappers.NewCloudWatchMapper())
 	provider.RegisterMapper("sns", mappers.NewSNSMapper())
+	provider.RegisterMapper("codebuild", mappers.NewCodeBuildMapper())
+	provider.RegisterMapper("codedeploy", mappers.NewCodeDeployMapper())
+	provider.RegisterMapper("codepipeline", mappers.NewCodePipelineMapper())
 
 	ln, err := net.Listen("tcp", ":0")
 	if err != nil {
@@ -1146,6 +1149,126 @@ func TestLogsCloudWatchSNSRoundTrip(t *testing.T) {
 	logs("DeleteLogGroup", map[string]any{"logGroupName": "/ecs/test-app"})
 	cw("DeleteAlarms", "&AlarmNames.member.1=test-alarm")
 	sns("DeleteTopic", "&TopicArn="+topicArn)
+}
+
+func jsonServiceRequest(t *testing.T, addr, service, targetPrefix, action string, params map[string]any) (int, map[string]any) {
+	t.Helper()
+	body, _ := json.Marshal(params)
+	status, respBody := awsRequest(t, addr, service, string(body), map[string]string{
+		"X-Amz-Target": targetPrefix + "." + action,
+		"Content-Type":  "application/x-amz-json-1.1",
+	})
+	var result map[string]any
+	json.Unmarshal([]byte(respBody), &result)
+	return status, result
+}
+
+func TestCodeServicesRoundTrip(t *testing.T) {
+	addr, cleanup := startTestServer(t)
+	defer cleanup()
+
+	cb := func(action string, params map[string]any) map[string]any {
+		t.Helper()
+		status, result := jsonServiceRequest(t, addr, "codebuild", "CodeBuild_20161006", action, params)
+		if status != 200 {
+			t.Fatalf("CodeBuild %s: status=%d body=%v", action, status, result)
+		}
+		return result
+	}
+
+	cd := func(action string, params map[string]any) map[string]any {
+		t.Helper()
+		status, result := jsonServiceRequest(t, addr, "codedeploy", "CodeDeploy_20141006", action, params)
+		if status != 200 {
+			t.Fatalf("CodeDeploy %s: status=%d body=%v", action, status, result)
+		}
+		return result
+	}
+
+	cp := func(action string, params map[string]any) map[string]any {
+		t.Helper()
+		status, result := jsonServiceRequest(t, addr, "codepipeline", "CodePipeline_20150709", action, params)
+		if status != 200 {
+			t.Fatalf("CodePipeline %s: status=%d body=%v", action, status, result)
+		}
+		return result
+	}
+
+	// Create build project
+	cbResult := cb("CreateProject", map[string]any{
+		"name": "test-build",
+		"source": map[string]any{
+			"type":     "CODECOMMIT",
+			"location": "https://example.com",
+		},
+		"artifacts":   map[string]any{"type": "NO_ARTIFACTS"},
+		"environment": map[string]any{"type": "LINUX_CONTAINER", "computeType": "BUILD_GENERAL1_SMALL", "image": "aws/codebuild/standard:5.0"},
+	})
+	if cbResult["project"].(map[string]any)["name"] != "test-build" {
+		t.Error("CodeBuild project name mismatch")
+	}
+
+	// BatchGetProjects
+	batchResult := cb("BatchGetProjects", map[string]any{
+		"names": []any{"test-build"},
+	})
+	projects := batchResult["projects"].([]any)
+	if len(projects) != 1 {
+		t.Errorf("expected 1 project, got %d", len(projects))
+	}
+
+	// Create deploy application
+	cd("CreateApplication", map[string]any{
+		"applicationName": "test-app",
+		"computePlatform": "ECS",
+	})
+
+	// Create deployment group
+	cd("CreateDeploymentGroup", map[string]any{
+		"applicationName":     "test-app",
+		"deploymentGroupName": "test-dg",
+		"deploymentConfigName": "CodeDeployDefault.ECSAllAtOnce",
+		"deploymentStyle": map[string]any{
+			"deploymentType":   "BLUE_GREEN",
+			"deploymentOption": "WITH_TRAFFIC_CONTROL",
+		},
+	})
+
+	// Get deployment group
+	dgResult := cd("GetDeploymentGroup", map[string]any{
+		"applicationName":     "test-app",
+		"deploymentGroupName": "test-dg",
+	})
+	dgInfo := dgResult["deploymentGroupInfo"].(map[string]any)
+	if dgInfo["deploymentGroupName"] != "test-dg" {
+		t.Error("deployment group name mismatch")
+	}
+
+	// Create pipeline
+	cp("CreatePipeline", map[string]any{
+		"pipeline": map[string]any{
+			"name": "test-pipeline",
+			"stages": []any{
+				map[string]any{"name": "Source", "actions": []any{}},
+				map[string]any{"name": "Deploy", "actions": []any{}},
+			},
+		},
+	})
+
+	// Get pipeline
+	pipeResult := cp("GetPipeline", map[string]any{
+		"name": "test-pipeline",
+	})
+	pipe := pipeResult["pipeline"].(map[string]any)
+	if pipe["name"] != "test-pipeline" {
+		t.Error("pipeline name mismatch")
+	}
+
+	// Cleanup
+	cp("DeletePipeline", map[string]any{"name": "test-pipeline"})
+	cd("DeleteDeploymentGroup", map[string]any{"applicationName": "test-app", "deploymentGroupName": "test-dg"})
+	cd("DeleteApplication", map[string]any{"applicationName": "test-app"})
+	cb("DeleteProject", map[string]any{"name": "test-build"})
 }
 
 // extractXMLField extracts the text content of a simple XML element.
