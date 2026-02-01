@@ -195,6 +195,59 @@ func TestEC2VpcRoundTrip(t *testing.T) {
 	}
 }
 
+func TestEC2SubnetRoundTrip(t *testing.T) {
+	addr, cleanup := startTestServer(t)
+	defer cleanup()
+
+	// CreateVpc
+	status, body := awsRequest(t, addr, "ec2",
+		"Action=CreateVpc&CidrBlock=10.0.0.0/16",
+		map[string]string{"Content-Type": "application/x-www-form-urlencoded"})
+	if status != 200 {
+		t.Fatalf("CreateVpc status = %d; body: %s", status, body)
+	}
+	vpcID := extractXMLField(body, "vpcId")
+
+	// CreateSubnet
+	status, body = awsRequest(t, addr, "ec2",
+		fmt.Sprintf("Action=CreateSubnet&VpcId=%s&CidrBlock=10.0.1.0/24&AvailabilityZone=us-east-1a", vpcID),
+		map[string]string{"Content-Type": "application/x-www-form-urlencoded"})
+	if status != 200 {
+		t.Fatalf("CreateSubnet status = %d; body: %s", status, body)
+	}
+	subnetID := extractXMLField(body, "subnetId")
+	if subnetID == "" {
+		t.Fatalf("could not extract subnetId: %s", body)
+	}
+
+	// DescribeSubnets
+	status, body = awsRequest(t, addr, "ec2",
+		fmt.Sprintf("Action=DescribeSubnets&SubnetId.1=%s", subnetID),
+		map[string]string{"Content-Type": "application/x-www-form-urlencoded"})
+	if status != 200 {
+		t.Fatalf("DescribeSubnets status = %d; body: %s", status, body)
+	}
+	if !strings.Contains(body, subnetID) {
+		t.Errorf("DescribeSubnets should contain subnet ID: %s", body)
+	}
+
+	// DeleteSubnet
+	status, body = awsRequest(t, addr, "ec2",
+		fmt.Sprintf("Action=DeleteSubnet&SubnetId=%s", subnetID),
+		map[string]string{"Content-Type": "application/x-www-form-urlencoded"})
+	if status != 200 {
+		t.Fatalf("DeleteSubnet status = %d; body: %s", status, body)
+	}
+
+	// DeleteVpc
+	status, body = awsRequest(t, addr, "ec2",
+		fmt.Sprintf("Action=DeleteVpc&VpcId=%s", vpcID),
+		map[string]string{"Content-Type": "application/x-www-form-urlencoded"})
+	if status != 200 {
+		t.Fatalf("DeleteVpc status = %d; body: %s", status, body)
+	}
+}
+
 // extractXMLField extracts the text content of a simple XML element.
 func extractXMLField(xml, field string) string {
 	open := "<" + field + ">"

@@ -32,6 +32,14 @@ func (m *EC2Mapper) Handle(action string, params map[string]any, store *core.Sto
 		return m.describeAccountAttributes(identity)
 	case "DescribeNetworkInterfaces":
 		return m.describeNetworkInterfaces()
+	case "CreateSubnet":
+		return m.createSubnet(params, store, identity)
+	case "DescribeSubnets":
+		return m.describeSubnets(params, store, identity)
+	case "DeleteSubnet":
+		return m.deleteSubnet(params, store, identity)
+	case "ModifySubnetAttribute":
+		return m.modifySubnetAttribute(params, store, identity)
 	default:
 		return nil, fmt.Errorf("EC2 action not implemented: %s", action)
 	}
@@ -380,4 +388,206 @@ type DescribeNetworkInterfacesResult struct {
 
 func (m *EC2Mapper) describeNetworkInterfaces() (*DescribeNetworkInterfacesResult, error) {
 	return &DescribeNetworkInterfacesResult{}, nil
+}
+
+// --- CreateSubnet ---
+
+type CreateSubnetResult struct {
+	XMLName xml.Name `xml:"subnet"`
+	SubnetItem
+}
+
+type SubnetItem struct {
+	SubnetId                string    `xml:"subnetId"`
+	SubnetArn               string    `xml:"subnetArn"`
+	State                   string    `xml:"state"`
+	VpcId                   string    `xml:"vpcId"`
+	CidrBlock               string    `xml:"cidrBlock"`
+	AvailabilityZone        string    `xml:"availabilityZone"`
+	AvailabilityZoneId      string    `xml:"availabilityZoneId"`
+	AvailableIpAddressCount int       `xml:"availableIpAddressCount"`
+	MapPublicIpOnLaunch     bool      `xml:"mapPublicIpOnLaunch"`
+	DefaultForAz            bool      `xml:"defaultForAz"`
+	OwnerId                 string    `xml:"ownerId"`
+	TagSet                  EC2TagSet `xml:"tagSet"`
+}
+
+func (m *EC2Mapper) createSubnet(params map[string]any, store *core.Store, identity *Identity) (*CreateSubnetResult, error) {
+	vpcID, _ := params["VpcId"].(string)
+	if vpcID == "" {
+		return nil, &core.InvalidParameterError{Field: "VpcId", Message: "VpcId is required"}
+	}
+	cidrBlock, _ := params["CidrBlock"].(string)
+	if cidrBlock == "" {
+		return nil, &core.InvalidParameterError{Field: "CidrBlock", Message: "CidrBlock is required"}
+	}
+	az, _ := params["AvailabilityZone"].(string)
+	if az == "" {
+		az = identity.Region + "a"
+	}
+
+	// Resolve VPC ID to network URN
+	network, err := store.GetByProviderID("aws", vpcID)
+	if err != nil {
+		return nil, &core.InvalidParameterError{Field: "VpcId", Message: "VPC not found: " + vpcID}
+	}
+
+	spec := map[string]any{
+		"NetworkRef":       network.URN,
+		"CIDRBlock":        cidrBlock,
+		"AvailabilityZone": az,
+	}
+
+	var tags map[string]string
+	if tagSpecs, ok := params["TagSpecification"].([]any); ok {
+		tags = awsutil.ParseTagSpecifications(tagSpecs)
+	}
+
+	r, err := store.Create("subnet", "", spec)
+	if err != nil {
+		return nil, err
+	}
+
+	if len(tags) > 0 {
+		store.SetTags(r.URN, tags)
+	}
+
+	subnetID := awsutil.GenerateSubnetID()
+	awsIdentity := awsutil.NewAWSIdentity(identity.AccountID, identity.Region)
+	subnetARN := awsIdentity.EC2ARN("subnet", subnetID)
+	store.SetProviderID(r.URN, "aws", subnetID)
+	store.SetProviderARN(r.URN, "aws", subnetARN)
+
+	return &CreateSubnetResult{SubnetItem: buildSubnetItem(r, vpcID, identity)}, nil
+}
+
+func buildSubnetItem(r *core.Resource, vpcID string, identity *Identity) SubnetItem {
+	cidr, _ := r.Spec["CIDRBlock"].(string)
+	az, _ := r.Spec["AvailabilityZone"].(string)
+	mapPublic, _ := r.Spec["MapPublicIPOnLaunch"].(bool)
+	state, _ := r.Status["State"].(string)
+	azID, _ := r.Outputs["AvailabilityZoneID"].(string)
+	availableIPs, _ := r.Status["AvailableIPCount"].(int)
+
+	item := SubnetItem{
+		SubnetId:                r.ProviderID["aws"],
+		SubnetArn:               r.ProviderARN["aws"],
+		State:                   state,
+		VpcId:                   vpcID,
+		CidrBlock:               cidr,
+		AvailabilityZone:        az,
+		AvailabilityZoneId:      azID,
+		AvailableIpAddressCount: availableIPs,
+		MapPublicIpOnLaunch:     mapPublic,
+		DefaultForAz:            false,
+		OwnerId:                 identity.AccountID,
+	}
+
+	if len(r.Tags) > 0 {
+		for k, v := range r.Tags {
+			item.TagSet.Items = append(item.TagSet.Items, EC2TagItem{Key: k, Value: v})
+		}
+	}
+
+	return item
+}
+
+// resolveVpcID finds the AWS VPC ID for a subnet's network ref
+func resolveVpcID(r *core.Resource, store *core.Store) string {
+	networkRef, _ := r.Spec["NetworkRef"].(string)
+	if networkRef == "" {
+		return ""
+	}
+	network, err := store.Get(networkRef)
+	if err != nil {
+		return ""
+	}
+	return network.ProviderID["aws"]
+}
+
+// --- DescribeSubnets ---
+
+type DescribeSubnetsResult struct {
+	XMLName xml.Name     `xml:"subnetSet"`
+	Items   []SubnetItem `xml:"item"`
+}
+
+func (m *EC2Mapper) describeSubnets(params map[string]any, store *core.Store, identity *Identity) (*DescribeSubnetsResult, error) {
+	var filters []core.Filter
+
+	if subnetIDs, ok := params["SubnetId"].([]any); ok {
+		var values []string
+		for _, v := range subnetIDs {
+			if s, ok := v.(string); ok {
+				values = append(values, s)
+			}
+		}
+		if len(values) > 0 {
+			filters = append(filters, core.Filter{Field: "ProviderID.aws", Values: values})
+		}
+	} else if subnetID, ok := params["SubnetId"].(string); ok {
+		filters = append(filters, core.Filter{Field: "ProviderID.aws", Values: []string{subnetID}})
+	}
+
+	ec2Filters := mapEC2Filters("subnet", params)
+	filters = append(filters, ec2Filters...)
+
+	resources := store.FilterResources("subnet", filters)
+
+	result := &DescribeSubnetsResult{}
+	for _, r := range resources {
+		vpcID := resolveVpcID(r, store)
+		result.Items = append(result.Items, buildSubnetItem(r, vpcID, identity))
+	}
+	return result, nil
+}
+
+// --- DeleteSubnet ---
+
+func (m *EC2Mapper) deleteSubnet(params map[string]any, store *core.Store, identity *Identity) (any, error) {
+	subnetID, _ := params["SubnetId"].(string)
+	if subnetID == "" {
+		return nil, &core.InvalidParameterError{Field: "SubnetId", Message: "SubnetId is required"}
+	}
+
+	r, err := store.GetByProviderID("aws", subnetID)
+	if err != nil {
+		return nil, err
+	}
+
+	if err := store.Delete(r.URN); err != nil {
+		return nil, err
+	}
+
+	return nil, nil
+}
+
+// --- ModifySubnetAttribute ---
+
+func (m *EC2Mapper) modifySubnetAttribute(params map[string]any, store *core.Store, identity *Identity) (any, error) {
+	subnetID, _ := params["SubnetId"].(string)
+	if subnetID == "" {
+		return nil, &core.InvalidParameterError{Field: "SubnetId", Message: "SubnetId is required"}
+	}
+
+	r, err := store.GetByProviderID("aws", subnetID)
+	if err != nil {
+		return nil, err
+	}
+
+	updates := map[string]any{}
+
+	if val, ok := params["MapPublicIpOnLaunch"].(map[string]any); ok {
+		if v, ok := val["Value"].(string); ok {
+			updates["MapPublicIPOnLaunch"] = v == "true"
+		}
+	}
+
+	if len(updates) > 0 {
+		if _, err := store.Update(r.URN, updates); err != nil {
+			return nil, err
+		}
+	}
+
+	return nil, nil
 }

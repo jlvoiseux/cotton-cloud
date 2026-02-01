@@ -148,6 +148,100 @@ func TestModifyVpcAttribute(t *testing.T) {
 	}
 }
 
+func TestCreateSubnet(t *testing.T) {
+	m := NewEC2Mapper()
+	store := newTestStore()
+	id := testIdentity()
+
+	// Create VPC first
+	vpcResult, err := m.Handle("CreateVpc", map[string]any{"CidrBlock": "10.0.0.0/16"}, store, id)
+	if err != nil {
+		t.Fatalf("CreateVpc error: %v", err)
+	}
+	vpcID := vpcResult.(*CreateVpcResult).VpcId
+
+	// Create subnet
+	result, err := m.Handle("CreateSubnet", map[string]any{
+		"VpcId":            vpcID,
+		"CidrBlock":        "10.0.1.0/24",
+		"AvailabilityZone": "us-east-1a",
+	}, store, id)
+	if err != nil {
+		t.Fatalf("CreateSubnet error: %v", err)
+	}
+
+	subnet := result.(*CreateSubnetResult)
+	if subnet.CidrBlock != "10.0.1.0/24" {
+		t.Errorf("CidrBlock = %q", subnet.CidrBlock)
+	}
+	if subnet.VpcId != vpcID {
+		t.Errorf("VpcId = %q, want %q", subnet.VpcId, vpcID)
+	}
+	if subnet.State != "available" {
+		t.Errorf("State = %q", subnet.State)
+	}
+	if subnet.AvailabilityZone != "us-east-1a" {
+		t.Errorf("AZ = %q", subnet.AvailabilityZone)
+	}
+	if subnet.SubnetId == "" {
+		t.Error("SubnetId is empty")
+	}
+
+	// Verify core store has subnet with NetworkRef
+	subnets := store.List("subnet")
+	if len(subnets) != 1 {
+		t.Fatalf("subnets = %d, want 1", len(subnets))
+	}
+	if _, ok := subnets[0].Spec["NetworkRef"].(string); !ok {
+		t.Error("subnet should have NetworkRef in Spec")
+	}
+}
+
+func TestCreateSubnetInvalidVpc(t *testing.T) {
+	m := NewEC2Mapper()
+	store := newTestStore()
+	id := testIdentity()
+
+	_, err := m.Handle("CreateSubnet", map[string]any{
+		"VpcId":            "vpc-nonexistent",
+		"CidrBlock":        "10.0.1.0/24",
+		"AvailabilityZone": "us-east-1a",
+	}, store, id)
+	if err == nil {
+		t.Fatal("expected error for invalid VpcId")
+	}
+}
+
+func TestDescribeSubnetsWithFilter(t *testing.T) {
+	m := NewEC2Mapper()
+	store := newTestStore()
+	id := testIdentity()
+
+	vpcResult, _ := m.Handle("CreateVpc", map[string]any{"CidrBlock": "10.0.0.0/16"}, store, id)
+	vpcID := vpcResult.(*CreateVpcResult).VpcId
+
+	subResult, _ := m.Handle("CreateSubnet", map[string]any{
+		"VpcId":            vpcID,
+		"CidrBlock":        "10.0.1.0/24",
+		"AvailabilityZone": "us-east-1a",
+	}, store, id)
+	subnetID := subResult.(*CreateSubnetResult).SubnetId
+
+	descResult, err := m.Handle("DescribeSubnets", map[string]any{
+		"SubnetId": subnetID,
+	}, store, id)
+	if err != nil {
+		t.Fatalf("DescribeSubnets error: %v", err)
+	}
+	subnets := descResult.(*DescribeSubnetsResult)
+	if len(subnets.Items) != 1 {
+		t.Fatalf("DescribeSubnets returned %d items, want 1", len(subnets.Items))
+	}
+	if subnets.Items[0].SubnetId != subnetID {
+		t.Errorf("SubnetId = %q, want %q", subnets.Items[0].SubnetId, subnetID)
+	}
+}
+
 func TestDescribeAvailabilityZones(t *testing.T) {
 	m := NewEC2Mapper()
 	id := testIdentity()

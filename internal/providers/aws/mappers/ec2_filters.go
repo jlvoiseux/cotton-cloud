@@ -12,6 +12,14 @@ var ec2FilterMapping = map[string]map[string]string{
 		"state":      "Status.State",
 		"tag:Name":   "Tags.Name",
 	},
+	"subnet": {
+		"vpc-id":            "ProviderID.aws", // will be resolved via network lookup
+		"subnet-id":         "ProviderID.aws",
+		"cidr-block":        "Spec.CIDRBlock",
+		"state":             "Status.State",
+		"availability-zone": "Spec.AvailabilityZone",
+		"tag:Name":          "Tags.Name",
+	},
 }
 
 func mapEC2Filters(resType string, params map[string]any) []core.Filter {
