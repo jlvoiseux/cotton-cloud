@@ -36,6 +36,7 @@ func main() {
 	provider.RegisterMapper("sts", mappers.NewSTSMapper())
 	provider.RegisterMapper("ec2", mappers.NewEC2Mapper())
 	provider.RegisterMapper("iam", mappers.NewIAMMapper())
+	provider.RegisterMapper("elbv2", mappers.NewELBv2Mapper())
 
 	srv := server.New(store, provider, cfg.AWSPort)
 	if err := srv.Start(); err != nil {

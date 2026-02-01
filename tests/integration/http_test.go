@@ -27,6 +27,7 @@ func startTestServer(t *testing.T) (string, func()) {
 	provider.RegisterMapper("sts", mappers.NewSTSMapper())
 	provider.RegisterMapper("ec2", mappers.NewEC2Mapper())
 	provider.RegisterMapper("iam", mappers.NewIAMMapper())
+	provider.RegisterMapper("elbv2", mappers.NewELBv2Mapper())
 
 	ln, err := net.Listen("tcp", ":0")
 	if err != nil {
@@ -567,6 +568,76 @@ func TestIAMRoundTrip(t *testing.T) {
 
 	// Delete role
 	iam("Action=DeleteRole&RoleName=test-role")
+}
+
+func TestELBv2RoundTrip(t *testing.T) {
+	addr, cleanup := startTestServer(t)
+	defer cleanup()
+
+	ec2 := func(body string) (int, string) {
+		return awsRequest(t, addr, "ec2", body, map[string]string{"Content-Type": "application/x-www-form-urlencoded"})
+	}
+	elb := func(body string) (int, string) {
+		return awsRequest(t, addr, "elasticloadbalancing", body, map[string]string{"Content-Type": "application/x-www-form-urlencoded"})
+	}
+
+	// Setup VPC + subnets + SG
+	_, body := ec2("Action=CreateVpc&CidrBlock=10.0.0.0/16")
+	vpcID := extractXMLField(body, "vpcId")
+	_, body = ec2(fmt.Sprintf("Action=CreateSubnet&VpcId=%s&CidrBlock=10.0.1.0/24&AvailabilityZone=us-east-1a", vpcID))
+	sub1ID := extractXMLField(body, "subnetId")
+	_, body = ec2(fmt.Sprintf("Action=CreateSubnet&VpcId=%s&CidrBlock=10.0.2.0/24&AvailabilityZone=us-east-1b", vpcID))
+	sub2ID := extractXMLField(body, "subnetId")
+	_, body = ec2(fmt.Sprintf("Action=CreateSecurityGroup&VpcId=%s&GroupName=lb-sg&GroupDescription=LB+SG", vpcID))
+	sgID := extractXMLField(body, "groupId")
+
+	// Create LB
+	status, body := elb(fmt.Sprintf("Action=CreateLoadBalancer&Name=my-lb&Subnets.member.1=%s&Subnets.member.2=%s&SecurityGroups.member.1=%s", sub1ID, sub2ID, sgID))
+	if status != 200 {
+		t.Fatalf("CreateLoadBalancer status = %d; body: %s", status, body)
+	}
+	lbARN := extractXMLField(body, "LoadBalancerArn")
+	if lbARN == "" {
+		t.Fatalf("could not extract LB ARN: %s", body)
+	}
+
+	// Describe LB attributes
+	status, body = elb(fmt.Sprintf("Action=DescribeLoadBalancerAttributes&LoadBalancerArn=%s", lbARN))
+	if status != 200 {
+		t.Fatalf("DescribeLBAttributes status = %d; body: %s", status, body)
+	}
+
+	// Create TG
+	status, body = elb(fmt.Sprintf("Action=CreateTargetGroup&Name=my-tg&Port=80&Protocol=HTTP&VpcId=%s&TargetType=ip", vpcID))
+	if status != 200 {
+		t.Fatalf("CreateTargetGroup status = %d; body: %s", status, body)
+	}
+	tgARN := extractXMLField(body, "TargetGroupArn")
+
+	// Create listener
+	status, body = elb(fmt.Sprintf("Action=CreateListener&LoadBalancerArn=%s&Port=80&Protocol=HTTP&DefaultActions.member.1.Type=forward&DefaultActions.member.1.TargetGroupArn=%s", lbARN, tgARN))
+	if status != 200 {
+		t.Fatalf("CreateListener status = %d; body: %s", status, body)
+	}
+	listenerARN := extractXMLField(body, "ListenerArn")
+
+	// AddTags
+	elb(fmt.Sprintf("Action=AddTags&ResourceArns.member.1=%s&Tags.member.1.Key=env&Tags.member.1.Value=test", lbARN))
+
+	// DescribeTags
+	status, body = elb(fmt.Sprintf("Action=DescribeTags&ResourceArns.member.1=%s", lbARN))
+	if status != 200 {
+		t.Fatalf("DescribeTags status = %d; body: %s", status, body)
+	}
+
+	// Cleanup
+	elb(fmt.Sprintf("Action=DeleteListener&ListenerArn=%s", listenerARN))
+	elb(fmt.Sprintf("Action=DeleteTargetGroup&TargetGroupArn=%s", tgARN))
+	elb(fmt.Sprintf("Action=DeleteLoadBalancer&LoadBalancerArn=%s", lbARN))
+	ec2(fmt.Sprintf("Action=DeleteSecurityGroup&GroupId=%s", sgID))
+	ec2(fmt.Sprintf("Action=DeleteSubnet&SubnetId=%s", sub1ID))
+	ec2(fmt.Sprintf("Action=DeleteSubnet&SubnetId=%s", sub2ID))
+	ec2(fmt.Sprintf("Action=DeleteVpc&VpcId=%s", vpcID))
 }
 
 // extractXMLField extracts the text content of a simple XML element.
