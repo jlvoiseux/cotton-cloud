@@ -23,4 +23,13 @@ func RegisterAll(reg *core.SchemaRegistry) {
 	RegisterPolicyBinding(reg)
 	RegisterBucket(reg)
 	RegisterTable(reg)
+	RegisterLogGroup(reg)
+	RegisterMetricAlarm(reg)
+	RegisterTopic(reg)
+	RegisterBuildProject(reg)
+	RegisterDeployApplication(reg)
+	RegisterDeployGroup(reg)
+	RegisterPipeline(reg)
+	RegisterScalingTarget(reg)
+	RegisterScalingPolicy(reg)
 }
