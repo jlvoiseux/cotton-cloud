@@ -78,6 +78,24 @@ func (m *EC2Mapper) Handle(action string, params map[string]any, store *core.Sto
 		return m.disassociateRouteTable(params, store, identity)
 	case "ReplaceRouteTableAssociation":
 		return m.replaceRouteTableAssociation(params, store, identity)
+	case "CreateSecurityGroup":
+		return m.createSecurityGroup(params, store, identity)
+	case "DescribeSecurityGroups":
+		return m.describeSecurityGroups(params, store, identity)
+	case "DeleteSecurityGroup":
+		return m.deleteSecurityGroup(params, store, identity)
+	case "AuthorizeSecurityGroupIngress":
+		return m.authorizeSecurityGroupIngress(params, store, identity)
+	case "AuthorizeSecurityGroupEgress":
+		return m.authorizeSecurityGroupEgress(params, store, identity)
+	case "RevokeSecurityGroupIngress":
+		return m.revokeSecurityGroupIngress(params, store, identity)
+	case "RevokeSecurityGroupEgress":
+		return m.revokeSecurityGroupEgress(params, store, identity)
+	case "DescribeSecurityGroupRules":
+		return m.describeSecurityGroupRules(params, store, identity)
+	case "CreateTags":
+		return m.createTags(params, store, identity)
 	default:
 		return nil, fmt.Errorf("EC2 action not implemented: %s", action)
 	}
@@ -1520,4 +1538,511 @@ func (m *EC2Mapper) replaceRouteTableAssociation(params map[string]any, store *c
 	store.SetProviderID(newRTA.URN, "aws", newAssocID)
 
 	return &ReplaceRTAssocResult{NewAssociationId: newAssocID}, nil
+}
+
+// --- CreateSecurityGroup ---
+
+type CreateSecurityGroupResult struct {
+	XMLName xml.Name `xml:"CreateSecurityGroupResponse"`
+	GroupId string   `xml:"groupId"`
+}
+
+func (m *EC2Mapper) createSecurityGroup(params map[string]any, store *core.Store, identity *Identity) (*CreateSecurityGroupResult, error) {
+	vpcID, _ := params["VpcId"].(string)
+	groupName, _ := params["GroupName"].(string)
+	description, _ := params["GroupDescription"].(string)
+
+	if vpcID == "" {
+		return nil, &core.InvalidParameterError{Field: "VpcId", Message: "VpcId is required"}
+	}
+
+	network, err := store.GetByProviderID("aws", vpcID)
+	if err != nil {
+		return nil, &core.InvalidParameterError{Field: "VpcId", Message: "VPC not found: " + vpcID}
+	}
+
+	var tags map[string]string
+	if tagSpecs, ok := params["TagSpecification"].([]any); ok {
+		tags = awsutil.ParseTagSpecifications(tagSpecs)
+	}
+
+	r, err := store.Create("security-group", groupName, map[string]any{
+		"NetworkRef":  network.URN,
+		"Description": description,
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	if len(tags) > 0 {
+		store.SetTags(r.URN, tags)
+	}
+
+	sgID := awsutil.GenerateSGID()
+	awsID := awsutil.NewAWSIdentity(identity.AccountID, identity.Region)
+	store.SetProviderID(r.URN, "aws", sgID)
+	store.SetProviderARN(r.URN, "aws", awsID.EC2ARN("security-group", sgID))
+
+	return &CreateSecurityGroupResult{GroupId: sgID}, nil
+}
+
+// --- DescribeSecurityGroups ---
+
+type DescribeSecurityGroupsResult struct {
+	XMLName xml.Name    `xml:"securityGroupInfo"`
+	Items   []SGItem    `xml:"item"`
+}
+
+type SGItem struct {
+	OwnerId              string         `xml:"ownerId"`
+	GroupId              string         `xml:"groupId"`
+	GroupName            string         `xml:"groupName"`
+	GroupDescription     string         `xml:"groupDescription"`
+	VpcId                string         `xml:"vpcId"`
+	IpPermissions        IPPermSet      `xml:"ipPermissions"`
+	IpPermissionsEgress  IPPermSet      `xml:"ipPermissionsEgress"`
+	TagSet               EC2TagSet      `xml:"tagSet"`
+}
+
+type IPPermSet struct {
+	Items []IPPermItem `xml:"item"`
+}
+
+type IPPermItem struct {
+	IpProtocol string      `xml:"ipProtocol"`
+	FromPort   int         `xml:"fromPort"`
+	ToPort     int         `xml:"toPort"`
+	IpRanges   IPRangeSet  `xml:"ipRanges"`
+}
+
+type IPRangeSet struct {
+	Items []IPRangeItem `xml:"item"`
+}
+
+type IPRangeItem struct {
+	CidrIp string `xml:"cidrIp"`
+}
+
+func buildIPPermissions(rules []map[string]any) []IPPermItem {
+	var perms []IPPermItem
+	for _, rule := range rules {
+		perm := IPPermItem{}
+		if p, ok := rule["Protocol"].(string); ok {
+			perm.IpProtocol = p
+		}
+		if fp, ok := rule["FromPort"].(int); ok {
+			perm.FromPort = fp
+		} else if fp, ok := rule["FromPort"].(float64); ok {
+			perm.FromPort = int(fp)
+		}
+		if tp, ok := rule["ToPort"].(int); ok {
+			perm.ToPort = tp
+		} else if tp, ok := rule["ToPort"].(float64); ok {
+			perm.ToPort = int(tp)
+		}
+		if cidrs, ok := rule["CIDRBlocks"].([]string); ok {
+			for _, cidr := range cidrs {
+				perm.IpRanges.Items = append(perm.IpRanges.Items, IPRangeItem{CidrIp: cidr})
+			}
+		}
+		if cidrs, ok := rule["CIDRBlocks"].([]any); ok {
+			for _, cidr := range cidrs {
+				if s, ok := cidr.(string); ok {
+					perm.IpRanges.Items = append(perm.IpRanges.Items, IPRangeItem{CidrIp: s})
+				}
+			}
+		}
+		perms = append(perms, perm)
+	}
+	return perms
+}
+
+func buildSGItem(r *core.Resource, store *core.Store, identity *Identity) SGItem {
+	item := SGItem{
+		OwnerId:          identity.AccountID,
+		GroupId:          r.ProviderID["aws"],
+		GroupName:        r.Name,
+		GroupDescription: "",
+		VpcId:           "",
+	}
+
+	if desc, ok := r.Spec["Description"].(string); ok {
+		item.GroupDescription = desc
+	}
+
+	if networkRef, ok := r.Spec["NetworkRef"].(string); ok {
+		if network, err := store.Get(networkRef); err == nil {
+			item.VpcId = network.ProviderID["aws"]
+		}
+	}
+
+	if ingress, ok := r.Spec["IngressRules"].([]map[string]any); ok {
+		item.IpPermissions.Items = buildIPPermissions(ingress)
+	}
+	if egress, ok := r.Spec["EgressRules"].([]map[string]any); ok {
+		item.IpPermissionsEgress.Items = buildIPPermissions(egress)
+	}
+
+	if len(r.Tags) > 0 {
+		for k, v := range r.Tags {
+			item.TagSet.Items = append(item.TagSet.Items, EC2TagItem{Key: k, Value: v})
+		}
+	}
+
+	return item
+}
+
+func (m *EC2Mapper) describeSecurityGroups(params map[string]any, store *core.Store, identity *Identity) (*DescribeSecurityGroupsResult, error) {
+	var filters []core.Filter
+
+	if sgIDs, ok := params["GroupId"].([]any); ok {
+		var values []string
+		for _, v := range sgIDs {
+			if s, ok := v.(string); ok {
+				values = append(values, s)
+			}
+		}
+		if len(values) > 0 {
+			filters = append(filters, core.Filter{Field: "ProviderID.aws", Values: values})
+		}
+	} else if sgID, ok := params["GroupId"].(string); ok {
+		filters = append(filters, core.Filter{Field: "ProviderID.aws", Values: []string{sgID}})
+	}
+
+	resources := store.FilterResources("security-group", filters)
+
+	result := &DescribeSecurityGroupsResult{}
+	for _, r := range resources {
+		result.Items = append(result.Items, buildSGItem(r, store, identity))
+	}
+	return result, nil
+}
+
+// --- DeleteSecurityGroup ---
+
+func (m *EC2Mapper) deleteSecurityGroup(params map[string]any, store *core.Store, identity *Identity) (any, error) {
+	sgID, _ := params["GroupId"].(string)
+	if sgID == "" {
+		return nil, &core.InvalidParameterError{Field: "GroupId", Message: "GroupId is required"}
+	}
+
+	r, err := store.GetByProviderID("aws", sgID)
+	if err != nil {
+		return nil, err
+	}
+
+	if err := store.Delete(r.URN); err != nil {
+		return nil, err
+	}
+
+	return nil, nil
+}
+
+// --- AuthorizeSecurityGroupIngress ---
+
+func (m *EC2Mapper) authorizeSecurityGroupIngress(params map[string]any, store *core.Store, identity *Identity) (any, error) {
+	sgID, _ := params["GroupId"].(string)
+	r, err := store.GetByProviderID("aws", sgID)
+	if err != nil {
+		return nil, err
+	}
+
+	newRules := parseIPPermissions(params)
+	ingress, _ := r.Spec["IngressRules"].([]map[string]any)
+	ingress = append(ingress, newRules...)
+	store.Update(r.URN, map[string]any{"IngressRules": ingress})
+
+	return nil, nil
+}
+
+// --- AuthorizeSecurityGroupEgress ---
+
+func (m *EC2Mapper) authorizeSecurityGroupEgress(params map[string]any, store *core.Store, identity *Identity) (any, error) {
+	sgID, _ := params["GroupId"].(string)
+	r, err := store.GetByProviderID("aws", sgID)
+	if err != nil {
+		return nil, err
+	}
+
+	newRules := parseIPPermissions(params)
+	egress, _ := r.Spec["EgressRules"].([]map[string]any)
+	egress = append(egress, newRules...)
+	store.Update(r.URN, map[string]any{"EgressRules": egress})
+
+	return nil, nil
+}
+
+// --- RevokeSecurityGroupIngress ---
+
+func (m *EC2Mapper) revokeSecurityGroupIngress(params map[string]any, store *core.Store, identity *Identity) (any, error) {
+	sgID, _ := params["GroupId"].(string)
+	r, err := store.GetByProviderID("aws", sgID)
+	if err != nil {
+		return nil, err
+	}
+
+	toRemove := parseIPPermissions(params)
+	ingress, _ := r.Spec["IngressRules"].([]map[string]any)
+	ingress = removeMatchingRules(ingress, toRemove)
+	store.Update(r.URN, map[string]any{"IngressRules": ingress})
+
+	return nil, nil
+}
+
+// --- RevokeSecurityGroupEgress ---
+
+func (m *EC2Mapper) revokeSecurityGroupEgress(params map[string]any, store *core.Store, identity *Identity) (any, error) {
+	sgID, _ := params["GroupId"].(string)
+	r, err := store.GetByProviderID("aws", sgID)
+	if err != nil {
+		return nil, err
+	}
+
+	toRemove := parseIPPermissions(params)
+	egress, _ := r.Spec["EgressRules"].([]map[string]any)
+	egress = removeMatchingRules(egress, toRemove)
+	store.Update(r.URN, map[string]any{"EgressRules": egress})
+
+	return nil, nil
+}
+
+func parseIPPermissions(params map[string]any) []map[string]any {
+	var rules []map[string]any
+	perms, ok := params["IpPermissions"].([]any)
+	if !ok {
+		return rules
+	}
+	for _, p := range perms {
+		pm, ok := p.(map[string]any)
+		if !ok {
+			continue
+		}
+		rule := map[string]any{}
+		if proto, ok := pm["IpProtocol"].(string); ok {
+			rule["Protocol"] = proto
+		}
+		if fp, ok := pm["FromPort"].(string); ok {
+			rule["FromPort"] = parseInt(fp)
+		}
+		if tp, ok := pm["ToPort"].(string); ok {
+			rule["ToPort"] = parseInt(tp)
+		}
+		var cidrs []string
+		if ranges, ok := pm["IpRanges"].([]any); ok {
+			for _, r := range ranges {
+				if rm, ok := r.(map[string]any); ok {
+					if cidr, ok := rm["CidrIp"].(string); ok {
+						cidrs = append(cidrs, cidr)
+					}
+				}
+			}
+		}
+		if len(cidrs) > 0 {
+			rule["CIDRBlocks"] = cidrs
+		}
+		rules = append(rules, rule)
+	}
+	return rules
+}
+
+func parseInt(s string) int {
+	n := 0
+	for _, c := range s {
+		if c >= '0' && c <= '9' {
+			n = n*10 + int(c-'0')
+		}
+	}
+	return n
+}
+
+func removeMatchingRules(existing, toRemove []map[string]any) []map[string]any {
+	var result []map[string]any
+	for _, rule := range existing {
+		if !matchesAnyRule(rule, toRemove) {
+			result = append(result, rule)
+		}
+	}
+	return result
+}
+
+func matchesAnyRule(rule map[string]any, candidates []map[string]any) bool {
+	for _, c := range candidates {
+		if ruleMatches(rule, c) {
+			return true
+		}
+	}
+	return false
+}
+
+func ruleMatches(a, b map[string]any) bool {
+	aProto, _ := a["Protocol"].(string)
+	bProto, _ := b["Protocol"].(string)
+	if aProto != bProto {
+		return false
+	}
+	aFrom := toInt(a["FromPort"])
+	bFrom := toInt(b["FromPort"])
+	if aFrom != bFrom {
+		return false
+	}
+	aTo := toInt(a["ToPort"])
+	bTo := toInt(b["ToPort"])
+	return aTo == bTo
+}
+
+func toInt(v any) int {
+	switch x := v.(type) {
+	case int:
+		return x
+	case float64:
+		return int(x)
+	default:
+		return 0
+	}
+}
+
+// --- DescribeSecurityGroupRules ---
+
+type DescribeSecurityGroupRulesResult struct {
+	XMLName xml.Name   `xml:"securityGroupRuleSet"`
+	Items   []SGRuleItem `xml:"item"`
+}
+
+type SGRuleItem struct {
+	SecurityGroupRuleId string `xml:"securityGroupRuleId"`
+	GroupId             string `xml:"groupId"`
+	IsEgress            bool   `xml:"isEgress"`
+	IpProtocol          string `xml:"ipProtocol"`
+	FromPort            int    `xml:"fromPort"`
+	ToPort              int    `xml:"toPort"`
+	CidrIpv4            string `xml:"cidrIpv4,omitempty"`
+}
+
+func (m *EC2Mapper) describeSecurityGroupRules(params map[string]any, store *core.Store, identity *Identity) (*DescribeSecurityGroupRulesResult, error) {
+	result := &DescribeSecurityGroupRulesResult{}
+
+	// Filter by security-group-rule-id or group-id from filters
+	var targetGroupIDs []string
+
+	if filterList, ok := params["Filter"].([]any); ok {
+		for _, item := range filterList {
+			fm, ok := item.(map[string]any)
+			if !ok {
+				continue
+			}
+			name, _ := fm["Name"].(string)
+			if name == "group-id" {
+				if valList, ok := fm["Value"].([]any); ok {
+					for _, v := range valList {
+						if s, ok := v.(string); ok {
+							targetGroupIDs = append(targetGroupIDs, s)
+						}
+					}
+				}
+			}
+		}
+	}
+
+	sgs := store.List("security-group")
+	for _, sg := range sgs {
+		sgID := sg.ProviderID["aws"]
+		if len(targetGroupIDs) > 0 && !containsString(targetGroupIDs, sgID) {
+			continue
+		}
+
+		ruleIDs, _ := sg.Outputs["RuleIDs"].([]string)
+		ruleIdx := 0
+
+		if ingress, ok := sg.Spec["IngressRules"].([]map[string]any); ok {
+			for _, rule := range ingress {
+				ruleID := ""
+				if ruleIdx < len(ruleIDs) {
+					ruleID = ruleIDs[ruleIdx]
+					ruleIdx++
+				}
+				proto, _ := rule["Protocol"].(string)
+				cidrs, _ := rule["CIDRBlocks"].([]string)
+				cidr := ""
+				if len(cidrs) > 0 {
+					cidr = cidrs[0]
+				}
+				result.Items = append(result.Items, SGRuleItem{
+					SecurityGroupRuleId: ruleID,
+					GroupId:             sgID,
+					IsEgress:            false,
+					IpProtocol:          proto,
+					FromPort:            toInt(rule["FromPort"]),
+					ToPort:              toInt(rule["ToPort"]),
+					CidrIpv4:            cidr,
+				})
+			}
+		}
+
+		if egress, ok := sg.Spec["EgressRules"].([]map[string]any); ok {
+			for _, rule := range egress {
+				ruleID := ""
+				if ruleIdx < len(ruleIDs) {
+					ruleID = ruleIDs[ruleIdx]
+					ruleIdx++
+				}
+				proto, _ := rule["Protocol"].(string)
+				cidrs, _ := rule["CIDRBlocks"].([]string)
+				cidr := ""
+				if len(cidrs) > 0 {
+					cidr = cidrs[0]
+				}
+				result.Items = append(result.Items, SGRuleItem{
+					SecurityGroupRuleId: ruleID,
+					GroupId:             sgID,
+					IsEgress:            true,
+					IpProtocol:          proto,
+					FromPort:            toInt(rule["FromPort"]),
+					ToPort:              toInt(rule["ToPort"]),
+					CidrIpv4:            cidr,
+				})
+			}
+		}
+	}
+	return result, nil
+}
+
+func containsString(slice []string, s string) bool {
+	for _, v := range slice {
+		if v == s {
+			return true
+		}
+	}
+	return false
+}
+
+// --- CreateTags ---
+
+func (m *EC2Mapper) createTags(params map[string]any, store *core.Store, identity *Identity) (any, error) {
+	// Parse ResourceId list
+	var resourceIDs []string
+	if ids, ok := params["ResourceId"].([]any); ok {
+		for _, id := range ids {
+			if s, ok := id.(string); ok {
+				resourceIDs = append(resourceIDs, s)
+			}
+		}
+	} else if id, ok := params["ResourceId"].(string); ok {
+		resourceIDs = []string{id}
+	}
+
+	// Parse Tag list
+	tags := make(map[string]string)
+	if tagList, ok := params["Tag"].([]any); ok {
+		tags = awsutil.ParseEC2Tags(tagList)
+	}
+
+	for _, resID := range resourceIDs {
+		r, err := store.GetByProviderID("aws", resID)
+		if err != nil {
+			continue
+		}
+		store.SetTags(r.URN, tags)
+	}
+
+	return nil, nil
 }

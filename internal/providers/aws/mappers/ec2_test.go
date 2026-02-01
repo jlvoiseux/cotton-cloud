@@ -524,6 +524,104 @@ func TestAssociateDisassociateRouteTable(t *testing.T) {
 	}
 }
 
+func TestSecurityGroupLifecycle(t *testing.T) {
+	m := NewEC2Mapper()
+	store := newTestStore()
+	id := testIdentity()
+
+	vpcResult, _ := m.Handle("CreateVpc", map[string]any{"CidrBlock": "10.0.0.0/16"}, store, id)
+	vpcID := vpcResult.(*CreateVpcResult).VpcId
+
+	// Create SG
+	sgResult, err := m.Handle("CreateSecurityGroup", map[string]any{
+		"VpcId":            vpcID,
+		"GroupName":        "test-sg",
+		"GroupDescription": "Test SG",
+	}, store, id)
+	if err != nil {
+		t.Fatalf("CreateSecurityGroup error: %v", err)
+	}
+	sgID := sgResult.(*CreateSecurityGroupResult).GroupId
+
+	// Describe - should be empty rules
+	descResult, _ := m.Handle("DescribeSecurityGroups", map[string]any{"GroupId": sgID}, store, id)
+	sgs := descResult.(*DescribeSecurityGroupsResult)
+	if len(sgs.Items) != 1 {
+		t.Fatalf("expected 1 SG, got %d", len(sgs.Items))
+	}
+	if len(sgs.Items[0].IpPermissions.Items) != 0 {
+		t.Errorf("expected 0 ingress rules, got %d", len(sgs.Items[0].IpPermissions.Items))
+	}
+
+	// Authorize ingress
+	_, err = m.Handle("AuthorizeSecurityGroupIngress", map[string]any{
+		"GroupId": sgID,
+		"IpPermissions": []any{
+			map[string]any{
+				"IpProtocol": "tcp",
+				"FromPort":   "80",
+				"ToPort":     "80",
+				"IpRanges":   []any{map[string]any{"CidrIp": "0.0.0.0/0"}},
+			},
+		},
+	}, store, id)
+	if err != nil {
+		t.Fatalf("AuthorizeIngress error: %v", err)
+	}
+
+	// Describe again - should have 1 ingress rule
+	descResult, _ = m.Handle("DescribeSecurityGroups", map[string]any{"GroupId": sgID}, store, id)
+	sgs = descResult.(*DescribeSecurityGroupsResult)
+	if len(sgs.Items[0].IpPermissions.Items) != 1 {
+		t.Errorf("expected 1 ingress rule, got %d", len(sgs.Items[0].IpPermissions.Items))
+	}
+
+	// DescribeSecurityGroupRules
+	rulesResult, _ := m.Handle("DescribeSecurityGroupRules", map[string]any{
+		"Filter": []any{
+			map[string]any{"Name": "group-id", "Value": []any{sgID}},
+		},
+	}, store, id)
+	rules := rulesResult.(*DescribeSecurityGroupRulesResult)
+	if len(rules.Items) == 0 {
+		t.Error("expected at least 1 rule")
+	}
+}
+
+func TestCreateTagsOnVpc(t *testing.T) {
+	m := NewEC2Mapper()
+	store := newTestStore()
+	id := testIdentity()
+
+	vpcResult, _ := m.Handle("CreateVpc", map[string]any{"CidrBlock": "10.0.0.0/16"}, store, id)
+	vpcID := vpcResult.(*CreateVpcResult).VpcId
+
+	// CreateTags
+	_, err := m.Handle("CreateTags", map[string]any{
+		"ResourceId": []any{vpcID},
+		"Tag":        []any{map[string]any{"Key": "Name", "Value": "my-vpc"}},
+	}, store, id)
+	if err != nil {
+		t.Fatalf("CreateTags error: %v", err)
+	}
+
+	// Verify tags via DescribeVpcs
+	descResult, _ := m.Handle("DescribeVpcs", map[string]any{"VpcId": vpcID}, store, id)
+	vpcs := descResult.(*DescribeVpcsResult)
+	if len(vpcs.Items) != 1 {
+		t.Fatalf("expected 1 VPC")
+	}
+	foundTag := false
+	for _, tag := range vpcs.Items[0].TagSet.Items {
+		if tag.Key == "Name" && tag.Value == "my-vpc" {
+			foundTag = true
+		}
+	}
+	if !foundTag {
+		t.Error("expected Name tag on VPC")
+	}
+}
+
 func TestDescribeAvailabilityZones(t *testing.T) {
 	m := NewEC2Mapper()
 	id := testIdentity()

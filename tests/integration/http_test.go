@@ -422,6 +422,91 @@ func TestEC2RouteTableFlow(t *testing.T) {
 		map[string]string{"Content-Type": "application/x-www-form-urlencoded"})
 }
 
+func TestEC2FullNetworkingFlow(t *testing.T) {
+	addr, cleanup := startTestServer(t)
+	defer cleanup()
+
+	ec2 := func(body string) (int, string) {
+		return awsRequest(t, addr, "ec2", body, map[string]string{"Content-Type": "application/x-www-form-urlencoded"})
+	}
+
+	// VPC
+	status, body := ec2("Action=CreateVpc&CidrBlock=10.0.0.0/16")
+	if status != 200 {
+		t.Fatalf("CreateVpc: %d %s", status, body)
+	}
+	vpcID := extractXMLField(body, "vpcId")
+
+	// ModifyVpcAttribute
+	ec2(fmt.Sprintf("Action=ModifyVpcAttribute&VpcId=%s&EnableDnsHostnames.Value=true", vpcID))
+	ec2(fmt.Sprintf("Action=ModifyVpcAttribute&VpcId=%s&EnableDnsSupport.Value=true", vpcID))
+
+	// Subnets
+	_, body = ec2(fmt.Sprintf("Action=CreateSubnet&VpcId=%s&CidrBlock=10.0.1.0/24&AvailabilityZone=us-east-1a", vpcID))
+	sub1ID := extractXMLField(body, "subnetId")
+	_, body = ec2(fmt.Sprintf("Action=CreateSubnet&VpcId=%s&CidrBlock=10.0.2.0/24&AvailabilityZone=us-east-1b", vpcID))
+	sub2ID := extractXMLField(body, "subnetId")
+
+	// IGW
+	_, body = ec2("Action=CreateInternetGateway")
+	igwID := extractXMLField(body, "internetGatewayId")
+	ec2(fmt.Sprintf("Action=AttachInternetGateway&InternetGatewayId=%s&VpcId=%s", igwID, vpcID))
+
+	// EIP + NAT
+	_, body = ec2("Action=AllocateAddress&Domain=vpc")
+	allocID := extractXMLField(body, "allocationId")
+	_, body = ec2(fmt.Sprintf("Action=CreateNatGateway&SubnetId=%s&AllocationId=%s", sub1ID, allocID))
+	natID := extractXMLField(body, "natGatewayId")
+
+	// Route tables
+	_, body = ec2(fmt.Sprintf("Action=CreateRouteTable&VpcId=%s", vpcID))
+	pubRT := extractXMLField(body, "routeTableId")
+	_, body = ec2(fmt.Sprintf("Action=CreateRouteTable&VpcId=%s", vpcID))
+	privRT := extractXMLField(body, "routeTableId")
+
+	ec2(fmt.Sprintf("Action=CreateRoute&RouteTableId=%s&DestinationCidrBlock=0.0.0.0/0&GatewayId=%s", pubRT, igwID))
+	ec2(fmt.Sprintf("Action=CreateRoute&RouteTableId=%s&DestinationCidrBlock=0.0.0.0/0&NatGatewayId=%s", privRT, natID))
+
+	_, body = ec2(fmt.Sprintf("Action=AssociateRouteTable&RouteTableId=%s&SubnetId=%s", pubRT, sub1ID))
+	assoc1 := extractXMLField(body, "associationId")
+	_, body = ec2(fmt.Sprintf("Action=AssociateRouteTable&RouteTableId=%s&SubnetId=%s", privRT, sub2ID))
+	assoc2 := extractXMLField(body, "associationId")
+
+	// Security groups
+	_, body = ec2(fmt.Sprintf("Action=CreateSecurityGroup&VpcId=%s&GroupName=web-sg&GroupDescription=Web+SG", vpcID))
+	sgID := extractXMLField(body, "groupId")
+
+	ec2(fmt.Sprintf("Action=AuthorizeSecurityGroupIngress&GroupId=%s&IpPermissions.1.IpProtocol=tcp&IpPermissions.1.FromPort=80&IpPermissions.1.ToPort=80&IpPermissions.1.IpRanges.1.CidrIp=0.0.0.0/0", sgID))
+
+	// CreateTags
+	ec2(fmt.Sprintf("Action=CreateTags&ResourceId.1=%s&Tag.1.Key=Name&Tag.1.Value=my-vpc", vpcID))
+
+	// Describe all
+	status, body = ec2(fmt.Sprintf("Action=DescribeVpcs&VpcId.1=%s", vpcID))
+	if status != 200 || !strings.Contains(body, "my-vpc") {
+		t.Errorf("DescribeVpcs should have tag: %s", body)
+	}
+	status, body = ec2(fmt.Sprintf("Action=DescribeSecurityGroups&GroupId.1=%s", sgID))
+	if status != 200 {
+		t.Errorf("DescribeSecurityGroups: %d %s", status, body)
+	}
+
+	// Cleanup in reverse order
+	ec2(fmt.Sprintf("Action=RevokeSecurityGroupIngress&GroupId=%s&IpPermissions.1.IpProtocol=tcp&IpPermissions.1.FromPort=80&IpPermissions.1.ToPort=80&IpPermissions.1.IpRanges.1.CidrIp=0.0.0.0/0", sgID))
+	ec2(fmt.Sprintf("Action=DeleteSecurityGroup&GroupId=%s", sgID))
+	ec2(fmt.Sprintf("Action=DisassociateRouteTable&AssociationId=%s", assoc1))
+	ec2(fmt.Sprintf("Action=DisassociateRouteTable&AssociationId=%s", assoc2))
+	ec2(fmt.Sprintf("Action=DeleteRouteTable&RouteTableId=%s", pubRT))
+	ec2(fmt.Sprintf("Action=DeleteRouteTable&RouteTableId=%s", privRT))
+	ec2(fmt.Sprintf("Action=DeleteNatGateway&NatGatewayId=%s", natID))
+	ec2(fmt.Sprintf("Action=ReleaseAddress&AllocationId=%s", allocID))
+	ec2(fmt.Sprintf("Action=DetachInternetGateway&InternetGatewayId=%s&VpcId=%s", igwID, vpcID))
+	ec2(fmt.Sprintf("Action=DeleteInternetGateway&InternetGatewayId=%s", igwID))
+	ec2(fmt.Sprintf("Action=DeleteSubnet&SubnetId=%s", sub1ID))
+	ec2(fmt.Sprintf("Action=DeleteSubnet&SubnetId=%s", sub2ID))
+	ec2(fmt.Sprintf("Action=DeleteVpc&VpcId=%s", vpcID))
+}
+
 // extractXMLField extracts the text content of a simple XML element.
 func extractXMLField(xml, field string) string {
 	open := "<" + field + ">"
