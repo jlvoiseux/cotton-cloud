@@ -125,14 +125,7 @@ func (s *Store) Create(resType, name string, spec map[string]any) (*Resource, er
 		schema.ComputeOutputs(r, s)
 	}
 
-	// Run OnCreate hook
-	if schema.OnCreate != nil {
-		if err := schema.OnCreate(r, s); err != nil {
-			return nil, err
-		}
-	}
-
-	// Add to indexes
+	// Add to indexes before OnCreate so hooks can reference this resource
 	s.mu.Lock()
 	s.byURN[urn] = r
 	s.byType[resType] = append(s.byType[resType], r)
@@ -140,6 +133,27 @@ func (s *Store) Create(resType, name string, spec map[string]any) (*Resource, er
 		s.byName[resType+":"+name] = r
 	}
 	s.mu.Unlock()
+
+	// Run OnCreate hook
+	if schema.OnCreate != nil {
+		if err := schema.OnCreate(r, s); err != nil {
+			// Rollback index entries on hook failure
+			s.mu.Lock()
+			delete(s.byURN, urn)
+			resources := s.byType[resType]
+			for i, res := range resources {
+				if res.URN == urn {
+					s.byType[resType] = append(resources[:i], resources[i+1:]...)
+					break
+				}
+			}
+			if name != "" {
+				delete(s.byName, resType+":"+name)
+			}
+			s.mu.Unlock()
+			return nil, err
+		}
+	}
 
 	return r, nil
 }
@@ -228,17 +242,25 @@ func (s *Store) Delete(urn string) error {
 	}
 	s.mu.Unlock()
 
-	// Check if any other resource references this one
+	// Run OnDelete hook first (may clean up owned sub-resources)
+	schema := s.schemas.Get(r.Type)
+	if schema != nil && schema.OnDelete != nil {
+		if err := schema.OnDelete(r, s); err != nil {
+			return err
+		}
+	}
+
+	// Check if any remaining resource references this one
 	s.mu.RLock()
 	for _, other := range s.byURN {
 		if other.URN == urn {
 			continue
 		}
-		schema := s.schemas.Get(other.Type)
-		if schema == nil {
+		otherSchema := s.schemas.Get(other.Type)
+		if otherSchema == nil {
 			continue
 		}
-		for _, field := range schema.SpecFields {
+		for _, field := range otherSchema.SpecFields {
 			if field.Type == "ref" {
 				if val, ok := other.Spec[field.Name]; ok {
 					if val.(string) == urn {
@@ -259,14 +281,6 @@ func (s *Store) Delete(urn string) error {
 		}
 	}
 	s.mu.RUnlock()
-
-	// Run OnDelete hook
-	schema := s.schemas.Get(r.Type)
-	if schema != nil && schema.OnDelete != nil {
-		if err := schema.OnDelete(r, s); err != nil {
-			return err
-		}
-	}
 
 	// Remove from indexes
 	s.mu.Lock()

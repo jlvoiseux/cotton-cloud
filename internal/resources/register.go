@@ -1,0 +1,11 @@
+package resources
+
+import "github.com/jlvoiseux/cotton_cloud/internal/core"
+
+func RegisterAll(reg *core.SchemaRegistry) {
+	RegisterNetwork(reg)
+	RegisterSubnet(reg)
+	RegisterRouteTable(reg)
+	RegisterRouteTableAssociation(reg)
+	RegisterSecurityGroup(reg)
+}

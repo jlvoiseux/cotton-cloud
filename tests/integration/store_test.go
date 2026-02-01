@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/jlvoiseux/cotton_cloud/internal/core"
+	"github.com/jlvoiseux/cotton_cloud/internal/resources"
 )
 
 func newIntegrationStore() *core.Store {
@@ -133,5 +134,74 @@ func TestStoreIntegrationConcurrentCreates(t *testing.T) {
 
 	if s.Count() != 100 {
 		t.Errorf("Count = %d, want 100", s.Count())
+	}
+}
+
+func newResourceStore() *core.Store {
+	reg := core.NewSchemaRegistry()
+	resources.RegisterAll(reg)
+	return core.NewStore(reg)
+}
+
+func TestNetworkIntegrationLifecycle(t *testing.T) {
+	s := newResourceStore()
+
+	// Create network → auto-creates default RT + default SG (3 resources)
+	net, err := s.Create("network", "vpc1", map[string]any{"CIDRBlock": "10.0.0.0/16"})
+	if err != nil {
+		t.Fatalf("Create network: %v", err)
+	}
+	if s.Count() != 3 {
+		t.Fatalf("after network create: Count = %d, want 3", s.Count())
+	}
+
+	// Create 2 subnets in different AZs
+	sub1, err := s.Create("subnet", "sub-a", map[string]any{
+		"NetworkRef":       net.URN,
+		"CIDRBlock":        "10.0.1.0/24",
+		"AvailabilityZone": "us-east-1a",
+	})
+	if err != nil {
+		t.Fatalf("Create subnet1: %v", err)
+	}
+	sub2, err := s.Create("subnet", "sub-b", map[string]any{
+		"NetworkRef":       net.URN,
+		"CIDRBlock":        "10.0.2.0/24",
+		"AvailabilityZone": "us-east-1b",
+	})
+	if err != nil {
+		t.Fatalf("Create subnet2: %v", err)
+	}
+
+	// Verify all refs resolve
+	if sub1.Spec["NetworkRef"] != net.URN {
+		t.Errorf("sub1 NetworkRef = %v, want %v", sub1.Spec["NetworkRef"], net.URN)
+	}
+
+	// Attempt delete network with subnets → DependencyError
+	err = s.Delete(net.URN)
+	if err == nil {
+		t.Fatal("Delete network with subnets should fail")
+	}
+	var de *core.DependencyError
+	if !errors.As(err, &de) {
+		t.Fatalf("expected DependencyError, got %T: %v", err, err)
+	}
+
+	// Delete subnets
+	if err := s.Delete(sub1.URN); err != nil {
+		t.Fatalf("Delete sub1: %v", err)
+	}
+	if err := s.Delete(sub2.URN); err != nil {
+		t.Fatalf("Delete sub2: %v", err)
+	}
+
+	// Delete network (cascades default RT + SG)
+	if err := s.Delete(net.URN); err != nil {
+		t.Fatalf("Delete network: %v", err)
+	}
+
+	if s.Count() != 0 {
+		t.Errorf("store should be empty, got %d", s.Count())
 	}
 }
