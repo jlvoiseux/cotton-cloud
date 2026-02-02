@@ -7,6 +7,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"os/exec"
 	"strings"
 	"testing"
 	"time"
@@ -15,6 +16,7 @@ import (
 	awsprovider "github.com/jlvoiseux/cotton_cloud/internal/providers/aws"
 	"github.com/jlvoiseux/cotton_cloud/internal/providers/aws/mappers"
 	"github.com/jlvoiseux/cotton_cloud/internal/resources"
+	"github.com/jlvoiseux/cotton_cloud/internal/runtime"
 	"github.com/jlvoiseux/cotton_cloud/internal/server"
 )
 
@@ -1345,6 +1347,120 @@ func TestAutoScalingRoundTrip(t *testing.T) {
 		"ScalableDimension": "ecs:service:DesiredCount",
 		"ServiceNamespace":  "ecs",
 	})
+}
+
+func startTestServerWithRuntime(t *testing.T) (string, func()) {
+	t.Helper()
+	reg := core.NewSchemaRegistry()
+	resources.RegisterAll(reg)
+	store := core.NewStore(reg)
+
+	cfg := core.DefaultConfig()
+	rm := runtime.NewRuntimeManager(&cfg)
+	store.SetRuntime(rm)
+
+	provider := awsprovider.NewAWSProvider("123456789012", "us-east-1")
+	provider.RegisterMapper("sts", mappers.NewSTSMapper())
+	provider.RegisterMapper("ec2", mappers.NewEC2Mapper())
+	provider.RegisterMapper("iam", mappers.NewIAMMapper())
+	provider.RegisterMapper("elbv2", mappers.NewELBv2Mapper())
+	provider.RegisterMapper("ecs", mappers.NewECSMapper())
+	provider.RegisterMapper("ecr", mappers.NewECRMapper())
+	provider.RegisterMapper("s3", mappers.NewS3Mapper())
+	provider.RegisterMapper("dynamodb", mappers.NewDynamoDBMapper())
+	provider.RegisterMapper("logs", mappers.NewLogsMapper())
+	provider.RegisterMapper("monitoring", mappers.NewCloudWatchMapper())
+	provider.RegisterMapper("sns", mappers.NewSNSMapper())
+	provider.RegisterMapper("codebuild", mappers.NewCodeBuildMapper())
+	provider.RegisterMapper("codedeploy", mappers.NewCodeDeployMapper())
+	provider.RegisterMapper("codepipeline", mappers.NewCodePipelineMapper())
+	provider.RegisterMapper("application-autoscaling", mappers.NewAutoScalingMapper())
+
+	ln, err := net.Listen("tcp", ":0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	port := ln.Addr().(*net.TCPAddr).Port
+	ln.Close()
+
+	srv := server.New(store, provider, port)
+	if err := srv.Start(); err != nil {
+		t.Fatalf("start server: %v", err)
+	}
+
+	time.Sleep(50 * time.Millisecond)
+
+	addr := fmt.Sprintf("http://localhost:%d", port)
+	cleanup := func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		srv.Shutdown(ctx)
+	}
+	return addr, cleanup
+}
+
+func TestVpcDockerNetworkLifecycle(t *testing.T) {
+	if exec.Command("docker", "info").Run() != nil {
+		t.Skip("Docker not available")
+	}
+
+	addr, cleanup := startTestServerWithRuntime(t)
+	defer cleanup()
+
+	ec2 := func(body string) (int, string) {
+		return awsRequest(t, addr, "ec2", body, map[string]string{"Content-Type": "application/x-www-form-urlencoded"})
+	}
+
+	// CreateVpc
+	status, body := ec2("Action=CreateVpc&CidrBlock=172.28.0.0/16")
+	if status != 200 {
+		t.Fatalf("CreateVpc: status=%d body=%s", status, body)
+	}
+	vpcID := extractXMLField(body, "vpcId")
+	if vpcID == "" {
+		t.Fatalf("could not extract vpcId: %s", body)
+	}
+
+	// The VPC ID is the provider ID (vpc-xxx), but the Docker network name uses the internal resource ID.
+	// We need to find the cotton-net-xxx network. Look for any cotton- network with the right subnet.
+	out, err := exec.Command("docker", "network", "ls", "--filter", "name=cotton-", "--format", "{{.Name}}").Output()
+	if err != nil {
+		t.Fatalf("docker network ls: %v", err)
+	}
+	networks := strings.TrimSpace(string(out))
+	if networks == "" {
+		t.Fatal("expected a cotton- Docker network after CreateVpc")
+	}
+
+	// Find the network with our subnet
+	networkName := ""
+	for _, name := range strings.Split(networks, "\n") {
+		inspectOut, err := exec.Command("docker", "network", "inspect", name, "--format", "{{range .IPAM.Config}}{{.Subnet}}{{end}}").Output()
+		if err != nil {
+			continue
+		}
+		if strings.TrimSpace(string(inspectOut)) == "172.28.0.0/16" {
+			networkName = name
+			break
+		}
+	}
+	if networkName == "" {
+		t.Fatal("could not find Docker network with subnet 172.28.0.0/16")
+	}
+
+	// DeleteVpc
+	status, body = ec2(fmt.Sprintf("Action=DeleteVpc&VpcId=%s", vpcID))
+	if status != 200 {
+		t.Fatalf("DeleteVpc: status=%d body=%s", status, body)
+	}
+
+	// Verify Docker network is removed
+	err = exec.Command("docker", "network", "inspect", networkName).Run()
+	if err == nil {
+		// Cleanup in case test logic is wrong
+		exec.Command("docker", "network", "rm", networkName).Run()
+		t.Fatal("Docker network still exists after DeleteVpc")
+	}
 }
 
 // extractXMLField extracts the text content of a simple XML element.

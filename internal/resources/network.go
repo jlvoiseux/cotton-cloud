@@ -60,10 +60,22 @@ func networkOnCreate(r *core.Resource, s core.ResourceStore) error {
 	r.Outputs["DHCPOptionsID"] = core.GenerateID("dopt")
 	r.Outputs["OwnerID"] = "123456789012"
 
+	if rt := s.Runtime(); rt != nil {
+		if err := rt.CreateNetwork(r); err != nil {
+			return fmt.Errorf("creating Docker network: %w", err)
+		}
+	}
+
 	return nil
 }
 
 func networkOnDelete(r *core.Resource, s core.ResourceStore) error {
+	if rt := s.Runtime(); rt != nil {
+		if err := rt.DeleteNetwork(r); err != nil {
+			_ = err // error tolerance on delete
+		}
+	}
+
 	// Delete default route table
 	if rtID, ok := r.Outputs["DefaultRouteTableID"].(string); ok {
 		rtURN := core.FormatURN("route-table", rtID)

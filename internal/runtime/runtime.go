@@ -39,14 +39,6 @@ func (rm *RuntimeManager) DockerAvailable() bool {
 	return rm.docker
 }
 
-func (rm *RuntimeManager) CreateNetwork(r *core.Resource) error {
-	return nil
-}
-
-func (rm *RuntimeManager) DeleteNetwork(r *core.Resource) error {
-	return nil
-}
-
 func (rm *RuntimeManager) StartService(r *core.Resource, s core.ResourceStore) error {
 	return nil
 }
