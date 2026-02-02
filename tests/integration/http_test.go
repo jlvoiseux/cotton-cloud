@@ -1,12 +1,15 @@
 package integration
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
+	"os"
 	"os/exec"
 	"strings"
 	"testing"
@@ -2084,6 +2087,28 @@ func TestECSServiceStatusUpdates(t *testing.T) {
 	ecs("DeleteCluster", map[string]any{
 		"cluster": clusterARN,
 	})
+}
+
+func TestStructuredLogOutput(t *testing.T) {
+	// Capture log output
+	var logBuf bytes.Buffer
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelInfo})))
+	defer slog.SetDefault(slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo})))
+
+	addr, cleanup := startTestServer(t)
+	defer cleanup()
+
+	// Send a STS GetCallerIdentity request
+	awsRequest(t, addr, "sts",
+		"Action=GetCallerIdentity&Version=2011-06-15",
+		map[string]string{"Content-Type": "application/x-www-form-urlencoded"})
+
+	output := logBuf.String()
+	for _, field := range []string{"method=POST", "status=200", "duration_ms=", "aws.service=sts", "aws.action=GetCallerIdentity"} {
+		if !strings.Contains(output, field) {
+			t.Errorf("structured log output missing field %q, got: %s", field, output)
+		}
+	}
 }
 
 // extractXMLField extracts the text content of a simple XML element.

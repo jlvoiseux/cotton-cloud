@@ -6,10 +6,10 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
-	"time"
 
 	"github.com/jlvoiseux/cotton_cloud/internal/core"
 	"github.com/jlvoiseux/cotton_cloud/internal/providers"
+	"github.com/jlvoiseux/cotton_cloud/internal/telemetry"
 )
 
 type Server struct {
@@ -26,7 +26,7 @@ func New(store *core.Store, provider providers.Provider, port int) *Server {
 	return &Server{
 		httpServer: &http.Server{
 			Addr:    fmt.Sprintf(":%d", port),
-			Handler: loggingMiddleware(mux),
+			Handler: telemetry.Middleware(mux),
 		},
 		store: store,
 	}
@@ -54,28 +54,4 @@ func (s *Server) StartAndServe() error {
 func (s *Server) Shutdown(ctx context.Context) error {
 	slog.Info("server shutting down")
 	return s.httpServer.Shutdown(ctx)
-}
-
-func loggingMiddleware(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		start := time.Now()
-		rw := &responseWriter{ResponseWriter: w, statusCode: 200}
-		next.ServeHTTP(rw, r)
-		slog.Info("request",
-			"method", r.Method,
-			"path", r.URL.Path,
-			"status", rw.statusCode,
-			"duration_ms", time.Since(start).Milliseconds(),
-		)
-	})
-}
-
-type responseWriter struct {
-	http.ResponseWriter
-	statusCode int
-}
-
-func (rw *responseWriter) WriteHeader(code int) {
-	rw.statusCode = code
-	rw.ResponseWriter.WriteHeader(code)
 }
