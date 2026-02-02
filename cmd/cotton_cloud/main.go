@@ -21,6 +21,11 @@ import (
 const Version = "0.1.0"
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "gen-override" {
+		genOverride(os.Args[2:])
+		return
+	}
+
 	cfg, err := core.ParseConfig(os.Args[1:])
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "error: %v\n", err)
@@ -91,6 +96,48 @@ func main() {
 
 	// 6. OTel shutdown (flush pending telemetry)
 	otelShutdown(shutdownCtx)
+}
+
+func genOverride(args []string) {
+	cfg, err := core.ParseConfig(args)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "error: %v\n", err)
+		os.Exit(1)
+	}
+	fmt.Print(GenerateOverride(cfg.AWSPort))
+}
+
+func GenerateOverride(port int) string {
+	endpoint := fmt.Sprintf("http://localhost:%d", port)
+	return fmt.Sprintf(`provider "aws" {
+  region                      = "us-east-1"
+  access_key                  = "test"
+  secret_key                  = "test"
+  skip_credentials_validation = true
+  skip_metadata_api_check     = true
+  skip_requesting_account_id  = false
+
+  endpoints {
+    ec2                    = %q
+    ecs                    = %q
+    ecr                    = %q
+    elasticloadbalancingv2 = %q
+    iam                    = %q
+    sts                    = %q
+    s3                     = %q
+    dynamodb               = %q
+    cloudwatch             = %q
+    cloudwatchlogs         = %q
+    sns                    = %q
+    codebuild              = %q
+    codedeploy             = %q
+    codepipeline           = %q
+    appautoscaling         = %q
+  }
+
+  s3_use_path_style = true
+}
+`, endpoint, endpoint, endpoint, endpoint, endpoint, endpoint, endpoint, endpoint, endpoint, endpoint, endpoint, endpoint, endpoint, endpoint, endpoint)
 }
 
 func setupLogging(level string) {
