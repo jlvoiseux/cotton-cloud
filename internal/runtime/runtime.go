@@ -13,6 +13,7 @@ type RuntimeManager struct {
 	Storage  *StorageRuntime
 	Tables   *TableRuntime
 	Registry *RegistryRuntime
+	Builder  *BuildRuntime
 	Config   *core.Config
 	docker   bool
 }
@@ -24,6 +25,7 @@ func NewRuntimeManager(cfg *core.Config) *RuntimeManager {
 		Storage:  NewStorageRuntime(cfg.DataDir),
 		Tables:   NewTableRuntime(cfg.SeedDir),
 		Registry: NewRegistryRuntime(),
+		Builder:  NewBuildRuntime(cfg.SourceDir, cfg.DockerHost),
 		Config:   cfg,
 	}
 
