@@ -3,6 +3,7 @@ package runtime
 import (
 	"log/slog"
 	"os/exec"
+	"time"
 
 	"github.com/jlvoiseux/cotton_cloud/internal/core"
 )
@@ -18,6 +19,9 @@ type RuntimeManager struct {
 	LB         *LBRuntime
 	Config     *core.Config
 	docker     bool
+	stopLoop   chan struct{}
+	loopDone   chan struct{}
+	logSince   map[string]time.Time
 }
 
 func NewRuntimeManager(cfg *core.Config) *RuntimeManager {

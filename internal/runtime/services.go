@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"os/exec"
 	"strings"
+	"time"
 
 	"github.com/jlvoiseux/cotton_cloud/internal/core"
 )
@@ -322,6 +323,85 @@ func (rm *RuntimeManager) updateClusterCount(r *core.Resource, s core.ResourceSt
 		}
 	}
 	cluster.Outputs["RunningTasksCount"] = total
+}
+
+// StartStatusLoop starts a background goroutine that collects container logs
+// and updates running counts every 5 seconds.
+func (rm *RuntimeManager) StartStatusLoop(store core.ResourceStore) {
+	if !rm.docker {
+		return
+	}
+	rm.stopLoop = make(chan struct{})
+	rm.loopDone = make(chan struct{})
+	rm.logSince = make(map[string]time.Time)
+	go rm.runStatusLoop(store)
+}
+
+// StopStatusLoop signals the background loop to stop and waits for it to exit.
+func (rm *RuntimeManager) StopStatusLoop() {
+	if rm.stopLoop == nil {
+		return
+	}
+	close(rm.stopLoop)
+	<-rm.loopDone
+}
+
+func (rm *RuntimeManager) runStatusLoop(store core.ResourceStore) {
+	defer close(rm.loopDone)
+	ticker := time.NewTicker(5 * time.Second)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-rm.stopLoop:
+			return
+		case <-ticker.C:
+			rm.collectLogsAndUpdateStatus(store)
+		}
+	}
+}
+
+func (rm *RuntimeManager) collectLogsAndUpdateStatus(store core.ResourceStore) {
+	services := store.List("container-service")
+	for _, r := range services {
+		serviceName, _ := r.Spec["Name"].(string)
+		if serviceName == "" {
+			continue
+		}
+
+		containers := rm.findServiceContainers(serviceName)
+		runningCount := 0
+
+		for _, id := range containers {
+			// Collect logs
+			since := rm.logSince[id]
+			sinceStr := ""
+			if !since.IsZero() {
+				sinceStr = since.Format(time.RFC3339)
+			}
+			logs, err := rm.Containers.ContainerLogs(id, sinceStr)
+			if err == nil && logs != "" {
+				for _, line := range strings.Split(strings.TrimRight(logs, "\n"), "\n") {
+					if line != "" {
+						slog.Info(fmt.Sprintf("[cotton-%s] %s", serviceName, line))
+					}
+				}
+			}
+			rm.logSince[id] = time.Now()
+
+			// Check container state
+			info, err := rm.Containers.InspectContainer(id)
+			if err == nil && info.State == "running" {
+				runningCount++
+			}
+		}
+
+		oldCount, _ := r.Outputs["RunningCount"].(int)
+		r.Outputs["RunningCount"] = runningCount
+		if runningCount != oldCount {
+			rm.updateClusterCount(r, store)
+		}
+	}
 }
 
 func getInt(val any, def int) int {

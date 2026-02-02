@@ -177,6 +177,23 @@ func (cr *ContainerRuntime) InspectContainer(id string) (*ContainerInfo, error) 
 	return info, nil
 }
 
+// ContainerLogs returns logs from a container since the given timestamp.
+// The since parameter is an RFC3339 timestamp or duration (e.g. "5s").
+func (cr *ContainerRuntime) ContainerLogs(id, since string) (string, error) {
+	args := []string{"logs"}
+	if since != "" {
+		args = append(args, "--since="+since)
+	}
+	args = append(args, id)
+
+	cmd := cr.dockerCmd(args...)
+	output, err := cmd.CombinedOutput()
+	if err != nil {
+		return "", fmt.Errorf("docker logs %s: %s: %w", id, string(output), err)
+	}
+	return string(output), nil
+}
+
 // AllocateHostPort allocates a host port from the port pool.
 func (cr *ContainerRuntime) AllocateHostPort() (int, error) {
 	return cr.ports.Allocate()

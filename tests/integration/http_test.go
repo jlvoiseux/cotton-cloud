@@ -1903,6 +1903,189 @@ func TestLBProxyListening(t *testing.T) {
 	}
 }
 
+func TestECSServiceStatusUpdates(t *testing.T) {
+	if exec.Command("docker", "info").Run() != nil {
+		t.Skip("Docker not available")
+	}
+
+	reg := core.NewSchemaRegistry()
+	resources.RegisterAll(reg)
+	store := core.NewStore(reg)
+
+	cfg := core.DefaultConfig()
+	rm := runtime.NewRuntimeManager(&cfg)
+	store.SetRuntime(rm)
+	rm.StartStatusLoop(store)
+	defer rm.StopStatusLoop()
+
+	provider := awsprovider.NewAWSProvider("123456789012", "us-east-1")
+	provider.RegisterMapper("sts", mappers.NewSTSMapper())
+	provider.RegisterMapper("ec2", mappers.NewEC2Mapper())
+	provider.RegisterMapper("iam", mappers.NewIAMMapper())
+	provider.RegisterMapper("elbv2", mappers.NewELBv2Mapper())
+	provider.RegisterMapper("ecs", mappers.NewECSMapper())
+	provider.RegisterMapper("ecr", mappers.NewECRMapper())
+	provider.RegisterMapper("s3", mappers.NewS3Mapper())
+	provider.RegisterMapper("dynamodb", mappers.NewDynamoDBMapper())
+	provider.RegisterMapper("logs", mappers.NewLogsMapper())
+	provider.RegisterMapper("monitoring", mappers.NewCloudWatchMapper())
+	provider.RegisterMapper("sns", mappers.NewSNSMapper())
+	provider.RegisterMapper("codebuild", mappers.NewCodeBuildMapper())
+	provider.RegisterMapper("codedeploy", mappers.NewCodeDeployMapper())
+	provider.RegisterMapper("codepipeline", mappers.NewCodePipelineMapper())
+	provider.RegisterMapper("application-autoscaling", mappers.NewAutoScalingMapper())
+
+	ln, err := net.Listen("tcp", ":0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	port := ln.Addr().(*net.TCPAddr).Port
+	ln.Close()
+
+	srv := server.New(store, provider, port)
+	if err := srv.Start(); err != nil {
+		t.Fatalf("start server: %v", err)
+	}
+	defer func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		srv.Shutdown(ctx)
+	}()
+
+	time.Sleep(50 * time.Millisecond)
+	addr := fmt.Sprintf("http://localhost:%d", port)
+
+	ecs := func(action string, params map[string]any) map[string]any {
+		t.Helper()
+		body, _ := json.Marshal(params)
+		status, respBody := awsRequest(t, addr, "ecs", string(body), map[string]string{
+			"X-Amz-Target": "AmazonEC2ContainerServiceV20141113." + action,
+			"Content-Type":  "application/x-amz-json-1.1",
+		})
+		var result map[string]any
+		json.Unmarshal([]byte(respBody), &result)
+		if status != 200 {
+			t.Fatalf("ECS %s: status=%d body=%s", action, status, respBody)
+		}
+		return result
+	}
+
+	// Create cluster
+	clusterResp := ecs("CreateCluster", map[string]any{
+		"clusterName": "status-test-cluster",
+	})
+	cluster := clusterResp["cluster"].(map[string]any)
+	clusterARN := cluster["clusterArn"].(string)
+
+	// Register task definition
+	taskResp := ecs("RegisterTaskDefinition", map[string]any{
+		"family":                  "status-test-task",
+		"networkMode":             "awsvpc",
+		"requiresCompatibilities": []string{"FARGATE"},
+		"cpu":                     "256",
+		"memory":                  "512",
+		"containerDefinitions": []map[string]any{
+			{
+				"name":  "app",
+				"image": "nginx:alpine",
+				"portMappings": []map[string]any{
+					{"containerPort": 80, "protocol": "tcp"},
+				},
+			},
+		},
+	})
+	taskDef := taskResp["taskDefinition"].(map[string]any)
+	taskDefARN := taskDef["taskDefinitionArn"].(string)
+
+	// Create service (desiredCount=1)
+	svcResp := ecs("CreateService", map[string]any{
+		"cluster":        clusterARN,
+		"serviceName":    "status-test-svc",
+		"taskDefinition": taskDefARN,
+		"desiredCount":   float64(1),
+		"launchType":     "FARGATE",
+	})
+	svc := svcResp["service"].(map[string]any)
+	svcARN := svc["serviceArn"].(string)
+
+	// Wait for status loop cycle (>6s)
+	time.Sleep(7 * time.Second)
+
+	// DescribeServices — verify runningCount >= 1
+	descResp := ecs("DescribeServices", map[string]any{
+		"cluster":  clusterARN,
+		"services": []any{svcARN},
+	})
+	services := descResp["services"].([]any)
+	if len(services) == 0 {
+		t.Fatal("expected at least 1 service in DescribeServices")
+	}
+	svcDesc := services[0].(map[string]any)
+	rc, _ := svcDesc["runningCount"].(float64)
+	if rc < 1 {
+		t.Fatalf("expected runningCount >= 1, got %.0f", rc)
+	}
+
+	// DescribeClusters — verify runningTasksCount >= 1
+	clusterDescResp := ecs("DescribeClusters", map[string]any{
+		"clusters": []any{clusterARN},
+	})
+	clusters := clusterDescResp["clusters"].([]any)
+	if len(clusters) == 0 {
+		t.Fatal("expected at least 1 cluster in DescribeClusters")
+	}
+	clusterDesc := clusters[0].(map[string]any)
+	rtc, _ := clusterDesc["runningTasksCount"].(float64)
+	if rtc < 1 {
+		t.Fatalf("expected runningTasksCount >= 1, got %.0f", rtc)
+	}
+
+	// Stop container externally
+	out, _ := exec.Command("docker", "ps", "-q", "--filter", "label=cotton.service=status-test-svc").Output()
+	containerIDs := strings.TrimSpace(string(out))
+	if containerIDs != "" {
+		for _, cid := range strings.Split(containerIDs, "\n") {
+			exec.Command("docker", "stop", "-t", "2", cid).Run()
+		}
+	}
+
+	// Wait for another status loop cycle
+	time.Sleep(7 * time.Second)
+
+	// DescribeServices — verify runningCount == 0
+	descResp = ecs("DescribeServices", map[string]any{
+		"cluster":  clusterARN,
+		"services": []any{svcARN},
+	})
+	services = descResp["services"].([]any)
+	svcDesc = services[0].(map[string]any)
+	rc, _ = svcDesc["runningCount"].(float64)
+	if rc != 0 {
+		t.Fatalf("expected runningCount == 0 after stop, got %.0f", rc)
+	}
+
+	// Cleanup
+	ecs("DeleteService", map[string]any{
+		"cluster": clusterARN,
+		"service": svcARN,
+	})
+
+	// Clean up any remaining containers
+	out, _ = exec.Command("docker", "ps", "-a", "-q", "--filter", "label=cotton.service=status-test-svc").Output()
+	if ids := strings.TrimSpace(string(out)); ids != "" {
+		for _, cid := range strings.Split(ids, "\n") {
+			exec.Command("docker", "rm", "-f", cid).Run()
+		}
+	}
+
+	ecs("DeregisterTaskDefinition", map[string]any{
+		"taskDefinition": taskDefARN,
+	})
+	ecs("DeleteCluster", map[string]any{
+		"cluster": clusterARN,
+	})
+}
+
 // extractXMLField extracts the text content of a simple XML element.
 func extractXMLField(xml, field string) string {
 	open := "<" + field + ">"
