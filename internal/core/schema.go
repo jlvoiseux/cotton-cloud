@@ -6,7 +6,18 @@ import (
 
 // RuntimeHook is the interface for runtime operations called from schema hooks.
 // When no runtime is configured, a no-op implementation is used.
-type RuntimeHook interface{}
+type RuntimeHook interface {
+	CreateNetwork(r *Resource) error
+	DeleteNetwork(r *Resource) error
+	StartService(r *Resource, s ResourceStore) error
+	ReconcileService(r *Resource, s ResourceStore) error
+	StopService(r *Resource, s ResourceStore) error
+	CreateLoadBalancer(r *Resource) error
+	DeleteLoadBalancer(r *Resource) error
+	ConfigureListener(r *Resource, s ResourceStore) error
+	CreateTable(r *Resource) error
+	DeleteTable(r *Resource) error
+}
 
 type FieldDef struct {
 	Name       string
