@@ -11,6 +11,7 @@ type RuntimeManager struct {
 	LBPorts  *PortAllocator
 	AppPorts *PortAllocator
 	Storage  *StorageRuntime
+	Tables   *TableRuntime
 	Config   *core.Config
 	docker   bool
 }
@@ -20,6 +21,7 @@ func NewRuntimeManager(cfg *core.Config) *RuntimeManager {
 		LBPorts:  NewPortAllocator(cfg.LBPortStart, cfg.LBPortEnd),
 		AppPorts: NewPortAllocator(cfg.AppPortStart, cfg.AppPortEnd),
 		Storage:  NewStorageRuntime(cfg.DataDir),
+		Tables:   NewTableRuntime(cfg.SeedDir),
 		Config:   cfg,
 	}
 
@@ -66,10 +68,16 @@ func (rm *RuntimeManager) ConfigureListener(r *core.Resource, s core.ResourceSto
 }
 
 func (rm *RuntimeManager) CreateTable(r *core.Resource) error {
+	name, _ := r.Spec["Name"].(string)
+	hashKey, _ := r.Spec["HashKey"].(string)
+	rangeKey, _ := r.Spec["RangeKey"].(string)
+	rm.Tables.CreateTable(name, hashKey, rangeKey)
 	return nil
 }
 
 func (rm *RuntimeManager) DeleteTable(r *core.Resource) error {
+	name, _ := r.Spec["Name"].(string)
+	rm.Tables.DeleteTable(name)
 	return nil
 }
 

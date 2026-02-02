@@ -1349,6 +1349,105 @@ func TestAutoScalingRoundTrip(t *testing.T) {
 	})
 }
 
+func TestDynamoDBDataOperations(t *testing.T) {
+	addr, cleanup := startTestServerWithRuntime(t)
+	defer cleanup()
+
+	ddb := func(action string, params map[string]any) map[string]any {
+		t.Helper()
+		body, _ := json.Marshal(params)
+		status, respBody := awsRequest(t, addr, "dynamodb", string(body), map[string]string{
+			"X-Amz-Target": "DynamoDB_20120810." + action,
+			"Content-Type":  "application/x-amz-json-1.0",
+		})
+		var result map[string]any
+		json.Unmarshal([]byte(respBody), &result)
+		if status != 200 {
+			t.Fatalf("DynamoDB %s: status=%d body=%s", action, status, respBody)
+		}
+		return result
+	}
+
+	// Create table
+	ddb("CreateTable", map[string]any{
+		"TableName":   "test-data-table",
+		"BillingMode": "PAY_PER_REQUEST",
+		"KeySchema": []any{
+			map[string]any{"AttributeName": "pk", "KeyType": "HASH"},
+		},
+		"AttributeDefinitions": []any{
+			map[string]any{"AttributeName": "pk", "AttributeType": "S"},
+		},
+	})
+
+	// PutItem
+	ddb("PutItem", map[string]any{
+		"TableName": "test-data-table",
+		"Item": map[string]any{
+			"pk":   map[string]any{"S": "user1"},
+			"name": map[string]any{"S": "Alice"},
+			"age":  map[string]any{"N": "30"},
+		},
+	})
+
+	ddb("PutItem", map[string]any{
+		"TableName": "test-data-table",
+		"Item": map[string]any{
+			"pk":   map[string]any{"S": "user2"},
+			"name": map[string]any{"S": "Bob"},
+			"age":  map[string]any{"N": "25"},
+		},
+	})
+
+	// GetItem
+	getResp := ddb("GetItem", map[string]any{
+		"TableName": "test-data-table",
+		"Key": map[string]any{
+			"pk": map[string]any{"S": "user1"},
+		},
+	})
+	item := getResp["Item"].(map[string]any)
+	nameAttr := item["name"].(map[string]any)
+	if nameAttr["S"] != "Alice" {
+		t.Fatalf("expected Alice, got %v", nameAttr["S"])
+	}
+
+	// Scan
+	scanResp := ddb("Scan", map[string]any{
+		"TableName": "test-data-table",
+	})
+	scanItems := scanResp["Items"].([]any)
+	if len(scanItems) != 2 {
+		t.Fatalf("expected 2 items in scan, got %d", len(scanItems))
+	}
+	scanCount := scanResp["Count"]
+	if scanCount != float64(2) {
+		t.Fatalf("expected count 2, got %v", scanCount)
+	}
+
+	// DeleteItem
+	ddb("DeleteItem", map[string]any{
+		"TableName": "test-data-table",
+		"Key": map[string]any{
+			"pk": map[string]any{"S": "user2"},
+		},
+	})
+
+	// Verify deletion
+	scanResp = ddb("Scan", map[string]any{
+		"TableName": "test-data-table",
+	})
+	scanItems = scanResp["Items"].([]any)
+	if len(scanItems) != 1 {
+		t.Fatalf("expected 1 item after delete, got %d", len(scanItems))
+	}
+
+	// Delete table
+	ddb("DeleteTable", map[string]any{
+		"TableName": "test-data-table",
+	})
+}
+
 func TestS3ObjectLifecycle(t *testing.T) {
 	addr, cleanup := startTestServerWithRuntime(t)
 	defer cleanup()

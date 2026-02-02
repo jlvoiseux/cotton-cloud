@@ -27,7 +27,23 @@ func RegisterTable(reg *core.SchemaRegistry) {
 		},
 		StatusDefaults: map[string]any{"TableStatus": "ACTIVE"},
 		ComputeOutputs: tableComputeOutputs,
+		OnCreate:       tableOnCreate,
+		OnDelete:       tableOnDelete,
 	})
+}
+
+func tableOnCreate(r *core.Resource, s core.ResourceStore) error {
+	if rt := s.Runtime(); rt != nil {
+		return rt.CreateTable(r)
+	}
+	return nil
+}
+
+func tableOnDelete(r *core.Resource, s core.ResourceStore) error {
+	if rt := s.Runtime(); rt != nil {
+		_ = rt.DeleteTable(r) // error tolerance on delete
+	}
+	return nil
 }
 
 func tableComputeOutputs(r *core.Resource, s core.ResourceStore) {

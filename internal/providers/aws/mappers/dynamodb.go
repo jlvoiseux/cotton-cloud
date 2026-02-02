@@ -6,6 +6,7 @@ import (
 
 	"github.com/jlvoiseux/cotton_cloud/internal/core"
 	"github.com/jlvoiseux/cotton_cloud/internal/providers/aws/awsutil"
+	"github.com/jlvoiseux/cotton_cloud/internal/runtime"
 )
 
 type DynamoDBMapper struct{}
@@ -32,6 +33,22 @@ func (m *DynamoDBMapper) Handle(action string, params map[string]any, store *cor
 		return m.listTagsOfResource(params, store)
 	case "TagResource":
 		return m.tagResource(params, store)
+	case "PutItem":
+		return m.putItem(params, store)
+	case "GetItem":
+		return m.getItem(params, store)
+	case "DeleteItem":
+		return m.deleteItem(params, store)
+	case "Scan":
+		return m.scan(params, store)
+	case "Query":
+		return m.query(params, store)
+	case "UpdateItem":
+		return m.updateItem(params, store)
+	case "BatchGetItem":
+		return m.batchGetItem(params, store)
+	case "BatchWriteItem":
+		return m.batchWriteItem(params, store)
 	default:
 		return nil, fmt.Errorf("DynamoDB action not implemented: %s", action)
 	}
@@ -236,6 +253,287 @@ func (m *DynamoDBMapper) tagResource(params map[string]any, store *core.Store) (
 	}
 
 	return map[string]any{}, nil
+}
+
+func (m *DynamoDBMapper) getTableRuntime(store *core.Store) *runtime.TableRuntime {
+	if rt := store.Runtime(); rt != nil {
+		if rm, ok := rt.(*runtime.RuntimeManager); ok {
+			return rm.Tables
+		}
+	}
+	return nil
+}
+
+func (m *DynamoDBMapper) putItem(params map[string]any, store *core.Store) (any, error) {
+	tableName, _ := params["TableName"].(string)
+	ddbItem, _ := params["Item"].(map[string]any)
+	if ddbItem == nil {
+		return nil, &core.InvalidParameterError{Field: "Item", Message: "Item is required"}
+	}
+
+	tr := m.getTableRuntime(store)
+	if tr == nil {
+		return map[string]any{}, nil
+	}
+
+	item := runtime.UnmarshalDynamoDBItem(ddbItem)
+	if err := tr.PutItem(tableName, item); err != nil {
+		return nil, fmt.Errorf("PutItem: %w", err)
+	}
+
+	return map[string]any{}, nil
+}
+
+func (m *DynamoDBMapper) getItem(params map[string]any, store *core.Store) (any, error) {
+	tableName, _ := params["TableName"].(string)
+	ddbKey, _ := params["Key"].(map[string]any)
+	if ddbKey == nil {
+		return nil, &core.InvalidParameterError{Field: "Key", Message: "Key is required"}
+	}
+
+	tr := m.getTableRuntime(store)
+	if tr == nil {
+		return map[string]any{}, nil
+	}
+
+	key := runtime.UnmarshalDynamoDBItem(ddbKey)
+	item, err := tr.GetItem(tableName, key)
+	if err != nil {
+		return nil, fmt.Errorf("GetItem: %w", err)
+	}
+
+	result := map[string]any{}
+	if item != nil {
+		result["Item"] = runtime.MarshalDynamoDBItem(item)
+	}
+	return result, nil
+}
+
+func (m *DynamoDBMapper) deleteItem(params map[string]any, store *core.Store) (any, error) {
+	tableName, _ := params["TableName"].(string)
+	ddbKey, _ := params["Key"].(map[string]any)
+	if ddbKey == nil {
+		return nil, &core.InvalidParameterError{Field: "Key", Message: "Key is required"}
+	}
+
+	tr := m.getTableRuntime(store)
+	if tr == nil {
+		return map[string]any{}, nil
+	}
+
+	key := runtime.UnmarshalDynamoDBItem(ddbKey)
+	if err := tr.DeleteItem(tableName, key); err != nil {
+		return nil, fmt.Errorf("DeleteItem: %w", err)
+	}
+
+	return map[string]any{}, nil
+}
+
+func (m *DynamoDBMapper) scan(params map[string]any, store *core.Store) (any, error) {
+	tableName, _ := params["TableName"].(string)
+
+	tr := m.getTableRuntime(store)
+	if tr == nil {
+		return map[string]any{"Items": []any{}, "Count": 0, "ScannedCount": 0}, nil
+	}
+
+	items, err := tr.Scan(tableName)
+	if err != nil {
+		return nil, fmt.Errorf("Scan: %w", err)
+	}
+
+	var ddbItems []any
+	for _, item := range items {
+		ddbItems = append(ddbItems, runtime.MarshalDynamoDBItem(item))
+	}
+	if ddbItems == nil {
+		ddbItems = []any{}
+	}
+
+	return map[string]any{
+		"Items":        ddbItems,
+		"Count":        len(ddbItems),
+		"ScannedCount": len(ddbItems),
+	}, nil
+}
+
+func (m *DynamoDBMapper) query(params map[string]any, store *core.Store) (any, error) {
+	tableName, _ := params["TableName"].(string)
+
+	tr := m.getTableRuntime(store)
+	if tr == nil {
+		return map[string]any{"Items": []any{}, "Count": 0, "ScannedCount": 0}, nil
+	}
+
+	// Parse KeyConditionExpression to get partition key
+	hashKey, _, ok := tr.GetTableInfo(tableName)
+	if !ok {
+		return nil, fmt.Errorf("table not found: %s", tableName)
+	}
+
+	var partitionValue any
+	if exprValues, ok := params["ExpressionAttributeValues"].(map[string]any); ok {
+		for _, v := range exprValues {
+			if vm, ok := v.(map[string]any); ok {
+				partitionValue = runtime.UnmarshalDynamoDBValue(vm)
+				break
+			}
+		}
+	}
+
+	if partitionValue == nil {
+		// Fallback: scan
+		return m.scan(params, store)
+	}
+
+	items, err := tr.Query(tableName, hashKey, partitionValue)
+	if err != nil {
+		return nil, fmt.Errorf("Query: %w", err)
+	}
+
+	var ddbItems []any
+	for _, item := range items {
+		ddbItems = append(ddbItems, runtime.MarshalDynamoDBItem(item))
+	}
+	if ddbItems == nil {
+		ddbItems = []any{}
+	}
+
+	return map[string]any{
+		"Items":        ddbItems,
+		"Count":        len(ddbItems),
+		"ScannedCount": len(ddbItems),
+	}, nil
+}
+
+func (m *DynamoDBMapper) updateItem(params map[string]any, store *core.Store) (any, error) {
+	tableName, _ := params["TableName"].(string)
+	ddbKey, _ := params["Key"].(map[string]any)
+	if ddbKey == nil {
+		return nil, &core.InvalidParameterError{Field: "Key", Message: "Key is required"}
+	}
+
+	tr := m.getTableRuntime(store)
+	if tr == nil {
+		return map[string]any{}, nil
+	}
+
+	key := runtime.UnmarshalDynamoDBItem(ddbKey)
+
+	// Parse ExpressionAttributeValues for updates
+	updates := make(map[string]any)
+	if exprValues, ok := params["ExpressionAttributeValues"].(map[string]any); ok {
+		if exprNames, ok := params["ExpressionAttributeNames"].(map[string]any); ok {
+			for placeholder, attrVal := range exprValues {
+				if vm, ok := attrVal.(map[string]any); ok {
+					val := runtime.UnmarshalDynamoDBValue(vm)
+					// Try to map the placeholder to a real attribute name
+					namePlaceholder := "#" + placeholder[1:] // :val -> #val
+					if realName, ok := exprNames[namePlaceholder]; ok {
+						updates[realName.(string)] = val
+					} else {
+						updates[placeholder] = val
+					}
+				}
+			}
+		} else {
+			for placeholder, attrVal := range exprValues {
+				if vm, ok := attrVal.(map[string]any); ok {
+					updates[placeholder] = runtime.UnmarshalDynamoDBValue(vm)
+				}
+			}
+		}
+	}
+
+	item, err := tr.UpdateItem(tableName, key, updates)
+	if err != nil {
+		return nil, fmt.Errorf("UpdateItem: %w", err)
+	}
+
+	result := map[string]any{}
+	if item != nil {
+		result["Attributes"] = runtime.MarshalDynamoDBItem(item)
+	}
+	return result, nil
+}
+
+func (m *DynamoDBMapper) batchGetItem(params map[string]any, store *core.Store) (any, error) {
+	tr := m.getTableRuntime(store)
+	if tr == nil {
+		return map[string]any{"Responses": map[string]any{}, "UnprocessedKeys": map[string]any{}}, nil
+	}
+
+	requestItems, _ := params["RequestItems"].(map[string]any)
+	requests := make(map[string][]map[string]any)
+
+	for tableName, req := range requestItems {
+		if reqMap, ok := req.(map[string]any); ok {
+			if keys, ok := reqMap["Keys"].([]any); ok {
+				for _, k := range keys {
+					if km, ok := k.(map[string]any); ok {
+						requests[tableName] = append(requests[tableName], runtime.UnmarshalDynamoDBItem(km))
+					}
+				}
+			}
+		}
+	}
+
+	results, err := tr.BatchGetItem(requests)
+	if err != nil {
+		return nil, fmt.Errorf("BatchGetItem: %w", err)
+	}
+
+	responses := make(map[string]any)
+	for tableName, items := range results {
+		var ddbItems []any
+		for _, item := range items {
+			ddbItems = append(ddbItems, runtime.MarshalDynamoDBItem(item))
+		}
+		responses[tableName] = ddbItems
+	}
+
+	return map[string]any{
+		"Responses":       responses,
+		"UnprocessedKeys": map[string]any{},
+	}, nil
+}
+
+func (m *DynamoDBMapper) batchWriteItem(params map[string]any, store *core.Store) (any, error) {
+	tr := m.getTableRuntime(store)
+	if tr == nil {
+		return map[string]any{"UnprocessedItems": map[string]any{}}, nil
+	}
+
+	requestItems, _ := params["RequestItems"].(map[string]any)
+
+	for tableName, reqs := range requestItems {
+		if reqList, ok := reqs.([]any); ok {
+			for _, req := range reqList {
+				if reqMap, ok := req.(map[string]any); ok {
+					if putReq, ok := reqMap["PutRequest"].(map[string]any); ok {
+						if item, ok := putReq["Item"].(map[string]any); ok {
+							goItem := runtime.UnmarshalDynamoDBItem(item)
+							if err := tr.PutItem(tableName, goItem); err != nil {
+								return nil, fmt.Errorf("BatchWriteItem PutItem: %w", err)
+							}
+						}
+					}
+					if delReq, ok := reqMap["DeleteRequest"].(map[string]any); ok {
+						if key, ok := delReq["Key"].(map[string]any); ok {
+							goKey := runtime.UnmarshalDynamoDBItem(key)
+							if err := tr.DeleteItem(tableName, goKey); err != nil {
+								return nil, fmt.Errorf("BatchWriteItem DeleteItem: %w", err)
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+
+	return map[string]any{
+		"UnprocessedItems": map[string]any{},
+	}, nil
 }
 
 func (m *DynamoDBMapper) formatTableDescription(r *core.Resource, arn string, keySchema, attrDefs []any) map[string]any {
