@@ -77,6 +77,8 @@ func (m *ECRMapper) describeRepositories(params map[string]any, store *core.Stor
 			name, _ := n.(string)
 			r, err := store.GetByName("container-registry", name)
 			if err != nil {
+				// Repository not found — return RepositoryNotFoundException
+				// which the provider interprets as already-deleted
 				return nil, &core.NotFoundError{URN: name}
 			}
 			arn := r.ProviderARN["aws"]
@@ -100,6 +102,9 @@ func (m *ECRMapper) describeRepositories(params map[string]any, store *core.Stor
 func (m *ECRMapper) deleteRepository(params map[string]any, store *core.Store, id *awsutil.AWSIdentity) (any, error) {
 	name, _ := params["repositoryName"].(string)
 	r, err := store.GetByName("container-registry", name)
+	if err != nil {
+		r, err = store.GetByProviderID("aws", name)
+	}
 	if err != nil {
 		return nil, &core.NotFoundError{URN: name}
 	}

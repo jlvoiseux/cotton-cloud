@@ -57,8 +57,14 @@ func (m *CodeBuildMapper) createProject(params map[string]any, store *core.Store
 	if v, ok := params["timeoutInMinutes"].(float64); ok {
 		spec["BuildTimeout"] = int(v)
 	}
+	if v, ok := params["queuedTimeoutInMinutes"].(float64); ok {
+		spec["QueuedTimeout"] = int(v)
+	}
 	if v, ok := params["logsConfig"].(map[string]any); ok {
 		spec["LogsConfig"] = v
+	}
+	if v, ok := params["description"].(string); ok {
+		spec["Description"] = v
 	}
 
 	r, err := store.Create("build-project", name, spec)
@@ -77,12 +83,16 @@ func (m *CodeBuildMapper) createProject(params map[string]any, store *core.Store
 
 func (m *CodeBuildMapper) batchGetProjects(params map[string]any, store *core.Store, id *awsutil.AWSIdentity) (any, error) {
 	names, _ := params["names"].([]any)
-	var projects []map[string]any
-	var notFound []string
+	projects := make([]map[string]any, 0)
+	notFound := make([]string, 0)
 
 	for _, n := range names {
 		name, _ := n.(string)
+		// Try by name first, then by ARN
 		r, err := store.GetByName("build-project", name)
+		if err != nil {
+			r, err = store.GetByProviderARN("aws", name)
+		}
 		if err != nil {
 			notFound = append(notFound, name)
 			continue
@@ -116,6 +126,12 @@ func (m *CodeBuildMapper) updateProject(params map[string]any, store *core.Store
 	if v, ok := params["logsConfig"].(map[string]any); ok {
 		updates["LogsConfig"] = v
 	}
+	if v, ok := params["description"].(string); ok {
+		updates["Description"] = v
+	}
+	if v, ok := params["queuedTimeoutInMinutes"].(float64); ok {
+		updates["QueuedTimeout"] = int(v)
+	}
 
 	if len(updates) > 0 {
 		store.Update(r.URN, updates)
@@ -130,6 +146,10 @@ func (m *CodeBuildMapper) deleteProject(params map[string]any, store *core.Store
 	name, _ := params["name"].(string)
 	r, err := store.GetByName("build-project", name)
 	if err != nil {
+		// Try by ARN
+		r, err = store.GetByProviderARN("aws", name)
+	}
+	if err != nil {
 		return nil, &core.NotFoundError{URN: name}
 	}
 	if err := store.Delete(r.URN); err != nil {
@@ -140,10 +160,22 @@ func (m *CodeBuildMapper) deleteProject(params map[string]any, store *core.Store
 
 func (m *CodeBuildMapper) formatProject(r *core.Resource, arn string, store *core.Store) map[string]any {
 	result := map[string]any{
-		"name":    r.Spec["Name"],
-		"arn":     arn,
-		"created": r.CreatedAt.UTC().Format(time.RFC3339),
+		"name":              r.Spec["Name"],
+		"arn":               arn,
+		"created":           r.CreatedAt.UTC().Format(time.RFC3339),
+		"projectVisibility": "PRIVATE",
 	}
+
+	if v, ok := r.Spec["Description"].(string); ok && v != "" {
+		result["description"] = v
+	}
+
+	queuedTimeout := 480
+	if v, ok := r.Spec["QueuedTimeout"].(int); ok && v > 0 {
+		queuedTimeout = v
+	}
+	result["queuedTimeoutInMinutes"] = queuedTimeout
+
 	if v, ok := r.Spec["Source"]; ok {
 		result["source"] = v
 	}

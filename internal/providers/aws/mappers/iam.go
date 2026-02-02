@@ -17,6 +17,8 @@ func NewIAMMapper() *IAMMapper {
 
 func (m *IAMMapper) Handle(action string, params map[string]any, store *core.Store, identity *Identity) (any, error) {
 	switch action {
+	case "GetUser":
+		return m.getUser(params, identity)
 	case "CreateRole":
 		return m.createRole(params, store, identity)
 	case "GetRole":
@@ -47,9 +49,39 @@ func (m *IAMMapper) Handle(action string, params map[string]any, store *core.Sto
 		return m.attachRolePolicy(params, store, identity)
 	case "DetachRolePolicy":
 		return m.detachRolePolicy(params, store, identity)
+	case "ListRoles":
+		return m.listRoles(store, identity)
 	default:
 		return nil, fmt.Errorf("IAM action not implemented: %s", action)
 	}
+}
+
+// --- User types ---
+
+type GetUserResult struct {
+	XMLName xml.Name `xml:"GetUserResult"`
+	User    IAMUser  `xml:"User"`
+}
+
+type IAMUser struct {
+	Path       string `xml:"Path"`
+	UserName   string `xml:"UserName"`
+	UserId     string `xml:"UserId"`
+	Arn        string `xml:"Arn"`
+	CreateDate string `xml:"CreateDate"`
+}
+
+func (m *IAMMapper) getUser(params map[string]any, identity *Identity) (*GetUserResult, error) {
+	id := &awsutil.AWSIdentity{AccountID: identity.AccountID, Region: identity.Region, Partition: identity.Partition}
+	return &GetUserResult{
+		User: IAMUser{
+			Path:       "/",
+			UserName:   "default",
+			UserId:     identity.AccountID,
+			Arn:        id.IAMARN("user/default"),
+			CreateDate: "2023-01-01T00:00:00Z",
+		},
+	}, nil
 }
 
 // --- Role types ---
@@ -91,7 +123,8 @@ func (m *IAMMapper) createRole(params map[string]any, store *core.Store, identit
 	}
 
 	var tags map[string]string
-	if tagList, ok := params["Tags"].([]any); ok {
+	tagList := extractIAMMemberList(params, "Tags")
+	if len(tagList) > 0 {
 		tags = awsutil.ParseEC2Tags(tagList)
 	}
 
@@ -168,11 +201,25 @@ func (m *IAMMapper) tagRole(params map[string]any, store *core.Store, identity *
 	if err != nil {
 		return nil, err
 	}
-	if tagList, ok := params["Tags"].([]any); ok {
+	tagList := extractIAMMemberList(params, "Tags")
+	if len(tagList) > 0 {
 		tags := awsutil.ParseEC2Tags(tagList)
 		store.SetTags(r.URN, tags)
 	}
 	return nil, nil
+}
+
+// extractIAMMemberList handles both []any and {"member": []any} formats from query protocol
+func extractIAMMemberList(params map[string]any, key string) []any {
+	if arr, ok := params[key].([]any); ok {
+		return arr
+	}
+	if m, ok := params[key].(map[string]any); ok {
+		if members, ok := m["member"].([]any); ok {
+			return members
+		}
+	}
+	return nil
 }
 
 type ListRoleTagsResult struct {
@@ -279,6 +326,7 @@ type IAMPolicy struct {
 	DefaultVersionId string `xml:"DefaultVersionId"`
 	AttachmentCount  int    `xml:"AttachmentCount"`
 	IsAttachable     bool   `xml:"IsAttachable"`
+	Description      string `xml:"Description,omitempty"`
 	CreateDate       string `xml:"CreateDate"`
 	UpdateDate       string `xml:"UpdateDate"`
 }
@@ -316,6 +364,7 @@ func (m *IAMMapper) createPolicy(params map[string]any, store *core.Store, ident
 func buildIAMPolicy(r *core.Resource, arn string) IAMPolicy {
 	name, _ := r.Spec["Name"].(string)
 	path, _ := r.Spec["Path"].(string)
+	description, _ := r.Spec["Description"].(string)
 	versionID, _ := r.Outputs["DefaultVersionID"].(string)
 	attachCount := 0
 	if ac, ok := r.Outputs["AttachmentCount"].(int); ok {
@@ -330,6 +379,7 @@ func buildIAMPolicy(r *core.Resource, arn string) IAMPolicy {
 		DefaultVersionId: versionID,
 		AttachmentCount:  attachCount,
 		IsAttachable:     true,
+		Description:      description,
 		CreateDate:       r.CreatedAt.UTC().Format("2006-01-02T15:04:05Z"),
 		UpdateDate:       r.UpdatedAt.UTC().Format("2006-01-02T15:04:05Z"),
 	}
@@ -481,4 +531,40 @@ func (m *IAMMapper) detachRolePolicy(params map[string]any, store *core.Store, i
 	}
 
 	return nil, nil
+}
+
+// --- ListRoles ---
+
+type ListRolesResult struct {
+	XMLName     xml.Name    `xml:"ListRolesResult"`
+	Roles       IAMRoleList `xml:"Roles"`
+	IsTruncated bool        `xml:"IsTruncated"`
+}
+
+type IAMRoleList struct {
+	Members []IAMRole `xml:"member"`
+}
+
+func (m *IAMMapper) listRoles(store *core.Store, identity *Identity) (*ListRolesResult, error) {
+	id := &awsutil.AWSIdentity{AccountID: identity.AccountID, Region: identity.Region, Partition: identity.Partition}
+	result := &ListRolesResult{}
+	for _, r := range store.List("role") {
+		roleName, _ := r.Spec["Name"].(string)
+		arn := id.IAMARN("role/" + roleName)
+		if a, ok := r.ProviderARN["aws"]; ok {
+			arn = a
+		}
+		assumeDoc, _ := r.Spec["AssumeRolePolicyDocument"].(string)
+		role := IAMRole{
+			Path:                     "/",
+			RoleName:                 roleName,
+			RoleId:                   r.ID,
+			Arn:                      arn,
+			CreateDate:               r.CreatedAt.UTC().Format("2006-01-02T15:04:05Z"),
+			AssumeRolePolicyDocument: assumeDoc,
+			MaxSessionDuration:       3600,
+		}
+		result.Roles.Members = append(result.Roles.Members, role)
+	}
+	return result, nil
 }

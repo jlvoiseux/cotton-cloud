@@ -31,6 +31,8 @@ func (m *CodeDeployMapper) Handle(action string, params map[string]any, store *c
 		return m.updateDeploymentGroup(params, store, id)
 	case "DeleteDeploymentGroup":
 		return m.deleteDeploymentGroup(params, store)
+	case "ListTagsForResource":
+		return m.listTagsForResource()
 	default:
 		return nil, fmt.Errorf("CodeDeploy action not implemented: %s", action)
 	}
@@ -277,4 +279,10 @@ func (m *CodeDeployMapper) formatDeployGroup(r *core.Resource, store *core.Store
 	}
 
 	return result
+}
+
+func (m *CodeDeployMapper) listTagsForResource() (any, error) {
+	return map[string]any{
+		"Tags": []any{},
+	}, nil
 }

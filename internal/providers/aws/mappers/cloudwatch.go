@@ -3,10 +3,28 @@ package mappers
 import (
 	"encoding/xml"
 	"fmt"
+	"strconv"
 
 	"github.com/jlvoiseux/cotton_cloud/internal/core"
 	"github.com/jlvoiseux/cotton_cloud/internal/providers/aws/awsutil"
 )
+
+func parseFloat(s string) float64 {
+	f, _ := strconv.ParseFloat(s, 64)
+	return f
+}
+
+func extractMemberList(params map[string]any, key string) []any {
+	if arr, ok := params[key].([]any); ok {
+		return arr
+	}
+	if m, ok := params[key].(map[string]any); ok {
+		if members, ok := m["member"].([]any); ok {
+			return members
+		}
+	}
+	return nil
+}
 
 type CloudWatchMapper struct{}
 
@@ -61,16 +79,18 @@ func (m *CloudWatchMapper) putMetricAlarm(params map[string]any, store *core.Sto
 		spec["EvaluationPeriods"] = parseInt(v)
 	}
 	if v, ok := params["Threshold"].(string); ok {
-		spec["Threshold"] = parseInt(v)
+		spec["Threshold"] = parseFloat(v)
+	}
+	if v, ok := params["AlarmDescription"].(string); ok {
+		spec["AlarmDescription"] = v
 	}
 
 	// Parse dimensions from dot-notation: Dimensions.member.N.Name/Value
 	var dims []map[string]any
-	if dimensions, ok := params["Dimensions"].([]any); ok {
-		for _, d := range dimensions {
-			if m, ok := d.(map[string]any); ok {
-				dims = append(dims, m)
-			}
+	dimList := extractMemberList(params, "Dimensions")
+	for _, d := range dimList {
+		if m, ok := d.(map[string]any); ok {
+			dims = append(dims, m)
 		}
 	}
 	if len(dims) > 0 {
@@ -78,16 +98,15 @@ func (m *CloudWatchMapper) putMetricAlarm(params map[string]any, store *core.Sto
 	}
 
 	// Parse alarm actions
-	if actions, ok := params["AlarmActions"].([]any); ok {
-		var actionStrs []string
-		for _, a := range actions {
-			if s, ok := a.(string); ok {
-				actionStrs = append(actionStrs, s)
-			}
+	actionList := extractMemberList(params, "AlarmActions")
+	var actionStrs []string
+	for _, a := range actionList {
+		if s, ok := a.(string); ok {
+			actionStrs = append(actionStrs, s)
 		}
-		if len(actionStrs) > 0 {
-			spec["AlarmActions"] = actionStrs
-		}
+	}
+	if len(actionStrs) > 0 {
+		spec["AlarmActions"] = actionStrs
 	}
 
 	// Check if alarm exists (update case)
@@ -119,26 +138,45 @@ type CWMetricAlarmList struct {
 }
 
 type CWMetricAlarm struct {
-	AlarmName          string `xml:"AlarmName"`
-	AlarmArn           string `xml:"AlarmArn"`
-	Namespace          string `xml:"Namespace,omitempty"`
-	MetricName         string `xml:"MetricName,omitempty"`
-	Statistic          string `xml:"Statistic,omitempty"`
-	ComparisonOperator string `xml:"ComparisonOperator,omitempty"`
-	Period             int    `xml:"Period,omitempty"`
-	EvaluationPeriods  int    `xml:"EvaluationPeriods,omitempty"`
-	Threshold          int    `xml:"Threshold,omitempty"`
-	StateValue         string `xml:"StateValue"`
-	ActionsEnabled     bool   `xml:"ActionsEnabled"`
+	AlarmName          string          `xml:"AlarmName"`
+	AlarmArn           string          `xml:"AlarmArn"`
+	AlarmDescription   string          `xml:"AlarmDescription,omitempty"`
+	Namespace          string          `xml:"Namespace,omitempty"`
+	MetricName         string          `xml:"MetricName,omitempty"`
+	Statistic          string          `xml:"Statistic,omitempty"`
+	ComparisonOperator string          `xml:"ComparisonOperator,omitempty"`
+	Period             int             `xml:"Period,omitempty"`
+	EvaluationPeriods  int             `xml:"EvaluationPeriods,omitempty"`
+	Threshold          float64         `xml:"Threshold,omitempty"`
+	Dimensions         CWDimensionList `xml:"Dimensions"`
+	StateValue         string          `xml:"StateValue"`
+	ActionsEnabled     bool            `xml:"ActionsEnabled"`
+}
+
+type CWDimensionList struct {
+	Members []CWDimension `xml:"member"`
+}
+
+type CWDimension struct {
+	Name  string `xml:"Name"`
+	Value string `xml:"Value"`
 }
 
 func (m *CloudWatchMapper) describeAlarms(params map[string]any, store *core.Store, id *awsutil.AWSIdentity) (any, error) {
-	// Parse AlarmNames filter
+	// Parse AlarmNames filter (may come as []any or {"member": []any})
 	var alarmNames []string
 	if names, ok := params["AlarmNames"].([]any); ok {
 		for _, n := range names {
 			if s, ok := n.(string); ok {
 				alarmNames = append(alarmNames, s)
+			}
+		}
+	} else if nm, ok := params["AlarmNames"].(map[string]any); ok {
+		if members, ok := nm["member"].([]any); ok {
+			for _, n := range members {
+				if s, ok := n.(string); ok {
+					alarmNames = append(alarmNames, s)
+				}
 			}
 		}
 	}
@@ -159,6 +197,7 @@ func (m *CloudWatchMapper) describeAlarms(params map[string]any, store *core.Sto
 			AlarmName:      name,
 			AlarmArn:       r.ProviderARN["aws"],
 			ActionsEnabled: true,
+			StateValue:     "INSUFFICIENT_DATA",
 		}
 		if v, ok := r.Spec["Namespace"].(string); ok {
 			alarm.Namespace = v
@@ -178,11 +217,20 @@ func (m *CloudWatchMapper) describeAlarms(params map[string]any, store *core.Sto
 		if v, ok := r.Spec["EvaluationPeriods"].(int); ok {
 			alarm.EvaluationPeriods = v
 		}
-		if v, ok := r.Spec["Threshold"].(int); ok {
+		if v, ok := r.Spec["Threshold"].(float64); ok {
 			alarm.Threshold = v
+		} else if v, ok := r.Spec["Threshold"].(int); ok {
+			alarm.Threshold = float64(v)
 		}
-		if v, ok := r.Status["StateValue"].(string); ok {
-			alarm.StateValue = v
+		if v, ok := r.Spec["AlarmDescription"].(string); ok {
+			alarm.AlarmDescription = v
+		}
+		if dims, ok := r.Spec["Dimensions"].([]map[string]any); ok {
+			for _, d := range dims {
+				dimName, _ := d["Name"].(string)
+				dimValue, _ := d["Value"].(string)
+				alarm.Dimensions.Members = append(alarm.Dimensions.Members, CWDimension{Name: dimName, Value: dimValue})
+			}
 		}
 
 		alarms = append(alarms, alarm)
@@ -194,15 +242,14 @@ func (m *CloudWatchMapper) describeAlarms(params map[string]any, store *core.Sto
 }
 
 func (m *CloudWatchMapper) deleteAlarms(params map[string]any, store *core.Store) (any, error) {
-	if names, ok := params["AlarmNames"].([]any); ok {
-		for _, n := range names {
-			name, _ := n.(string)
-			r, err := store.GetByName("metric-alarm", name)
-			if err != nil {
-				continue
-			}
-			store.Delete(r.URN)
+	names := extractMemberList(params, "AlarmNames")
+	for _, n := range names {
+		name, _ := n.(string)
+		r, err := store.GetByName("metric-alarm", name)
+		if err != nil {
+			continue
 		}
+		store.Delete(r.URN)
 	}
 	return nil, nil
 }

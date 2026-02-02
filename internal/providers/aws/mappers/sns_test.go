@@ -36,8 +36,8 @@ func TestSNSTopicLifecycle(t *testing.T) {
 	if attrMap["TopicArn"] != topicResult.TopicArn {
 		t.Errorf("TopicArn attr = %q", attrMap["TopicArn"])
 	}
-	if attrMap["DisplayName"] != "my-topic" {
-		t.Errorf("DisplayName = %q", attrMap["DisplayName"])
+	if attrMap["DisplayName"] != "" {
+		t.Errorf("DisplayName = %q, want empty", attrMap["DisplayName"])
 	}
 	if attrMap["Owner"] != "123456789012" {
 		t.Errorf("Owner = %q", attrMap["Owner"])

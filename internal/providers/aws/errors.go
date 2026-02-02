@@ -68,6 +68,8 @@ func mapNotFoundError(service, urn string) *AWSError {
 		return &AWSError{Code: "ResourceNotFound", Message: "resource not found: " + urn, StatusCode: 404}
 	case "sns":
 		return &AWSError{Code: "NotFound", Message: "resource not found: " + urn, StatusCode: 404}
+	case "ecr":
+		return &AWSError{Code: "RepositoryNotFoundException", Message: "resource not found: " + urn, StatusCode: 400}
 	default:
 		return &AWSError{Code: "ResourceNotFoundException", Message: "resource not found: " + urn, StatusCode: 404}
 	}

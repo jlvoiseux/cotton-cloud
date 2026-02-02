@@ -39,6 +39,7 @@ func startTestServer(t *testing.T) (string, func()) {
 	provider.RegisterMapper("codebuild", mappers.NewCodeBuildMapper())
 	provider.RegisterMapper("codedeploy", mappers.NewCodeDeployMapper())
 	provider.RegisterMapper("codepipeline", mappers.NewCodePipelineMapper())
+	provider.RegisterMapper("application-autoscaling", mappers.NewAutoScalingMapper())
 
 	ln, err := net.Listen("tcp", ":0")
 	if err != nil {
@@ -1269,6 +1270,81 @@ func TestCodeServicesRoundTrip(t *testing.T) {
 	cd("DeleteDeploymentGroup", map[string]any{"applicationName": "test-app", "deploymentGroupName": "test-dg"})
 	cd("DeleteApplication", map[string]any{"applicationName": "test-app"})
 	cb("DeleteProject", map[string]any{"name": "test-build"})
+}
+
+func TestAutoScalingRoundTrip(t *testing.T) {
+	addr, cleanup := startTestServer(t)
+	defer cleanup()
+
+	as := func(action string, params map[string]any) map[string]any {
+		t.Helper()
+		status, result := jsonServiceRequest(t, addr, "application-autoscaling", "AWSApplicationAutoscalingFrontendService", action, params)
+		if status != 200 {
+			t.Fatalf("AutoScaling %s: status=%d body=%v", action, status, result)
+		}
+		return result
+	}
+
+	// Register scalable target
+	as("RegisterScalableTarget", map[string]any{
+		"ResourceId":        "service/test-cluster/Service-test",
+		"ScalableDimension": "ecs:service:DesiredCount",
+		"ServiceNamespace":  "ecs",
+		"MinCapacity":       float64(1),
+		"MaxCapacity":       float64(4),
+	})
+
+	// Describe scalable targets
+	descTargets := as("DescribeScalableTargets", map[string]any{
+		"ServiceNamespace": "ecs",
+	})
+	targets := descTargets["ScalableTargets"].([]any)
+	if len(targets) != 1 {
+		t.Fatalf("expected 1 target, got %d", len(targets))
+	}
+
+	// Put scaling policy
+	putResult := as("PutScalingPolicy", map[string]any{
+		"PolicyName":        "cpu-policy",
+		"ResourceId":        "service/test-cluster/Service-test",
+		"ScalableDimension": "ecs:service:DesiredCount",
+		"ServiceNamespace":  "ecs",
+		"PolicyType":        "TargetTrackingScaling",
+		"TargetTrackingScalingPolicyConfiguration": map[string]any{
+			"TargetValue":      float64(50),
+			"ScaleInCooldown":  float64(60),
+			"ScaleOutCooldown": float64(60),
+			"PredefinedMetricSpecification": map[string]any{
+				"PredefinedMetricType": "ECSServiceAverageCPUUtilization",
+			},
+		},
+	})
+	if putResult["PolicyARN"] == nil || putResult["PolicyARN"] == "" {
+		t.Error("PolicyARN is empty")
+	}
+
+	// Describe scaling policies
+	descPolicies := as("DescribeScalingPolicies", map[string]any{
+		"ServiceNamespace": "ecs",
+		"ResourceId":       "service/test-cluster/Service-test",
+	})
+	policies := descPolicies["ScalingPolicies"].([]any)
+	if len(policies) != 1 {
+		t.Fatalf("expected 1 policy, got %d", len(policies))
+	}
+
+	// Cleanup
+	as("DeleteScalingPolicy", map[string]any{
+		"PolicyName":        "cpu-policy",
+		"ResourceId":        "service/test-cluster/Service-test",
+		"ScalableDimension": "ecs:service:DesiredCount",
+		"ServiceNamespace":  "ecs",
+	})
+	as("DeregisterScalableTarget", map[string]any{
+		"ResourceId":        "service/test-cluster/Service-test",
+		"ScalableDimension": "ecs:service:DesiredCount",
+		"ServiceNamespace":  "ecs",
+	})
 }
 
 // extractXMLField extracts the text content of a simple XML element.

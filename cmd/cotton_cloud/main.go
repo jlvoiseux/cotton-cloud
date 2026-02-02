@@ -47,6 +47,7 @@ func main() {
 	provider.RegisterMapper("codebuild", mappers.NewCodeBuildMapper())
 	provider.RegisterMapper("codedeploy", mappers.NewCodeDeployMapper())
 	provider.RegisterMapper("codepipeline", mappers.NewCodePipelineMapper())
+	provider.RegisterMapper("application-autoscaling", mappers.NewAutoScalingMapper())
 
 	srv := server.New(store, provider, cfg.AWSPort)
 	if err := srv.Start(); err != nil {

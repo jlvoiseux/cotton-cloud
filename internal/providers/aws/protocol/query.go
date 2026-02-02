@@ -63,40 +63,66 @@ func EncodeEC2Response(action string, requestID string, body any) ([]byte, error
 	if err != nil {
 		return nil, err
 	}
-	wrapper.Body = string(bodyBytes)
+
+	bodyStr := string(bodyBytes)
+	// If the marshaled body has an outer element that matches the response name
+	// (e.g., <AllocateAddressResponse>), strip it to avoid double-wrapping.
+	// Elements that represent nested data (e.g., <vpc>, <subnetSet>) are kept as-is.
+	respName := action + "Response"
+	if strings.HasPrefix(bodyStr, "<"+respName+">") || strings.HasPrefix(bodyStr, "<"+respName+" ") {
+		bodyStr = stripOuterElement(bodyStr)
+	}
+	wrapper.Body = bodyStr
 
 	return marshalXML(wrapper)
 }
 
+// stripOuterElement removes the outermost XML element, leaving just the inner content.
+func stripOuterElement(xmlStr string) string {
+	start := strings.Index(xmlStr, ">")
+	if start < 0 {
+		return xmlStr
+	}
+	end := strings.LastIndex(xmlStr, "</")
+	if end < 0 || end <= start {
+		return xmlStr
+	}
+	return xmlStr[start+1 : end]
+}
+
 // IAM/ELBv2-style XML response: <{Action}Response><{Action}Result>...</{Action}Result><ResponseMetadata>...</ResponseMetadata></{Action}Response>
+// The body is marshaled and placed inside <{Action}Result>. If the body's XMLName already matches
+// {Action}Result, the outer element from Marshal is stripped to avoid double-wrapping.
 func EncodeResultResponse(action string, requestID string, body any) ([]byte, error) {
-	var bodyXML string
+	var innerXML string
 	if body != nil {
 		b, err := xml.Marshal(body)
 		if err != nil {
 			return nil, err
 		}
-		bodyXML = string(b)
+		// Strip the outermost element from marshal output since we add our own <{Action}Result> wrapper
+		innerXML = stripOuterElement(string(b))
 	}
 
 	result := fmt.Sprintf(`<%sResponse xmlns="https://elasticloadbalancing.amazonaws.com/doc/2015-12-01/"><%sResult>%s</%sResult><ResponseMetadata><RequestId>%s</RequestId></ResponseMetadata></%sResponse>`,
-		action, action, bodyXML, action, requestID, action)
+		action, action, innerXML, action, requestID, action)
 
 	return []byte(xml.Header + result), nil
 }
 
 func EncodeIAMResponse(action string, requestID string, body any) ([]byte, error) {
-	var bodyXML string
+	var innerXML string
 	if body != nil {
 		b, err := xml.Marshal(body)
 		if err != nil {
 			return nil, err
 		}
-		bodyXML = string(b)
+		// Strip the outermost element from marshal output since we add our own <{Action}Result> wrapper
+		innerXML = stripOuterElement(string(b))
 	}
 
 	result := fmt.Sprintf(`<%sResponse xmlns="https://iam.amazonaws.com/doc/2010-05-08/"><%sResult>%s</%sResult><ResponseMetadata><RequestId>%s</RequestId></ResponseMetadata></%sResponse>`,
-		action, action, bodyXML, action, requestID, action)
+		action, action, innerXML, action, requestID, action)
 
 	return []byte(xml.Header + result), nil
 }

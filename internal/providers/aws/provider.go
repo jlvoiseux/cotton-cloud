@@ -109,9 +109,12 @@ func (p *AWSProvider) handleQuery(w http.ResponseWriter, r *http.Request, store 
 
 	w.Header().Set("Content-Type", "text/xml")
 	var resp []byte
-	if service == "ec2" {
+	switch service {
+	case "ec2":
 		resp, err = protocol.EncodeEC2Response(action, requestID, result)
-	} else {
+	case "iam", "sts":
+		resp, err = protocol.EncodeIAMResponse(action, requestID, result)
+	default:
 		resp, err = protocol.EncodeResultResponse(action, requestID, result)
 	}
 	if err != nil {

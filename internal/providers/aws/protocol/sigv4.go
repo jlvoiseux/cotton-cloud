@@ -70,6 +70,7 @@ var targetPrefixToService = map[string]string{
 	"GraniteServiceVersion20100801":                "monitoring",
 	"AmazonSSM":                                    "ssm",
 	"AWSApplicationAutoscalingFrontendService":     "application-autoscaling",
+	"AnyScaleFrontendService":                      "application-autoscaling",
 	"CodeBuild_20161006":                           "codebuild",
 	"CodeDeploy_20141006":                          "codedeploy",
 	"CodePipeline_20150709":                        "codepipeline",

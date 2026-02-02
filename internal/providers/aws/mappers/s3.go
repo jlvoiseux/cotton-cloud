@@ -3,6 +3,8 @@ package mappers
 import (
 	"encoding/xml"
 	"fmt"
+	"io"
+	"net/http"
 
 	"github.com/jlvoiseux/cotton_cloud/internal/core"
 	"github.com/jlvoiseux/cotton_cloud/internal/providers/aws/awsutil"
@@ -67,9 +69,11 @@ func (m *S3Mapper) Handle(action string, params map[string]any, store *core.Stor
 		return m.putBucketAcl(bucket, store)
 	case "PutBucketTagging":
 		return m.putBucketTagging(bucket, params, store)
+	case "ListObjectsV2":
+		return m.listObjectsV2(bucket, store)
 	default:
 		_ = subResource
-		return nil, fmt.Errorf("S3 action not implemented: %s", action)
+		return nil, &S3Error{Code: "NotImplemented", Message: "S3 action not implemented: " + action, StatusCode: 501}
 	}
 }
 
@@ -299,17 +303,58 @@ func (m *S3Mapper) putBucketAcl(bucket string, store *core.Store) (any, error) {
 	return nil, nil
 }
 
+type ListBucketResult struct {
+	XMLName               xml.Name `xml:"ListBucketResult"`
+	Xmlns                 string   `xml:"xmlns,attr"`
+	Name                  string   `xml:"Name"`
+	Prefix                string   `xml:"Prefix"`
+	MaxKeys               int      `xml:"MaxKeys"`
+	IsTruncated           bool     `xml:"IsTruncated"`
+	KeyCount              int      `xml:"KeyCount"`
+}
+
+func (m *S3Mapper) listObjectsV2(bucket string, store *core.Store) (any, error) {
+	if _, err := m.resolveByName(bucket, store); err != nil {
+		return nil, err
+	}
+	return &ListBucketResult{
+		Xmlns:       "http://s3.amazonaws.com/doc/2006-03-01/",
+		Name:        bucket,
+		MaxKeys:     1000,
+		IsTruncated: false,
+		KeyCount:    0,
+	}, nil
+}
+
+type s3TaggingRequest struct {
+	XMLName xml.Name `xml:"Tagging"`
+	TagSet  struct {
+		Tags []struct {
+			Key   string `xml:"Key"`
+			Value string `xml:"Value"`
+		} `xml:"Tag"`
+	} `xml:"TagSet"`
+}
+
 func (m *S3Mapper) putBucketTagging(bucket string, params map[string]any, store *core.Store) (any, error) {
 	r, err := m.resolveByName(bucket, store)
 	if err != nil {
 		return nil, err
 	}
 
-	// The request body comes as raw XML, but for now we accept it via params
-	// In a real implementation, we'd parse the XML body
-	// For testing, tags may come as params
-	if tags, ok := params["Tags"].(map[string]string); ok {
-		store.SetTags(r.URN, tags)
+	// Parse XML body from the request
+	if req, ok := params["Request"].(*http.Request); ok && req.Body != nil {
+		body, err := io.ReadAll(req.Body)
+		if err == nil && len(body) > 0 {
+			var tagging s3TaggingRequest
+			if err := xml.Unmarshal(body, &tagging); err == nil {
+				tags := make(map[string]string)
+				for _, t := range tagging.TagSet.Tags {
+					tags[t.Key] = t.Value
+				}
+				store.SetTags(r.URN, tags)
+			}
+		}
 	}
 
 	return nil, nil

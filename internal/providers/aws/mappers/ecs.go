@@ -10,10 +10,18 @@ import (
 	"github.com/jlvoiseux/cotton_cloud/internal/providers/aws/awsutil"
 )
 
-type ECSMapper struct{}
+type ECSMapper struct {
+	deletedServices  map[string]map[string]any // ARN → formatted service response
+	deletedClusters  map[string]map[string]any // ARN → formatted cluster response
+	deletedTaskDefs  map[string]map[string]any // ARN → formatted task definition response
+}
 
 func NewECSMapper() *ECSMapper {
-	return &ECSMapper{}
+	return &ECSMapper{
+		deletedServices: make(map[string]map[string]any),
+		deletedClusters: make(map[string]map[string]any),
+		deletedTaskDefs: make(map[string]map[string]any),
+	}
 }
 
 func (m *ECSMapper) Handle(action string, params map[string]any, store *core.Store, identity *Identity) (any, error) {
@@ -88,6 +96,11 @@ func (m *ECSMapper) describeClusters(params map[string]any, store *core.Store, i
 
 		r, arn := m.resolveCluster(name, store, id)
 		if r == nil {
+			// Check deleted clusters cache
+			if cached, ok := m.deletedClusters[name]; ok {
+				result = append(result, cached)
+				continue
+			}
 			failures = append(failures, map[string]any{
 				"arn":    name,
 				"reason": "MISSING",
@@ -110,13 +123,16 @@ func (m *ECSMapper) deleteCluster(params map[string]any, store *core.Store, id *
 		return nil, &core.NotFoundError{URN: clusterRef}
 	}
 
+	r.Status["State"] = "INACTIVE"
+	clusterResp := m.formatCluster(r, arn, nil)
+	m.deletedClusters[arn] = clusterResp
+
 	if err := store.Delete(r.URN); err != nil {
 		return nil, err
 	}
 
-	r.Status["State"] = "INACTIVE"
 	return map[string]any{
-		"cluster": m.formatCluster(r, arn, nil),
+		"cluster": clusterResp,
 	}, nil
 }
 
@@ -269,6 +285,19 @@ func (m *ECSMapper) describeTaskDefinition(params map[string]any, store *core.St
 
 	r, arn := m.resolveTaskDefinition(tdRef, store, id)
 	if r == nil {
+		// Check deleted task definitions cache
+		// Try building the ARN from the ref to look up in cache
+		cacheKey := tdRef
+		if !strings.HasPrefix(cacheKey, "arn:") {
+			if strings.Contains(cacheKey, ":") {
+				cacheKey = id.ECSARN("task-definition/" + cacheKey)
+			}
+		}
+		if cached, ok := m.deletedTaskDefs[cacheKey]; ok {
+			return map[string]any{
+				"taskDefinition": cached,
+			}, nil
+		}
 		return nil, &core.NotFoundError{URN: tdRef}
 	}
 
@@ -284,10 +313,22 @@ func (m *ECSMapper) deregisterTaskDefinition(params map[string]any, store *core.
 		return nil, &core.NotFoundError{URN: tdRef}
 	}
 
-	r.Status["State"] = "INACTIVE"
+	resp := m.formatTaskDefinition(r, arn, id, store)
+	resp["status"] = "INACTIVE"
+
+	// Cache for subsequent DescribeTaskDefinition polling
+	m.deletedTaskDefs[arn] = resp
+
+	// Clear role refs so they don't block role deletion, then delete from store
+	delete(r.Spec, "ExecutionRoleRef")
+	delete(r.Spec, "TaskRoleRef")
+
+	if err := store.Delete(r.URN); err != nil {
+		return nil, err
+	}
 
 	return map[string]any{
-		"taskDefinition": m.formatTaskDefinition(r, arn, id, store),
+		"taskDefinition": resp,
 	}, nil
 }
 
@@ -537,6 +578,11 @@ func (m *ECSMapper) describeServices(params map[string]any, store *core.Store, i
 
 		r, svcARN := m.resolveService(name, clusterRef, store, id)
 		if r == nil {
+			// Check deleted services cache — provider polls multiple times
+			if cached, ok := m.deletedServices[name]; ok {
+				result = append(result, cached)
+				continue
+			}
 			failures = append(failures, map[string]any{
 				"arn":    name,
 				"reason": "MISSING",
@@ -645,14 +691,19 @@ func (m *ECSMapper) deleteService(params map[string]any, store *core.Store, id *
 		taskDefARN = taskDefR.ProviderARN["aws"]
 	}
 
+	// Build response before deleting
+	r.Status["State"] = "INACTIVE"
+	svc := m.formatService(r, svcARN, clusterARN, taskDefARN, id, store)
+
+	// Cache for subsequent DescribeServices polling
+	m.deletedServices[svcARN] = svc
+
 	if err := store.Delete(r.URN); err != nil {
 		return nil, err
 	}
 
-	r.Status["State"] = "INACTIVE"
-
 	return map[string]any{
-		"service": m.formatService(r, svcARN, clusterARN, taskDefARN, id, store),
+		"service": svc,
 	}, nil
 }
 

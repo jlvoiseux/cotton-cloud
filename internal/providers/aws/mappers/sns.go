@@ -28,6 +28,10 @@ func (m *SNSMapper) Handle(action string, params map[string]any, store *core.Sto
 		return m.listTagsForResource(params, store)
 	case "TagResource":
 		return m.tagResource(params, store)
+	case "SetTopicAttributes":
+		return m.setTopicAttributes(params, store)
+	case "ListSubscriptionsByTopic":
+		return m.listSubscriptionsByTopic()
 	default:
 		return nil, fmt.Errorf("SNS action not implemented: %s", action)
 	}
@@ -96,9 +100,8 @@ func (m *SNSMapper) getTopicAttributes(params map[string]any, store *core.Store,
 		return nil, &core.NotFoundError{URN: topicArn}
 	}
 
-	name, _ := r.Spec["Name"].(string)
-	displayName := name
-	if v, ok := r.Outputs["DisplayName"].(string); ok {
+	displayName := ""
+	if v, ok := r.Spec["DisplayName"].(string); ok {
 		displayName = v
 	}
 	owner := id.AccountID
@@ -187,4 +190,23 @@ func (m *SNSMapper) tagResource(params map[string]any, store *core.Store) (any, 
 	}
 
 	return nil, nil
+}
+
+func (m *SNSMapper) setTopicAttributes(params map[string]any, store *core.Store) (any, error) {
+	arn, _ := params["TopicArn"].(string)
+	_, err := store.GetByProviderARN("aws", arn)
+	if err != nil {
+		return nil, &core.NotFoundError{URN: arn}
+	}
+	// Accept and ignore attribute changes (Policy, DeliveryPolicy, etc.)
+	return nil, nil
+}
+
+type ListSubscriptionsByTopicResult struct {
+	XMLName       xml.Name `xml:"ListSubscriptionsByTopicResult"`
+	Subscriptions struct{} `xml:"Subscriptions"`
+}
+
+func (m *SNSMapper) listSubscriptionsByTopic() (*ListSubscriptionsByTopicResult, error) {
+	return &ListSubscriptionsByTopicResult{}, nil
 }

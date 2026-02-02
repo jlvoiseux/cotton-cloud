@@ -96,6 +96,12 @@ func (m *EC2Mapper) Handle(action string, params map[string]any, store *core.Sto
 		return m.describeSecurityGroupRules(params, store, identity)
 	case "CreateTags":
 		return m.createTags(params, store, identity)
+	case "DescribeVpcClassicLink":
+		return m.describeVpcClassicLink()
+	case "DescribeVpcClassicLinkDnsSupport":
+		return m.describeVpcClassicLinkDnsSupport()
+	case "DescribeNetworkAcls":
+		return m.describeNetworkAcls()
 	default:
 		return nil, fmt.Errorf("EC2 action not implemented: %s", action)
 	}
@@ -920,6 +926,7 @@ type CreateNatGatewayResult struct {
 
 type NatGWItem struct {
 	NatGatewayId         string          `xml:"natGatewayId"`
+	ConnectivityType     string          `xml:"connectivityType"`
 	State                string          `xml:"state"`
 	SubnetId             string          `xml:"subnetId"`
 	VpcId                string          `xml:"vpcId"`
@@ -985,8 +992,9 @@ func (m *EC2Mapper) createNatGateway(params map[string]any, store *core.Store, i
 	eniID, _ := r.Outputs["NetworkInterfaceID"].(string)
 
 	item := NatGWItem{
-		NatGatewayId: natID,
-		State:        "available",
+		NatGatewayId:     natID,
+		ConnectivityType: "public",
+		State:            "available",
 		SubnetId:     subnetID,
 		VpcId:        vpcID,
 		NatGatewayAddressSet: NatGWAddressSet{
@@ -1054,8 +1062,9 @@ func (m *EC2Mapper) describeNatGateways(params map[string]any, store *core.Store
 		state, _ := r.Status["State"].(string)
 
 		item := NatGWItem{
-			NatGatewayId: r.ProviderID["aws"],
-			State:        state,
+			NatGatewayId:     r.ProviderID["aws"],
+			ConnectivityType: "public",
+			State:            state,
 			SubnetId:     subnetID,
 			VpcId:        vpcID,
 			NatGatewayAddressSet: NatGWAddressSet{
@@ -1135,10 +1144,15 @@ type RTAssociationSet struct {
 }
 
 type RTAssociationItem struct {
-	RouteTableAssociationId string `xml:"routeTableAssociationId"`
-	RouteTableId            string `xml:"routeTableId"`
-	SubnetId                string `xml:"subnetId,omitempty"`
-	Main                    bool   `xml:"main"`
+	RouteTableAssociationId string           `xml:"routeTableAssociationId"`
+	RouteTableId            string           `xml:"routeTableId"`
+	SubnetId                string           `xml:"subnetId,omitempty"`
+	Main                    bool             `xml:"main"`
+	AssociationState        RTAssocState     `xml:"associationState"`
+}
+
+type RTAssocState struct {
+	State string `xml:"state"`
 }
 
 func (m *EC2Mapper) createRouteTable(params map[string]any, store *core.Store, identity *Identity) (*CreateRouteTableResult, error) {
@@ -1229,6 +1243,7 @@ func buildRouteTableItem(r *core.Resource, vpcID string, store *core.Store, iden
 			RouteTableAssociationId: assocID,
 			RouteTableId:            r.ProviderID["aws"],
 			Main:                    true,
+			AssociationState:        RTAssocState{State: "associated"},
 		})
 	}
 
@@ -1240,6 +1255,7 @@ func buildRouteTableItem(r *core.Resource, vpcID string, store *core.Store, iden
 				RouteTableAssociationId: rta.ProviderID["aws"],
 				RouteTableId:            r.ProviderID["aws"],
 				Main:                    false,
+				AssociationState:        RTAssocState{State: "associated"},
 			}
 			if subRef, ok := rta.Spec["SubnetRef"].(string); ok {
 				if sub, err := store.Get(subRef); err == nil {
@@ -1285,7 +1301,8 @@ func (m *EC2Mapper) describeRouteTables(params map[string]any, store *core.Store
 		filters = append(filters, core.Filter{Field: "ProviderID.aws", Values: []string{rtID}})
 	}
 
-	// Check for association.main and vpc-id filters
+	// Check for association.main, vpc-id, and route-table-association-id filters
+	var assocIDFilter string
 	if filterList, ok := params["Filter"].([]any); ok {
 		for _, item := range filterList {
 			fm, ok := item.(map[string]any)
@@ -1307,12 +1324,19 @@ func (m *EC2Mapper) describeRouteTables(params map[string]any, store *core.Store
 					}
 				}
 			}
+			if name == "association.route-table-association-id" {
+				if valList, ok := fm["Value"].([]any); ok && len(valList) > 0 {
+					if v, ok := valList[0].(string); ok {
+						assocIDFilter = v
+					}
+				}
+			}
 		}
 	}
 
 	resources := store.FilterResources("route-table", filters)
 
-	// Apply main and vpc filters manually
+	// Apply main, vpc, and association-id filters manually
 	result := &DescribeRouteTablesResult{}
 	for _, r := range resources {
 		if mainFilter {
@@ -1329,6 +1353,21 @@ func (m *EC2Mapper) describeRouteTables(params map[string]any, store *core.Store
 						continue
 					}
 				}
+			}
+		}
+		if assocIDFilter != "" {
+			hasAssoc := false
+			rtas := store.List("route-table-association")
+			for _, rta := range rtas {
+				if rtRef, ok := rta.Spec["RouteTableRef"].(string); ok && rtRef == r.URN {
+					if rta.ProviderID["aws"] == assocIDFilter {
+						hasAssoc = true
+						break
+					}
+				}
+			}
+			if !hasAssoc {
+				continue
 			}
 		}
 
@@ -1609,10 +1648,11 @@ type IPPermSet struct {
 }
 
 type IPPermItem struct {
-	IpProtocol string      `xml:"ipProtocol"`
-	FromPort   int         `xml:"fromPort"`
-	ToPort     int         `xml:"toPort"`
-	IpRanges   IPRangeSet  `xml:"ipRanges"`
+	IpProtocol       string           `xml:"ipProtocol"`
+	FromPort         int              `xml:"fromPort"`
+	ToPort           int              `xml:"toPort"`
+	IpRanges         IPRangeSet       `xml:"ipRanges"`
+	UserIdGroupPairs UserIdGroupSet   `xml:"groups"`
 }
 
 type IPRangeSet struct {
@@ -1623,6 +1663,14 @@ type IPRangeItem struct {
 	CidrIp string `xml:"cidrIp"`
 }
 
+type UserIdGroupSet struct {
+	Items []UserIdGroupPair `xml:"item"`
+}
+
+type UserIdGroupPair struct {
+	GroupId string `xml:"groupId"`
+}
+
 func buildIPPermissions(rules []map[string]any) []IPPermItem {
 	var perms []IPPermItem
 	for _, rule := range rules {
@@ -1630,16 +1678,8 @@ func buildIPPermissions(rules []map[string]any) []IPPermItem {
 		if p, ok := rule["Protocol"].(string); ok {
 			perm.IpProtocol = p
 		}
-		if fp, ok := rule["FromPort"].(int); ok {
-			perm.FromPort = fp
-		} else if fp, ok := rule["FromPort"].(float64); ok {
-			perm.FromPort = int(fp)
-		}
-		if tp, ok := rule["ToPort"].(int); ok {
-			perm.ToPort = tp
-		} else if tp, ok := rule["ToPort"].(float64); ok {
-			perm.ToPort = int(tp)
-		}
+		perm.FromPort = toInt(rule["FromPort"])
+		perm.ToPort = toInt(rule["ToPort"])
 		if cidrs, ok := rule["CIDRBlocks"].([]string); ok {
 			for _, cidr := range cidrs {
 				perm.IpRanges.Items = append(perm.IpRanges.Items, IPRangeItem{CidrIp: cidr})
@@ -1649,6 +1689,18 @@ func buildIPPermissions(rules []map[string]any) []IPPermItem {
 			for _, cidr := range cidrs {
 				if s, ok := cidr.(string); ok {
 					perm.IpRanges.Items = append(perm.IpRanges.Items, IPRangeItem{CidrIp: s})
+				}
+			}
+		}
+		if groups, ok := rule["SecurityGroups"].([]string); ok {
+			for _, gid := range groups {
+				perm.UserIdGroupPairs.Items = append(perm.UserIdGroupPairs.Items, UserIdGroupPair{GroupId: gid})
+			}
+		}
+		if groups, ok := rule["SecurityGroups"].([]any); ok {
+			for _, g := range groups {
+				if s, ok := g.(string); ok {
+					perm.UserIdGroupPairs.Items = append(perm.UserIdGroupPairs.Items, UserIdGroupPair{GroupId: s})
 				}
 			}
 		}
@@ -1806,10 +1858,23 @@ func (m *EC2Mapper) revokeSecurityGroupEgress(params map[string]any, store *core
 	return nil, nil
 }
 
+// extractEC2MemberList handles both []any and {"member": []any} formats from query protocol
+func extractEC2MemberList(params map[string]any, key string) []any {
+	if arr, ok := params[key].([]any); ok {
+		return arr
+	}
+	if m, ok := params[key].(map[string]any); ok {
+		if members, ok := m["member"].([]any); ok {
+			return members
+		}
+	}
+	return nil
+}
+
 func parseIPPermissions(params map[string]any) []map[string]any {
 	var rules []map[string]any
-	perms, ok := params["IpPermissions"].([]any)
-	if !ok {
+	perms := extractEC2MemberList(params, "IpPermissions")
+	if len(perms) == 0 {
 		return rules
 	}
 	for _, p := range perms {
@@ -1828,17 +1893,31 @@ func parseIPPermissions(params map[string]any) []map[string]any {
 			rule["ToPort"] = parseInt(tp)
 		}
 		var cidrs []string
-		if ranges, ok := pm["IpRanges"].([]any); ok {
-			for _, r := range ranges {
-				if rm, ok := r.(map[string]any); ok {
-					if cidr, ok := rm["CidrIp"].(string); ok {
-						cidrs = append(cidrs, cidr)
-					}
+		ipRanges := extractEC2MemberList(pm, "IpRanges")
+		for _, r := range ipRanges {
+			if rm, ok := r.(map[string]any); ok {
+				if cidr, ok := rm["CidrIp"].(string); ok {
+					cidrs = append(cidrs, cidr)
 				}
 			}
 		}
 		if len(cidrs) > 0 {
 			rule["CIDRBlocks"] = cidrs
+		}
+		var sgIDs []string
+		groups := extractEC2MemberList(pm, "Groups")
+		if len(groups) == 0 {
+			groups = extractEC2MemberList(pm, "UserIdGroupPairs")
+		}
+		for _, g := range groups {
+			if gm, ok := g.(map[string]any); ok {
+				if gid, ok := gm["GroupId"].(string); ok {
+					sgIDs = append(sgIDs, gid)
+				}
+			}
+		}
+		if len(sgIDs) > 0 {
+			rule["SecurityGroups"] = sgIDs
 		}
 		rules = append(rules, rule)
 	}
@@ -1896,6 +1975,8 @@ func toInt(v any) int {
 		return x
 	case float64:
 		return int(x)
+	case string:
+		return parseInt(x)
 	default:
 		return 0
 	}
@@ -2045,4 +2126,34 @@ func (m *EC2Mapper) createTags(params map[string]any, store *core.Store, identit
 	}
 
 	return nil, nil
+}
+
+// --- DescribeVpcClassicLink ---
+
+type DescribeVpcClassicLinkResult struct {
+	XMLName xml.Name `xml:"DescribeVpcClassicLinkResult"`
+}
+
+func (m *EC2Mapper) describeVpcClassicLink() (*DescribeVpcClassicLinkResult, error) {
+	return &DescribeVpcClassicLinkResult{}, nil
+}
+
+// --- DescribeVpcClassicLinkDnsSupport ---
+
+type DescribeVpcClassicLinkDnsSupportResult struct {
+	XMLName xml.Name `xml:"DescribeVpcClassicLinkDnsSupportResult"`
+}
+
+func (m *EC2Mapper) describeVpcClassicLinkDnsSupport() (*DescribeVpcClassicLinkDnsSupportResult, error) {
+	return &DescribeVpcClassicLinkDnsSupportResult{}, nil
+}
+
+// --- DescribeNetworkAcls ---
+
+type DescribeNetworkAclsResult struct {
+	XMLName xml.Name `xml:"DescribeNetworkAclsResult"`
+}
+
+func (m *EC2Mapper) describeNetworkAcls() (*DescribeNetworkAclsResult, error) {
+	return &DescribeNetworkAclsResult{}, nil
 }

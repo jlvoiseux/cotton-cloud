@@ -26,6 +26,7 @@ var jsonTargetPrefixToService = map[string]string{
 	"CodePipeline_20150709":                    "codepipeline",
 	"AmazonSNS":                                "sns",
 	"AWSApplicationAutoscalingFrontendService": "application-autoscaling",
+	"AnyScaleFrontendService":                  "application-autoscaling",
 }
 
 // Service to Content-Type version

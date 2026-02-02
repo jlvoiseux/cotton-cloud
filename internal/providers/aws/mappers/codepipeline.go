@@ -25,6 +25,8 @@ func (m *CodePipelineMapper) Handle(action string, params map[string]any, store 
 		return m.updatePipeline(params, store, id)
 	case "DeletePipeline":
 		return m.deletePipeline(params, store)
+	case "ListTagsForResource":
+		return m.listTagsForResource(params, store)
 	default:
 		return nil, fmt.Errorf("CodePipeline action not implemented: %s", action)
 	}
@@ -93,8 +95,8 @@ func (m *CodePipelineMapper) getPipeline(params map[string]any, store *core.Stor
 		"pipeline": m.formatPipeline(r, r.ProviderARN["aws"], store),
 		"metadata": map[string]any{
 			"pipelineArn": r.ProviderARN["aws"],
-			"created":     r.CreatedAt.UTC().String(),
-			"updated":     r.UpdatedAt.UTC().String(),
+			"created":     float64(r.CreatedAt.Unix()),
+			"updated":     float64(r.UpdatedAt.Unix()),
 		},
 	}, nil
 }
@@ -146,6 +148,23 @@ func (m *CodePipelineMapper) deletePipeline(params map[string]any, store *core.S
 		return nil, err
 	}
 	return map[string]any{}, nil
+}
+
+func (m *CodePipelineMapper) listTagsForResource(params map[string]any, store *core.Store) (any, error) {
+	arn, _ := params["resourceArn"].(string)
+	r, err := store.GetByProviderARN("aws", arn)
+	if err != nil {
+		return map[string]any{"tags": []any{}}, nil
+	}
+	tags, _ := store.GetTags(r.URN)
+	var tagList []map[string]any
+	for k, v := range tags {
+		tagList = append(tagList, map[string]any{"key": k, "value": v})
+	}
+	if tagList == nil {
+		tagList = make([]map[string]any, 0)
+	}
+	return map[string]any{"tags": tagList}, nil
 }
 
 func (m *CodePipelineMapper) formatPipeline(r *core.Resource, arn string, store *core.Store) map[string]any {

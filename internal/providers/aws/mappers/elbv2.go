@@ -53,6 +53,8 @@ func (m *ELBv2Mapper) Handle(action string, params map[string]any, store *core.S
 		return m.removeTags(params, store, identity)
 	case "DescribeTags":
 		return m.describeTags(params, store, identity)
+	case "SetSecurityGroups":
+		return nil, nil
 	default:
 		return nil, fmt.Errorf("ELBv2 action not implemented: %s", action)
 	}
@@ -113,31 +115,43 @@ func (m *ELBv2Mapper) createLoadBalancer(params map[string]any, store *core.Stor
 		lbType = "application"
 	}
 
-	// Resolve subnets
+	// Resolve subnets - can come as []any or as {"member": []any} from query params
 	var subnetURNs []string
+	var subnetList []any
 	if subnets, ok := params["Subnets"].([]any); ok {
-		for _, s := range subnets {
-			if sid, ok := s.(string); ok {
-				sub, err := store.GetByProviderID("aws", sid)
-				if err != nil {
-					return nil, &core.InvalidParameterError{Field: "Subnets", Message: "Subnet not found: " + sid}
-				}
-				subnetURNs = append(subnetURNs, sub.URN)
+		subnetList = subnets
+	} else if sm, ok := params["Subnets"].(map[string]any); ok {
+		if members, ok := sm["member"].([]any); ok {
+			subnetList = members
+		}
+	}
+	for _, s := range subnetList {
+		if sid, ok := s.(string); ok {
+			sub, err := store.GetByProviderID("aws", sid)
+			if err != nil {
+				return nil, &core.InvalidParameterError{Field: "Subnets", Message: "Subnet not found: " + sid}
 			}
+			subnetURNs = append(subnetURNs, sub.URN)
 		}
 	}
 
-	// Resolve security groups
+	// Resolve security groups - can come as []any or as {"member": []any} from query params
 	var sgURNs []string
+	var sgList []any
 	if sgs, ok := params["SecurityGroups"].([]any); ok {
-		for _, s := range sgs {
-			if sgid, ok := s.(string); ok {
-				sg, err := store.GetByProviderID("aws", sgid)
-				if err != nil {
-					return nil, &core.InvalidParameterError{Field: "SecurityGroups", Message: "SG not found: " + sgid}
-				}
-				sgURNs = append(sgURNs, sg.URN)
+		sgList = sgs
+	} else if sgm, ok := params["SecurityGroups"].(map[string]any); ok {
+		if members, ok := sgm["member"].([]any); ok {
+			sgList = members
+		}
+	}
+	for _, s := range sgList {
+		if sgid, ok := s.(string); ok {
+			sg, err := store.GetByProviderID("aws", sgid)
+			if err != nil {
+				return nil, &core.InvalidParameterError{Field: "SecurityGroups", Message: "SG not found: " + sgid}
 			}
+			sgURNs = append(sgURNs, sg.URN)
 		}
 	}
 
@@ -242,10 +256,30 @@ func (m *ELBv2Mapper) describeLoadBalancers(params map[string]any, store *core.S
 	result := &DescribeLBsResult{}
 	lbs := store.List("load-balancer")
 
+	// Parse LoadBalancerArns - can come as []any or {"member": []any}
+	var arnFilter []any
+	if arns, ok := params["LoadBalancerArns"].([]any); ok {
+		arnFilter = arns
+	} else if am, ok := params["LoadBalancerArns"].(map[string]any); ok {
+		if members, ok := am["member"].([]any); ok {
+			arnFilter = members
+		}
+	}
+
+	// Parse Names - can come as []any or {"member": []any}
+	var nameFilter []any
+	if names, ok := params["Names"].([]any); ok {
+		nameFilter = names
+	} else if nm, ok := params["Names"].(map[string]any); ok {
+		if members, ok := nm["member"].([]any); ok {
+			nameFilter = members
+		}
+	}
+
 	for _, r := range lbs {
-		if arns, ok := params["LoadBalancerArns"].([]any); ok {
+		if arnFilter != nil {
 			found := false
-			for _, a := range arns {
+			for _, a := range arnFilter {
 				if s, ok := a.(string); ok && s == r.ProviderARN["aws"] {
 					found = true
 					break
@@ -255,10 +289,10 @@ func (m *ELBv2Mapper) describeLoadBalancers(params map[string]any, store *core.S
 				continue
 			}
 		}
-		if names, ok := params["Names"].([]any); ok {
+		if nameFilter != nil {
 			found := false
 			name, _ := r.Spec["Name"].(string)
-			for _, n := range names {
+			for _, n := range nameFilter {
 				if s, ok := n.(string); ok && s == name {
 					found = true
 					break
@@ -325,14 +359,20 @@ func (m *ELBv2Mapper) modifyLBAttributes(params map[string]any, store *core.Stor
 		attrs = make(map[string]string)
 	}
 
-	if attrList, ok := params["Attributes"].([]any); ok {
-		for _, a := range attrList {
-			if am, ok := a.(map[string]any); ok {
-				key, _ := am["Key"].(string)
-				val, _ := am["Value"].(string)
-				if key != "" {
-					attrs[key] = val
-				}
+	var attrList []any
+	if al, ok := params["Attributes"].([]any); ok {
+		attrList = al
+	} else if am, ok := params["Attributes"].(map[string]any); ok {
+		if members, ok := am["member"].([]any); ok {
+			attrList = members
+		}
+	}
+	for _, a := range attrList {
+		if am, ok := a.(map[string]any); ok {
+			key, _ := am["Key"].(string)
+			val, _ := am["Value"].(string)
+			if key != "" {
+				attrs[key] = val
 			}
 		}
 	}
@@ -348,23 +388,30 @@ func (m *ELBv2Mapper) modifyLBAttributes(params map[string]any, store *core.Stor
 // --- Target Group ---
 
 type TGItem struct {
-	TargetGroupArn             string `xml:"TargetGroupArn"`
-	TargetGroupName            string `xml:"TargetGroupName"`
-	Protocol                   string `xml:"Protocol"`
-	Port                       int    `xml:"Port"`
-	VpcId                      string `xml:"VpcId"`
-	TargetType                 string `xml:"TargetType"`
-	HealthCheckProtocol        string `xml:"HealthCheckProtocol"`
-	HealthCheckPort            string `xml:"HealthCheckPort"`
-	HealthCheckPath            string `xml:"HealthCheckPath"`
-	HealthCheckIntervalSeconds int    `xml:"HealthCheckIntervalSeconds"`
-	HealthyThresholdCount      int    `xml:"HealthyThresholdCount"`
-	UnhealthyThresholdCount    int    `xml:"UnhealthyThresholdCount"`
-	Matcher                    TGMatcher `xml:"Matcher"`
+	TargetGroupArn                string `xml:"TargetGroupArn"`
+	TargetGroupName               string `xml:"TargetGroupName"`
+	Protocol                      string `xml:"Protocol"`
+	Port                          int    `xml:"Port"`
+	VpcId                         string `xml:"VpcId"`
+	TargetType                    string `xml:"TargetType"`
+	HealthCheckEnabled            bool   `xml:"HealthCheckEnabled"`
+	HealthCheckProtocol           string `xml:"HealthCheckProtocol"`
+	HealthCheckPort               string `xml:"HealthCheckPort"`
+	HealthCheckPath               string `xml:"HealthCheckPath"`
+	HealthCheckIntervalSeconds    int    `xml:"HealthCheckIntervalSeconds"`
+	HealthCheckTimeoutSeconds     int    `xml:"HealthCheckTimeoutSeconds"`
+	HealthyThresholdCount         int    `xml:"HealthyThresholdCount"`
+	UnhealthyThresholdCount       int    `xml:"UnhealthyThresholdCount"`
+	Matcher                       TGMatcher `xml:"Matcher"`
+	LoadBalancerArns              TGLBArns  `xml:"LoadBalancerArns"`
 }
 
 type TGMatcher struct {
 	HttpCode string `xml:"HttpCode"`
+}
+
+type TGLBArns struct {
+	Members []string `xml:"member"`
 }
 
 type CreateTGResult struct {
@@ -391,13 +438,46 @@ func (m *ELBv2Mapper) createTargetGroup(params map[string]any, store *core.Store
 		return nil, &core.InvalidParameterError{Field: "VpcId", Message: "VPC not found: " + vpcID}
 	}
 
-	r, err := store.Create("target-group", name, map[string]any{
+	spec := map[string]any{
 		"Name":       name,
 		"Port":       port,
 		"Protocol":   protocol,
 		"NetworkRef": network.URN,
 		"TargetType": targetType,
-	})
+	}
+
+	// Store health check params
+	if v, _ := params["HealthCheckEnabled"].(string); v == "true" {
+		spec["HealthCheckEnabled"] = true
+	}
+	if v, ok := params["HealthCheckProtocol"].(string); ok && v != "" {
+		spec["HealthCheckProtocol"] = v
+	}
+	if v, ok := params["HealthCheckPort"].(string); ok && v != "" {
+		spec["HealthCheckPort"] = v
+	}
+	if v, ok := params["HealthCheckPath"].(string); ok && v != "" {
+		spec["HealthCheckPath"] = v
+	}
+	if v := toInt(params["HealthCheckIntervalSeconds"]); v > 0 {
+		spec["HealthCheckIntervalSeconds"] = v
+	}
+	if v := toInt(params["HealthCheckTimeoutSeconds"]); v > 0 {
+		spec["HealthCheckTimeoutSeconds"] = v
+	}
+	if v := toInt(params["HealthyThresholdCount"]); v > 0 {
+		spec["HealthyThresholdCount"] = v
+	}
+	if v := toInt(params["UnhealthyThresholdCount"]); v > 0 {
+		spec["UnhealthyThresholdCount"] = v
+	}
+	if v, ok := params["Matcher"].(map[string]any); ok {
+		if httpCode, ok := v["HttpCode"].(string); ok {
+			spec["MatcherHttpCode"] = httpCode
+		}
+	}
+
+	r, err := store.Create("target-group", name, spec)
 	if err != nil {
 		return nil, err
 	}
@@ -434,13 +514,44 @@ func buildTGItem(r *core.Resource, store *core.Store) TGItem {
 		Protocol:                   protocol,
 		Port:                       port,
 		TargetType:                 targetType,
+		HealthCheckEnabled:         true,
 		HealthCheckProtocol:        protocol,
 		HealthCheckPort:            "traffic-port",
 		HealthCheckPath:            "/",
 		HealthCheckIntervalSeconds: 30,
+		HealthCheckTimeoutSeconds:  5,
 		HealthyThresholdCount:      5,
 		UnhealthyThresholdCount:    2,
 		Matcher:                    TGMatcher{HttpCode: "200"},
+	}
+
+	// Override with stored health check params
+	if v, ok := r.Spec["HealthCheckEnabled"].(bool); ok {
+		item.HealthCheckEnabled = v
+	}
+	if v, ok := r.Spec["HealthCheckProtocol"].(string); ok && v != "" {
+		item.HealthCheckProtocol = v
+	}
+	if v, ok := r.Spec["HealthCheckPort"].(string); ok && v != "" {
+		item.HealthCheckPort = v
+	}
+	if v, ok := r.Spec["HealthCheckPath"].(string); ok && v != "" {
+		item.HealthCheckPath = v
+	}
+	if v := toInt(r.Spec["HealthCheckIntervalSeconds"]); v > 0 {
+		item.HealthCheckIntervalSeconds = v
+	}
+	if v := toInt(r.Spec["HealthCheckTimeoutSeconds"]); v > 0 {
+		item.HealthCheckTimeoutSeconds = v
+	}
+	if v := toInt(r.Spec["HealthyThresholdCount"]); v > 0 {
+		item.HealthyThresholdCount = v
+	}
+	if v := toInt(r.Spec["UnhealthyThresholdCount"]); v > 0 {
+		item.UnhealthyThresholdCount = v
+	}
+	if v, ok := r.Spec["MatcherHttpCode"].(string); ok {
+		item.Matcher = TGMatcher{HttpCode: v}
 	}
 
 	if netRef, ok := r.Spec["NetworkRef"].(string); ok {
@@ -547,14 +658,20 @@ func (m *ELBv2Mapper) modifyTGAttributes(params map[string]any, store *core.Stor
 		attrs = make(map[string]string)
 	}
 
-	if attrList, ok := params["Attributes"].([]any); ok {
-		for _, a := range attrList {
-			if am, ok := a.(map[string]any); ok {
-				key, _ := am["Key"].(string)
-				val, _ := am["Value"].(string)
-				if key != "" {
-					attrs[key] = val
-				}
+	var attrList []any
+	if al, ok := params["Attributes"].([]any); ok {
+		attrList = al
+	} else if am, ok := params["Attributes"].(map[string]any); ok {
+		if members, ok := am["member"].([]any); ok {
+			attrList = members
+		}
+	}
+	for _, a := range attrList {
+		if am, ok := a.(map[string]any); ok {
+			key, _ := am["Key"].(string)
+			val, _ := am["Value"].(string)
+			if key != "" {
+				attrs[key] = val
 			}
 		}
 	}
@@ -811,17 +928,25 @@ type ELBv2Tag struct {
 func (m *ELBv2Mapper) describeTags(params map[string]any, store *core.Store, identity *Identity) (*DescribeTagsResult, error) {
 	result := &DescribeTagsResult{}
 
+	// ResourceArns can come as []any or as {"member": []any} from query params
+	var arnList []any
 	if arns, ok := params["ResourceArns"].([]any); ok {
-		for _, a := range arns {
-			if arn, ok := a.(string); ok {
-				if r, err := store.GetByProviderARN("aws", arn); err == nil {
-					desc := TagDescription{ResourceArn: arn}
-					for k, v := range r.Tags {
-						desc.Tags.Members = append(desc.Tags.Members, ELBv2Tag{Key: k, Value: v})
-					}
-					result.TagDescriptions.Members = append(result.TagDescriptions.Members, desc)
+		arnList = arns
+	} else if rm, ok := params["ResourceArns"].(map[string]any); ok {
+		if members, ok := rm["member"].([]any); ok {
+			arnList = members
+		}
+	}
+
+	for _, a := range arnList {
+		if arn, ok := a.(string); ok {
+			desc := TagDescription{ResourceArn: arn}
+			if r, err := store.GetByProviderARN("aws", arn); err == nil {
+				for k, v := range r.Tags {
+					desc.Tags.Members = append(desc.Tags.Members, ELBv2Tag{Key: k, Value: v})
 				}
 			}
+			result.TagDescriptions.Members = append(result.TagDescriptions.Members, desc)
 		}
 	}
 	return result, nil
