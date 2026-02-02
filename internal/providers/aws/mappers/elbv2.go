@@ -179,9 +179,13 @@ func (m *ELBv2Mapper) createLoadBalancer(params map[string]any, store *core.Stor
 	store.SetProviderID(r.URN, "aws", lbARN)
 	store.SetProviderARN(r.URN, "aws", lbARN)
 
-	// Compute DNS name
-	dnsName := fmt.Sprintf("%s-%s.%s.elb.amazonaws.com", name, lbSuffix, identity.Region)
-	r.Outputs["DNSName"] = dnsName
+	// Compute AWS-style DNS name, store in ProviderMeta for API responses
+	awsDNS := fmt.Sprintf("%s-%s.%s.elb.amazonaws.com", name, lbSuffix, identity.Region)
+	r.ProviderMeta["aws_dns_name"] = awsDNS
+	// Only set Outputs["DNSName"] if runtime didn't already set it (runtime sets localhost:PORT)
+	if r.Outputs["DNSName"] == nil || r.Outputs["DNSName"] == "" {
+		r.Outputs["DNSName"] = awsDNS
+	}
 
 	// Store LB attributes in ProviderMeta
 	r.ProviderMeta["attributes"] = map[string]string{

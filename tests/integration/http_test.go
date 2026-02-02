@@ -1800,6 +1800,109 @@ func TestVpcDockerNetworkLifecycle(t *testing.T) {
 	}
 }
 
+func TestLBProxyListening(t *testing.T) {
+	if exec.Command("docker", "info").Run() != nil {
+		t.Skip("Docker not available")
+	}
+
+	// Clean up any leftover cotton- Docker networks from previous runs
+	out, _ := exec.Command("docker", "network", "ls", "--filter", "name=cotton-", "--format", "{{.Name}}").Output()
+	for _, name := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+		if name != "" {
+			exec.Command("docker", "network", "rm", name).Run()
+		}
+	}
+
+	addr, cleanup := startTestServerWithRuntime(t)
+	defer cleanup()
+
+	ec2 := func(body string) (int, string) {
+		return awsRequest(t, addr, "ec2", body, map[string]string{"Content-Type": "application/x-www-form-urlencoded"})
+	}
+	elb := func(body string) (int, string) {
+		return awsRequest(t, addr, "elasticloadbalancing", body, map[string]string{"Content-Type": "application/x-www-form-urlencoded"})
+	}
+
+	// Use 172.30.0.0/16 to avoid conflicts with default Docker bridge (172.17.0.0/16)
+	status, body := ec2("Action=CreateVpc&CidrBlock=172.30.0.0/16")
+	if status != 200 {
+		t.Fatalf("CreateVpc: status=%d body=%s", status, body)
+	}
+	vpcID := extractXMLField(body, "vpcId")
+
+	// Defer cleanup of all resources in reverse order
+	var listenerARN, tgARN, lbARN, sgID, sub1ID, sub2ID string
+	defer func() {
+		if listenerARN != "" {
+			elb(fmt.Sprintf("Action=DeleteListener&ListenerArn=%s", listenerARN))
+		}
+		if tgARN != "" {
+			elb(fmt.Sprintf("Action=DeleteTargetGroup&TargetGroupArn=%s", tgARN))
+		}
+		if lbARN != "" {
+			elb(fmt.Sprintf("Action=DeleteLoadBalancer&LoadBalancerArn=%s", lbARN))
+		}
+		if sgID != "" {
+			ec2(fmt.Sprintf("Action=DeleteSecurityGroup&GroupId=%s", sgID))
+		}
+		if sub1ID != "" {
+			ec2(fmt.Sprintf("Action=DeleteSubnet&SubnetId=%s", sub1ID))
+		}
+		if sub2ID != "" {
+			ec2(fmt.Sprintf("Action=DeleteSubnet&SubnetId=%s", sub2ID))
+		}
+		if vpcID != "" {
+			ec2(fmt.Sprintf("Action=DeleteVpc&VpcId=%s", vpcID))
+		}
+	}()
+
+	_, body = ec2(fmt.Sprintf("Action=CreateSubnet&VpcId=%s&CidrBlock=172.30.1.0/24&AvailabilityZone=us-east-1a", vpcID))
+	sub1ID = extractXMLField(body, "subnetId")
+	_, body = ec2(fmt.Sprintf("Action=CreateSubnet&VpcId=%s&CidrBlock=172.30.2.0/24&AvailabilityZone=us-east-1b", vpcID))
+	sub2ID = extractXMLField(body, "subnetId")
+
+	_, body = ec2(fmt.Sprintf("Action=CreateSecurityGroup&VpcId=%s&GroupName=lb-proxy-sg&GroupDescription=LB+Proxy+SG", vpcID))
+	sgID = extractXMLField(body, "groupId")
+
+	// Create LB
+	status, body = elb(fmt.Sprintf("Action=CreateLoadBalancer&Name=lb-proxy-test&Subnets.member.1=%s&Subnets.member.2=%s&SecurityGroups.member.1=%s", sub1ID, sub2ID, sgID))
+	if status != 200 {
+		t.Fatalf("CreateLoadBalancer: status=%d body=%s", status, body)
+	}
+	lbARN = extractXMLField(body, "LoadBalancerArn")
+	lbDNS := extractXMLField(body, "DNSName")
+	if lbDNS == "" {
+		t.Fatalf("expected DNSName in LB response: %s", body)
+	}
+
+	// Create TG
+	status, body = elb(fmt.Sprintf("Action=CreateTargetGroup&Name=lb-proxy-tg&Port=80&Protocol=HTTP&VpcId=%s&TargetType=ip", vpcID))
+	if status != 200 {
+		t.Fatalf("CreateTargetGroup: status=%d body=%s", status, body)
+	}
+	tgARN = extractXMLField(body, "TargetGroupArn")
+
+	// Create listener
+	status, body = elb(fmt.Sprintf("Action=CreateListener&LoadBalancerArn=%s&Port=80&Protocol=HTTP&DefaultActions.member.1.Type=forward&DefaultActions.member.1.TargetGroupArn=%s", lbARN, tgARN))
+	if status != 200 {
+		t.Fatalf("CreateListener: status=%d body=%s", status, body)
+	}
+	listenerARN = extractXMLField(body, "ListenerArn")
+
+	// Verify LB proxy is listening by making a request to it
+	// The DNSName is in the form "localhost:PORT"
+	lbURL := fmt.Sprintf("http://%s/", lbDNS)
+	resp, err := http.Get(lbURL)
+	if err == nil {
+		resp.Body.Close()
+		// 502 (no healthy targets) is expected and proves the proxy is listening
+		t.Logf("LB proxy responded with status %d (expected 502 with no targets)", resp.StatusCode)
+	} else {
+		// Connection refused means proxy is not up - that's a failure
+		t.Fatalf("LB proxy not listening at %s: %v", lbURL, err)
+	}
+}
+
 // extractXMLField extracts the text content of a simple XML element.
 func extractXMLField(xml, field string) string {
 	open := "<" + field + ">"

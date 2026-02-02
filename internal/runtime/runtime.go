@@ -15,6 +15,7 @@ type RuntimeManager struct {
 	Registry   *RegistryRuntime
 	Builder    *BuildRuntime
 	Containers *ContainerRuntime
+	LB         *LBRuntime
 	Config     *core.Config
 	docker     bool
 }
@@ -28,6 +29,7 @@ func NewRuntimeManager(cfg *core.Config) *RuntimeManager {
 		Registry: NewRegistryRuntime(),
 		Builder:    NewBuildRuntime(cfg.SourceDir, cfg.DockerHost),
 		Containers: NewContainerRuntime(cfg.DockerHost, NewPortAllocator(cfg.AppPortStart, cfg.AppPortEnd)),
+		LB:         NewLBRuntime(NewPortAllocator(cfg.LBPortStart, cfg.LBPortEnd)),
 		Config:     cfg,
 	}
 
@@ -50,15 +52,24 @@ func (rm *RuntimeManager) DockerAvailable() bool {
 }
 
 func (rm *RuntimeManager) CreateLoadBalancer(r *core.Resource) error {
-	return nil
+	if !rm.docker {
+		return nil
+	}
+	return rm.LB.CreateLoadBalancer(r)
 }
 
 func (rm *RuntimeManager) DeleteLoadBalancer(r *core.Resource) error {
-	return nil
+	if !rm.docker {
+		return nil
+	}
+	return rm.LB.DeleteLoadBalancer(r)
 }
 
 func (rm *RuntimeManager) ConfigureListener(r *core.Resource, s core.ResourceStore) error {
-	return nil
+	if !rm.docker {
+		return nil
+	}
+	return rm.LB.ConfigureListener(r, s)
 }
 
 func (rm *RuntimeManager) CreateTable(r *core.Resource) error {

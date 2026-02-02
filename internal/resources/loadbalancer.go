@@ -19,7 +19,23 @@ func RegisterLoadBalancer(reg *core.SchemaRegistry) {
 		},
 		StatusDefaults: map[string]any{"State": "active"},
 		ComputeOutputs: lbComputeOutputs,
+		OnCreate:       lbOnCreate,
+		OnDelete:       lbOnDelete,
 	})
+}
+
+func lbOnCreate(r *core.Resource, s core.ResourceStore) error {
+	if rt := s.Runtime(); rt != nil {
+		return rt.CreateLoadBalancer(r)
+	}
+	return nil
+}
+
+func lbOnDelete(r *core.Resource, s core.ResourceStore) error {
+	if rt := s.Runtime(); rt != nil {
+		_ = rt.DeleteLoadBalancer(r) // error tolerance on delete
+	}
+	return nil
 }
 
 func lbComputeOutputs(r *core.Resource, s core.ResourceStore) {
@@ -54,5 +70,13 @@ func RegisterListener(reg *core.SchemaRegistry) {
 			{Name: "Protocol", Type: "string", Required: true},
 			{Name: "DefaultActions", Type: "[]map", Required: true},
 		},
+		OnCreate: listenerOnCreate,
 	})
+}
+
+func listenerOnCreate(r *core.Resource, s core.ResourceStore) error {
+	if rt := s.Runtime(); rt != nil {
+		return rt.ConfigureListener(r, s)
+	}
+	return nil
 }
