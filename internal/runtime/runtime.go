@@ -8,14 +8,15 @@ import (
 )
 
 type RuntimeManager struct {
-	LBPorts  *PortAllocator
-	AppPorts *PortAllocator
-	Storage  *StorageRuntime
-	Tables   *TableRuntime
-	Registry *RegistryRuntime
-	Builder  *BuildRuntime
-	Config   *core.Config
-	docker   bool
+	LBPorts    *PortAllocator
+	AppPorts   *PortAllocator
+	Storage    *StorageRuntime
+	Tables     *TableRuntime
+	Registry   *RegistryRuntime
+	Builder    *BuildRuntime
+	Containers *ContainerRuntime
+	Config     *core.Config
+	docker     bool
 }
 
 func NewRuntimeManager(cfg *core.Config) *RuntimeManager {
@@ -25,8 +26,9 @@ func NewRuntimeManager(cfg *core.Config) *RuntimeManager {
 		Storage:  NewStorageRuntime(cfg.DataDir),
 		Tables:   NewTableRuntime(cfg.SeedDir),
 		Registry: NewRegistryRuntime(),
-		Builder:  NewBuildRuntime(cfg.SourceDir, cfg.DockerHost),
-		Config:   cfg,
+		Builder:    NewBuildRuntime(cfg.SourceDir, cfg.DockerHost),
+		Containers: NewContainerRuntime(cfg.DockerHost, NewPortAllocator(cfg.AppPortStart, cfg.AppPortEnd)),
+		Config:     cfg,
 	}
 
 	if !cfg.NoRuntime {
