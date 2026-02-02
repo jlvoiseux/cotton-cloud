@@ -8,6 +8,7 @@ import (
 
 	"github.com/jlvoiseux/cotton_cloud/internal/core"
 	"github.com/jlvoiseux/cotton_cloud/internal/providers/aws/awsutil"
+	"github.com/jlvoiseux/cotton_cloud/internal/runtime"
 )
 
 type S3Mapper struct{}
@@ -30,6 +31,7 @@ func (e *S3Error) Error() string {
 func (m *S3Mapper) Handle(action string, params map[string]any, store *core.Store, identity *Identity) (any, error) {
 	id := &awsutil.AWSIdentity{AccountID: identity.AccountID, Region: identity.Region, Partition: identity.Partition}
 	bucket, _ := params["Bucket"].(string)
+	key, _ := params["Key"].(string)
 	subResource, _ := params["SubResource"].(string)
 
 	switch action {
@@ -70,7 +72,15 @@ func (m *S3Mapper) Handle(action string, params map[string]any, store *core.Stor
 	case "PutBucketTagging":
 		return m.putBucketTagging(bucket, params, store)
 	case "ListObjectsV2":
-		return m.listObjectsV2(bucket, store)
+		return m.listObjectsV2(bucket, params, store)
+	case "PutObject":
+		return m.putObject(bucket, key, params, store)
+	case "GetObject":
+		return m.getObject(bucket, key, store)
+	case "HeadObject":
+		return m.headObject(bucket, key, params, store)
+	case "DeleteObject":
+		return m.deleteObject(bucket, key, store)
 	default:
 		_ = subResource
 		return nil, &S3Error{Code: "NotImplemented", Message: "S3 action not implemented: " + action, StatusCode: 501}
@@ -85,6 +95,15 @@ func (m *S3Mapper) resolveByName(bucket string, store *core.Store) (*core.Resour
 	return r, nil
 }
 
+func (m *S3Mapper) getStorage(store *core.Store) *runtime.StorageRuntime {
+	if rt := store.Runtime(); rt != nil {
+		if rm, ok := rt.(*runtime.RuntimeManager); ok {
+			return rm.Storage
+		}
+	}
+	return nil
+}
+
 func (m *S3Mapper) createBucket(bucket string, store *core.Store, id *awsutil.AWSIdentity) (any, error) {
 	r, err := store.Create("bucket", bucket, map[string]any{
 		"Name": bucket,
@@ -97,7 +116,10 @@ func (m *S3Mapper) createBucket(bucket string, store *core.Store, id *awsutil.AW
 	store.SetProviderARN(r.URN, "aws", arn)
 	store.SetProviderID(r.URN, "aws", bucket)
 
-	// Return nil = 200 with no body (S3 CreateBucket returns Location header)
+	if sr := m.getStorage(store); sr != nil {
+		sr.CreateBucket(bucket)
+	}
+
 	return nil, nil
 }
 
@@ -117,6 +139,9 @@ func (m *S3Mapper) deleteBucket(bucket string, store *core.Store) (any, error) {
 	}
 	if err := store.Delete(r.URN); err != nil {
 		return nil, err
+	}
+	if sr := m.getStorage(store); sr != nil {
+		sr.DeleteBucket(bucket)
 	}
 	return nil, nil
 }
@@ -304,26 +329,67 @@ func (m *S3Mapper) putBucketAcl(bucket string, store *core.Store) (any, error) {
 }
 
 type ListBucketResult struct {
-	XMLName               xml.Name `xml:"ListBucketResult"`
-	Xmlns                 string   `xml:"xmlns,attr"`
-	Name                  string   `xml:"Name"`
-	Prefix                string   `xml:"Prefix"`
-	MaxKeys               int      `xml:"MaxKeys"`
-	IsTruncated           bool     `xml:"IsTruncated"`
-	KeyCount              int      `xml:"KeyCount"`
+	XMLName               xml.Name            `xml:"ListBucketResult"`
+	Xmlns                 string              `xml:"xmlns,attr"`
+	Name                  string              `xml:"Name"`
+	Prefix                string              `xml:"Prefix"`
+	Delimiter             string              `xml:"Delimiter,omitempty"`
+	MaxKeys               int                 `xml:"MaxKeys"`
+	IsTruncated           bool                `xml:"IsTruncated"`
+	KeyCount              int                 `xml:"KeyCount"`
+	Contents              []ListBucketContent `xml:"Contents,omitempty"`
+	CommonPrefixes        []CommonPrefix      `xml:"CommonPrefixes,omitempty"`
 }
 
-func (m *S3Mapper) listObjectsV2(bucket string, store *core.Store) (any, error) {
+type ListBucketContent struct {
+	Key          string `xml:"Key"`
+	Size         int    `xml:"Size"`
+	StorageClass string `xml:"StorageClass"`
+}
+
+type CommonPrefix struct {
+	Prefix string `xml:"Prefix"`
+}
+
+func (m *S3Mapper) listObjectsV2(bucket string, params map[string]any, store *core.Store) (any, error) {
 	if _, err := m.resolveByName(bucket, store); err != nil {
 		return nil, err
 	}
-	return &ListBucketResult{
+
+	prefix := ""
+	delimiter := ""
+	if req, ok := params["Request"].(*http.Request); ok {
+		q := req.URL.Query()
+		prefix = q.Get("prefix")
+		delimiter = q.Get("delimiter")
+	}
+
+	result := &ListBucketResult{
 		Xmlns:       "http://s3.amazonaws.com/doc/2006-03-01/",
 		Name:        bucket,
+		Prefix:      prefix,
+		Delimiter:   delimiter,
 		MaxKeys:     1000,
 		IsTruncated: false,
-		KeyCount:    0,
-	}, nil
+	}
+
+	if sr := m.getStorage(store); sr != nil {
+		keys, prefixes := sr.ListObjectsV2(bucket, prefix, delimiter)
+		for _, k := range keys {
+			body, _, _ := sr.GetObject(bucket, k)
+			result.Contents = append(result.Contents, ListBucketContent{
+				Key:          k,
+				Size:         len(body),
+				StorageClass: "STANDARD",
+			})
+		}
+		for _, p := range prefixes {
+			result.CommonPrefixes = append(result.CommonPrefixes, CommonPrefix{Prefix: p})
+		}
+		result.KeyCount = len(keys)
+	}
+
+	return result, nil
 }
 
 type s3TaggingRequest struct {
@@ -334,6 +400,92 @@ type s3TaggingRequest struct {
 			Value string `xml:"Value"`
 		} `xml:"Tag"`
 	} `xml:"TagSet"`
+}
+
+func (m *S3Mapper) putObject(bucket, key string, params map[string]any, store *core.Store) (any, error) {
+	if _, err := m.resolveByName(bucket, store); err != nil {
+		return nil, err
+	}
+
+	sr := m.getStorage(store)
+	if sr == nil {
+		return nil, nil
+	}
+
+	var body []byte
+	metadata := make(map[string]string)
+
+	if req, ok := params["Request"].(*http.Request); ok && req.Body != nil {
+		var err error
+		body, err = io.ReadAll(req.Body)
+		if err != nil {
+			return nil, &S3Error{Code: "InternalError", Message: "failed to read request body", StatusCode: 500}
+		}
+		if ct := req.Header.Get("Content-Type"); ct != "" {
+			metadata["Content-Type"] = ct
+		}
+	}
+
+	if err := sr.PutObject(bucket, key, body, metadata); err != nil {
+		return nil, &S3Error{Code: "InternalError", Message: err.Error(), StatusCode: 500}
+	}
+
+	return nil, nil
+}
+
+func (m *S3Mapper) getObject(bucket, key string, store *core.Store) (any, error) {
+	if _, err := m.resolveByName(bucket, store); err != nil {
+		return nil, err
+	}
+
+	sr := m.getStorage(store)
+	if sr == nil {
+		return nil, &S3Error{Code: "NoSuchKey", Message: "The specified key does not exist.", StatusCode: 404}
+	}
+
+	body, _, err := sr.GetObject(bucket, key)
+	if err != nil {
+		return nil, &S3Error{Code: "NoSuchKey", Message: "The specified key does not exist.", StatusCode: 404}
+	}
+
+	return body, nil
+}
+
+func (m *S3Mapper) headObject(bucket, key string, params map[string]any, store *core.Store) (any, error) {
+	if _, err := m.resolveByName(bucket, store); err != nil {
+		return nil, err
+	}
+
+	sr := m.getStorage(store)
+	if sr == nil {
+		return nil, &S3Error{Code: "NoSuchKey", Message: "The specified key does not exist.", StatusCode: 404}
+	}
+
+	meta, err := sr.HeadObject(bucket, key)
+	if err != nil {
+		return nil, &S3Error{Code: "NoSuchKey", Message: "The specified key does not exist.", StatusCode: 404}
+	}
+
+	// HeadObject returns headers, not body. We return a special response.
+	return &HeadObjectResponse{Metadata: meta}, nil
+}
+
+type HeadObjectResponse struct {
+	Metadata map[string]string
+}
+
+func (m *S3Mapper) deleteObject(bucket, key string, store *core.Store) (any, error) {
+	if _, err := m.resolveByName(bucket, store); err != nil {
+		return nil, err
+	}
+
+	sr := m.getStorage(store)
+	if sr == nil {
+		return nil, nil
+	}
+
+	sr.DeleteObject(bucket, key)
+	return nil, nil
 }
 
 func (m *S3Mapper) putBucketTagging(bucket string, params map[string]any, store *core.Store) (any, error) {

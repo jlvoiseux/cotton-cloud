@@ -10,6 +10,7 @@ import (
 type RuntimeManager struct {
 	LBPorts  *PortAllocator
 	AppPorts *PortAllocator
+	Storage  *StorageRuntime
 	Config   *core.Config
 	docker   bool
 }
@@ -18,6 +19,7 @@ func NewRuntimeManager(cfg *core.Config) *RuntimeManager {
 	rm := &RuntimeManager{
 		LBPorts:  NewPortAllocator(cfg.LBPortStart, cfg.LBPortEnd),
 		AppPorts: NewPortAllocator(cfg.AppPortStart, cfg.AppPortEnd),
+		Storage:  NewStorageRuntime(cfg.DataDir),
 		Config:   cfg,
 	}
 

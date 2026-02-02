@@ -1349,6 +1349,91 @@ func TestAutoScalingRoundTrip(t *testing.T) {
 	})
 }
 
+func TestS3ObjectLifecycle(t *testing.T) {
+	addr, cleanup := startTestServerWithRuntime(t)
+	defer cleanup()
+
+	s3req := func(method, path string, body string) (int, string, http.Header) {
+		t.Helper()
+		var bodyReader io.Reader
+		if body != "" {
+			bodyReader = strings.NewReader(body)
+		}
+		req, _ := http.NewRequest(method, addr+path, bodyReader)
+		req.Header.Set("Authorization", "AWS4-HMAC-SHA256 Credential=AKID/20230101/us-east-1/s3/aws4_request, SignedHeaders=host, Signature=abc")
+		if body != "" {
+			req.Header.Set("Content-Type", "application/octet-stream")
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("request %s %s: %v", method, path, err)
+		}
+		defer resp.Body.Close()
+		b, _ := io.ReadAll(resp.Body)
+		return resp.StatusCode, string(b), resp.Header
+	}
+
+	// Create bucket
+	status, body, _ := s3req("PUT", "/test-obj-bucket", "")
+	if status != 200 {
+		t.Fatalf("CreateBucket: status=%d body=%s", status, body)
+	}
+
+	// PutObject
+	status, body, _ = s3req("PUT", "/test-obj-bucket/key1.txt", "Hello, S3!")
+	if status != 200 {
+		t.Fatalf("PutObject: status=%d body=%s", status, body)
+	}
+
+	// GetObject
+	status, body, _ = s3req("GET", "/test-obj-bucket/key1.txt", "")
+	if status != 200 {
+		t.Fatalf("GetObject: status=%d body=%s", status, body)
+	}
+	if body != "Hello, S3!" {
+		t.Fatalf("GetObject body: expected 'Hello, S3!', got %q", body)
+	}
+
+	// HeadObject
+	status, _, headers := s3req("HEAD", "/test-obj-bucket/key1.txt", "")
+	if status != 200 {
+		t.Fatalf("HeadObject: status=%d", status)
+	}
+	if cl := headers.Get("Content-Length"); cl != "10" {
+		t.Fatalf("HeadObject Content-Length: expected 10, got %q", cl)
+	}
+
+	// ListObjectsV2
+	status, body, _ = s3req("GET", "/test-obj-bucket?list-type=2", "")
+	if status != 200 {
+		t.Fatalf("ListObjectsV2: status=%d body=%s", status, body)
+	}
+	if !strings.Contains(body, "key1.txt") {
+		t.Fatalf("ListObjectsV2 should contain key1.txt: %s", body)
+	}
+	if !strings.Contains(body, "<KeyCount>1</KeyCount>") {
+		t.Fatalf("ListObjectsV2 should have KeyCount 1: %s", body)
+	}
+
+	// DeleteObject
+	status, body, _ = s3req("DELETE", "/test-obj-bucket/key1.txt", "")
+	if status != 200 {
+		t.Fatalf("DeleteObject: status=%d body=%s", status, body)
+	}
+
+	// Verify object is gone
+	status, _, _ = s3req("GET", "/test-obj-bucket/key1.txt", "")
+	if status != 404 {
+		t.Fatalf("GetObject after delete: expected 404, got %d", status)
+	}
+
+	// Delete bucket
+	status, body, _ = s3req("DELETE", "/test-obj-bucket", "")
+	if status != 200 {
+		t.Fatalf("DeleteBucket: status=%d body=%s", status, body)
+	}
+}
+
 func startTestServerWithRuntime(t *testing.T) (string, func()) {
 	t.Helper()
 	reg := core.NewSchemaRegistry()

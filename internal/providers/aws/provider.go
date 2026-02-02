@@ -200,6 +200,15 @@ func (p *AWSProvider) handleS3(w http.ResponseWriter, r *http.Request, store *co
 		return
 	}
 
+	// HeadObject returns metadata as headers
+	if head, ok := result.(*mappers.HeadObjectResponse); ok {
+		protocol.SetS3RequestID(w, requestID)
+		for k, v := range head.Metadata {
+			w.Header().Set(k, v)
+		}
+		return
+	}
+
 	// Otherwise encode as XML
 	protocol.EncodeS3XMLResponse(w, requestID, result)
 }
