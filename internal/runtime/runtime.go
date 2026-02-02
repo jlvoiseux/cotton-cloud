@@ -49,18 +49,6 @@ func (rm *RuntimeManager) DockerAvailable() bool {
 	return rm.docker
 }
 
-func (rm *RuntimeManager) StartService(r *core.Resource, s core.ResourceStore) error {
-	return nil
-}
-
-func (rm *RuntimeManager) ReconcileService(r *core.Resource, s core.ResourceStore) error {
-	return nil
-}
-
-func (rm *RuntimeManager) StopService(r *core.Resource, s core.ResourceStore) error {
-	return nil
-}
-
 func (rm *RuntimeManager) CreateLoadBalancer(r *core.Resource) error {
 	return nil
 }

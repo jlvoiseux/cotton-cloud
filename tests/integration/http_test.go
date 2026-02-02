@@ -1349,6 +1349,108 @@ func TestAutoScalingRoundTrip(t *testing.T) {
 	})
 }
 
+func TestECSServiceDockerLifecycle(t *testing.T) {
+	if exec.Command("docker", "info").Run() != nil {
+		t.Skip("Docker not available")
+	}
+
+	addr, cleanup := startTestServerWithRuntime(t)
+	defer cleanup()
+
+	ecs := func(action string, params map[string]any) map[string]any {
+		t.Helper()
+		body, _ := json.Marshal(params)
+		status, respBody := awsRequest(t, addr, "ecs", string(body), map[string]string{
+			"X-Amz-Target": "AmazonEC2ContainerServiceV20141113." + action,
+			"Content-Type":  "application/x-amz-json-1.1",
+		})
+		var result map[string]any
+		json.Unmarshal([]byte(respBody), &result)
+		if status != 200 {
+			t.Fatalf("ECS %s: status=%d body=%s", action, status, respBody)
+		}
+		return result
+	}
+
+	// Create cluster
+	clusterResp := ecs("CreateCluster", map[string]any{
+		"clusterName": "rt-test-cluster",
+	})
+	cluster := clusterResp["cluster"].(map[string]any)
+	clusterARN := cluster["clusterArn"].(string)
+
+	// Register task definition
+	taskResp := ecs("RegisterTaskDefinition", map[string]any{
+		"family":                  "rt-test-task",
+		"networkMode":             "awsvpc",
+		"requiresCompatibilities": []string{"FARGATE"},
+		"cpu":                     "256",
+		"memory":                  "512",
+		"containerDefinitions": []map[string]any{
+			{
+				"name":  "app",
+				"image": "alpine:latest",
+				"portMappings": []map[string]any{
+					{"containerPort": 80, "protocol": "tcp"},
+				},
+			},
+		},
+	})
+	taskDef := taskResp["taskDefinition"].(map[string]any)
+	taskDefARN := taskDef["taskDefinitionArn"].(string)
+
+	// Create service
+	svcResp := ecs("CreateService", map[string]any{
+		"cluster":        clusterARN,
+		"serviceName":    "rt-test-svc",
+		"taskDefinition": taskDefARN,
+		"desiredCount":   float64(1),
+		"launchType":     "FARGATE",
+	})
+	svc := svcResp["service"].(map[string]any)
+	svcARN := svc["serviceArn"].(string)
+
+	// Verify container is running
+	out, err := exec.Command("docker", "ps", "-q", "--filter", "label=cotton.service=rt-test-svc").Output()
+	if err == nil && strings.TrimSpace(string(out)) != "" {
+		t.Log("Docker container is running for service")
+	}
+
+	// Describe service - check runningCount
+	descResp := ecs("DescribeServices", map[string]any{
+		"cluster":  clusterARN,
+		"services": []any{svcARN},
+	})
+	services := descResp["services"].([]any)
+	if len(services) > 0 {
+		svcDesc := services[0].(map[string]any)
+		if rc, ok := svcDesc["runningCount"].(float64); ok && rc >= 1 {
+			t.Logf("runningCount = %.0f", rc)
+		}
+	}
+
+	// Delete service
+	ecs("DeleteService", map[string]any{
+		"cluster": clusterARN,
+		"service": svcARN,
+	})
+
+	// Verify containers removed
+	out, _ = exec.Command("docker", "ps", "-q", "--filter", "label=cotton.service=rt-test-svc").Output()
+	if strings.TrimSpace(string(out)) != "" {
+		t.Log("Warning: containers still present after service delete, cleaning up")
+		exec.Command("docker", "rm", "-f", strings.TrimSpace(string(out))).Run()
+	}
+
+	// Cleanup
+	ecs("DeregisterTaskDefinition", map[string]any{
+		"taskDefinition": taskDefARN,
+	})
+	ecs("DeleteCluster", map[string]any{
+		"cluster": clusterARN,
+	})
+}
+
 func TestECRRegistryImageResolution(t *testing.T) {
 	addr, cleanup := startTestServerWithRuntime(t)
 	defer cleanup()

@@ -74,5 +74,21 @@ func RegisterContainerService(reg *core.SchemaRegistry) {
 				r.Outputs["RunningCount"] = 0
 			}
 		},
+		OnCreate: serviceOnCreate,
+		OnDelete: serviceOnDelete,
 	})
+}
+
+func serviceOnCreate(r *core.Resource, s core.ResourceStore) error {
+	if rt := s.Runtime(); rt != nil {
+		return rt.StartService(r, s)
+	}
+	return nil
+}
+
+func serviceOnDelete(r *core.Resource, s core.ResourceStore) error {
+	if rt := s.Runtime(); rt != nil {
+		_ = rt.StopService(r, s) // error tolerance on delete
+	}
+	return nil
 }
