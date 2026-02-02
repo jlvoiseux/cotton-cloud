@@ -12,6 +12,7 @@ type RuntimeManager struct {
 	AppPorts *PortAllocator
 	Storage  *StorageRuntime
 	Tables   *TableRuntime
+	Registry *RegistryRuntime
 	Config   *core.Config
 	docker   bool
 }
@@ -22,6 +23,7 @@ func NewRuntimeManager(cfg *core.Config) *RuntimeManager {
 		AppPorts: NewPortAllocator(cfg.AppPortStart, cfg.AppPortEnd),
 		Storage:  NewStorageRuntime(cfg.DataDir),
 		Tables:   NewTableRuntime(cfg.SeedDir),
+		Registry: NewRegistryRuntime(),
 		Config:   cfg,
 	}
 

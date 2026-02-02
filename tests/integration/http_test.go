@@ -1349,6 +1349,57 @@ func TestAutoScalingRoundTrip(t *testing.T) {
 	})
 }
 
+func TestECRRegistryImageResolution(t *testing.T) {
+	addr, cleanup := startTestServerWithRuntime(t)
+	defer cleanup()
+
+	ecr := func(action string, params map[string]any) map[string]any {
+		t.Helper()
+		body, _ := json.Marshal(params)
+		status, respBody := awsRequest(t, addr, "ecr", string(body), map[string]string{
+			"X-Amz-Target": "AmazonEC2ContainerRegistry_V20150921." + action,
+			"Content-Type":  "application/x-amz-json-1.1",
+		})
+		var result map[string]any
+		json.Unmarshal([]byte(respBody), &result)
+		if status != 200 {
+			t.Fatalf("ECR %s: status=%d body=%s", action, status, respBody)
+		}
+		return result
+	}
+
+	// Create ECR repository
+	createResp := ecr("CreateRepository", map[string]any{
+		"repositoryName": "my-app",
+	})
+	repo := createResp["repository"].(map[string]any)
+	repoURI := repo["repositoryUri"].(string)
+	if !strings.Contains(repoURI, "my-app") {
+		t.Fatalf("expected repoURI to contain my-app: %s", repoURI)
+	}
+
+	// Verify RegistryRuntime resolves the URL
+	// The ECR URL should resolve to local name "my-app:latest"
+	resolved := runtime.NewRegistryRuntime().ResolveImage(repoURI + ":latest")
+	if resolved != "my-app:latest" {
+		t.Fatalf("expected my-app:latest, got %q", resolved)
+	}
+
+	// Describe repository
+	descResp := ecr("DescribeRepositories", map[string]any{
+		"repositoryNames": []any{"my-app"},
+	})
+	repos := descResp["repositories"].([]any)
+	if len(repos) != 1 {
+		t.Fatalf("expected 1 repo, got %d", len(repos))
+	}
+
+	// Delete repository
+	ecr("DeleteRepository", map[string]any{
+		"repositoryName": "my-app",
+	})
+}
+
 func TestDynamoDBDataOperations(t *testing.T) {
 	addr, cleanup := startTestServerWithRuntime(t)
 	defer cleanup()
