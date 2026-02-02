@@ -163,6 +163,28 @@ func (lb *LBRuntime) ConfigureListener(listenerResource *core.Resource, s core.R
 	return nil
 }
 
+// ShutdownAll gracefully shuts down all LB proxies.
+func (lb *LBRuntime) ShutdownAll() {
+	lb.mu.Lock()
+	proxies := make(map[string]*lbProxy, len(lb.proxies))
+	for k, v := range lb.proxies {
+		proxies[k] = v
+	}
+	lb.mu.Unlock()
+
+	for urn, proxy := range proxies {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		proxy.server.Shutdown(ctx)
+		cancel()
+		lb.lbPorts.Release(proxy.port)
+		slog.Info("shutdown LB proxy", "port", proxy.port, "urn", urn)
+	}
+
+	lb.mu.Lock()
+	lb.proxies = make(map[string]*lbProxy)
+	lb.mu.Unlock()
+}
+
 // UpdateTargets updates the target list for a load balancer.
 func (lb *LBRuntime) UpdateTargets(lbURN string, endpoints []string) {
 	lb.mu.Lock()

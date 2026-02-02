@@ -319,7 +319,7 @@ func TestContainerLogs(t *testing.T) {
 	ports := NewPortAllocator(33400, 33499)
 	cr := NewContainerRuntime("", ports)
 
-	name := "cotton-test-logs"
+	name := "cctest-logs"
 	id, err := createContainerWithCmd(cr, name, "alpine:latest", "", nil,
 		nil, nil, "sh", "-c", "echo test-log-output && sleep 60")
 	if err != nil {

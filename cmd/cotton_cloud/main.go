@@ -7,11 +7,13 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
+	"time"
 
 	"github.com/jlvoiseux/cotton_cloud/internal/core"
 	awsprovider "github.com/jlvoiseux/cotton_cloud/internal/providers/aws"
 	"github.com/jlvoiseux/cotton_cloud/internal/providers/aws/mappers"
 	"github.com/jlvoiseux/cotton_cloud/internal/resources"
+	"github.com/jlvoiseux/cotton_cloud/internal/runtime"
 	"github.com/jlvoiseux/cotton_cloud/internal/server"
 )
 
@@ -31,6 +33,11 @@ func main() {
 	reg := core.NewSchemaRegistry()
 	resources.RegisterAll(reg)
 	store := core.NewStore(reg)
+
+	rm := runtime.NewRuntimeManager(&cfg)
+	rm.CleanupOrphans()
+	store.SetRuntime(rm)
+	rm.StartStatusLoop(store)
 
 	provider := awsprovider.NewAWSProvider(cfg.AccountID, cfg.Region)
 	provider.RegisterMapper("sts", mappers.NewSTSMapper())
@@ -62,7 +69,18 @@ func main() {
 	<-ctx.Done()
 
 	slog.Info("shutting down")
-	srv.Shutdown(context.Background())
+
+	// Graceful shutdown with 30s hard deadline
+	shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer shutdownCancel()
+
+	// 1. Stop HTTP server (5s timeout)
+	httpCtx, httpCancel := context.WithTimeout(shutdownCtx, 5*time.Second)
+	defer httpCancel()
+	srv.Shutdown(httpCtx)
+
+	// 2-5. Shutdown runtime (LB proxies, containers, networks, flush)
+	rm.Shutdown(store)
 }
 
 func setupLogging(level string) {
