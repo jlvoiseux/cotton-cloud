@@ -256,3 +256,41 @@ func TestBatchGetItem(t *testing.T) {
 		t.Fatalf("expected 2 results, got %d", len(results["items"]))
 	}
 }
+
+// Test for Raw methods (DynamoDB format)
+func TestPutItemRawGetItemRaw(t *testing.T) {
+	tr := NewTableRuntime("")
+	tr.CreateTable("users", "userId", "")
+
+	// Store in DynamoDB format
+	ddbItem := map[string]any{
+		"userId": map[string]any{"S": "u1"},
+		"name":   map[string]any{"S": "Alice"},
+		"score":  map[string]any{"N": "42.50"}, // Note: decimal with trailing zero
+	}
+	err := tr.PutItemRaw("users", ddbItem)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Get raw should return exact format
+	rawItem, err := tr.GetItemRaw("users", map[string]any{"userId": map[string]any{"S": "u1"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rawItem == nil {
+		t.Fatal("expected item")
+	}
+
+	// Verify exact format preserved
+	scoreAttr := rawItem["score"].(map[string]any)
+	if scoreAttr["N"] != "42.50" {
+		t.Fatalf("expected '42.50', got %v", scoreAttr["N"])
+	}
+
+	// Native get should also work
+	nativeItem, _ := tr.GetItem("users", map[string]any{"userId": "u1"})
+	if nativeItem["name"] != "Alice" {
+		t.Fatalf("expected Alice, got %v", nativeItem["name"])
+	}
+}
