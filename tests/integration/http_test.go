@@ -1893,8 +1893,13 @@ func TestLBProxyListening(t *testing.T) {
 	listenerARN = extractXMLField(body, "ListenerArn")
 
 	// Verify LB proxy is listening by making a request to it
-	// The DNSName is in the form "localhost:PORT"
-	lbURL := fmt.Sprintf("http://%s/", lbDNS)
+	// The DNSName is in the form "gateway_ip:PORT" for container use,
+	// but the proxy listens on all interfaces, so use localhost:PORT for host access
+	parts := strings.Split(lbDNS, ":")
+	if len(parts) != 2 {
+		t.Fatalf("expected DNSName in form host:port, got %s", lbDNS)
+	}
+	lbURL := fmt.Sprintf("http://localhost:%s/", parts[1])
 	resp, err := http.Get(lbURL)
 	if err == nil {
 		resp.Body.Close()

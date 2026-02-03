@@ -3,6 +3,7 @@ package integration
 import (
 	"context"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	"github.com/jlvoiseux/cotton_cloud/internal/core"
+	"github.com/jlvoiseux/cotton_cloud/internal/generate"
 	awsprovider "github.com/jlvoiseux/cotton_cloud/internal/providers/aws"
 	"github.com/jlvoiseux/cotton_cloud/internal/providers/aws/mappers"
 	"github.com/jlvoiseux/cotton_cloud/internal/resources"
@@ -45,7 +47,13 @@ func TestTofuFullCycleWithRuntime(t *testing.T) {
 
 	cfg := core.DefaultConfig()
 	cfg.AWSPort = port
+	absSourceDir, err := filepath.Abs(filepath.Join("..", "..", "third_party", "amazon-ecs-fullstack-app-terraform"))
+	if err != nil {
+		t.Fatalf("abs source dir: %v", err)
+	}
+	cfg.SourceDir = absSourceDir
 	rm := runtime.NewRuntimeManager(&cfg)
+	rm.CleanupOrphans()
 	store.SetRuntime(rm)
 	rm.StartStatusLoop(store)
 
@@ -78,7 +86,6 @@ func TestTofuFullCycleWithRuntime(t *testing.T) {
 	}()
 
 	time.Sleep(100 * time.Millisecond)
-	endpoint := fmt.Sprintf("http://localhost:%d", port)
 
 	// Set up working directory
 	infraDir := filepath.Join("..", "..", "third_party", "amazon-ecs-fullstack-app-terraform", "Infrastructure")
@@ -93,7 +100,18 @@ func TestTofuFullCycleWithRuntime(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read infra dir: %v", err)
 	}
+	skipFiles := map[string]bool{
+		".terraform":              true,
+		".terraform.lock.hcl":     true,
+		"terraform.tfstate":       true,
+		"terraform.tfstate.backup": true,
+		"provider_override.tf":    true,
+		"terraform.tfvars":        true,
+	}
 	for _, e := range entries {
+		if skipFiles[e.Name()] {
+			continue
+		}
 		src := filepath.Join(absInfraDir, e.Name())
 		dst := filepath.Join(tmpDir, e.Name())
 		if e.IsDir() {
@@ -111,53 +129,11 @@ func TestTofuFullCycleWithRuntime(t *testing.T) {
 		}
 	}
 
-	// Write provider_override.tf
-	overrideTF := fmt.Sprintf(`provider "aws" {
-  region                      = "us-east-1"
-  access_key                  = "test"
-  secret_key                  = "test"
-  skip_credentials_validation = true
-  skip_metadata_api_check     = true
-  skip_requesting_account_id  = false
-
-  endpoints {
-    ec2                    = "%s"
-    ecs                    = "%s"
-    ecr                    = "%s"
-    elbv2                  = "%s"
-    iam                    = "%s"
-    sts                    = "%s"
-    s3                     = "%s"
-    dynamodb               = "%s"
-    cloudwatch             = "%s"
-    cloudwatchlogs         = "%s"
-    sns                    = "%s"
-    codebuild              = "%s"
-    codedeploy             = "%s"
-    codepipeline           = "%s"
-    appautoscaling         = "%s"
-  }
-
-  s3_use_path_style           = true
-  s3_force_path_style         = true
-}
-`, endpoint, endpoint, endpoint, endpoint, endpoint, endpoint,
-		endpoint, endpoint, endpoint, endpoint, endpoint, endpoint,
-		endpoint, endpoint, endpoint)
-
-	if err := os.WriteFile(filepath.Join(tmpDir, "provider_override.tf"), []byte(overrideTF), 0644); err != nil {
+	// Write provider_override.tf and terraform.tfvars using the same generator as the CLI
+	if err := os.WriteFile(filepath.Join(tmpDir, "provider_override.tf"), []byte(generate.Override(port)), 0644); err != nil {
 		t.Fatalf("write override: %v", err)
 	}
-
-	tfvars := `aws_profile       = "test"
-aws_region        = "us-east-1"
-environment_name  = "test"
-github_token      = "ghp_dummy"
-repository_owner  = "testowner"
-repository_name   = "testrepo"
-repository_branch = "main"
-`
-	if err := os.WriteFile(filepath.Join(tmpDir, "terraform.tfvars"), []byte(tfvars), 0644); err != nil {
+	if err := os.WriteFile(filepath.Join(tmpDir, "terraform.tfvars"), []byte(generate.TFVars("us-east-1")), 0644); err != nil {
 		t.Fatalf("write tfvars: %v", err)
 	}
 
@@ -215,16 +191,85 @@ repository_branch = "main"
 	}
 
 	// Verify LB proxies are listening
+	// Note: DNSName contains "host.docker.internal:PORT" for container use,
+	// but tests run on the host, so we replace with "localhost"
+	toHostURL := func(dns string) string {
+		return strings.Replace(dns, "host.docker.internal", "localhost", 1)
+	}
+
 	lbs := store.List("load-balancer")
 	for _, lb := range lbs {
 		if dns, ok := lb.Outputs["DNSName"].(string); ok && dns != "" {
-			lbURL := fmt.Sprintf("http://%s/", dns)
+			lbURL := fmt.Sprintf("http://%s/", toHostURL(dns))
 			resp, err := http.Get(lbURL)
 			if err == nil {
 				resp.Body.Close()
-				t.Logf("LB %s responded with status %d", dns, resp.StatusCode)
+				t.Logf("LB %s responded with status %d", lbURL, resp.StatusCode)
 			} else {
-				t.Logf("LB %s not reachable: %v", dns, err)
+				t.Logf("LB %s not reachable: %v", lbURL, err)
+			}
+		}
+	}
+
+	// Verify webapp endpoints are reachable
+	// The client LB serves the frontend at /, the server LB serves the API at /api/...
+	type endpointCheck struct {
+		url        string
+		wantStatus int
+	}
+	var endpointChecks []endpointCheck
+	for _, lb := range lbs {
+		if dns, ok := lb.Outputs["DNSName"].(string); ok && dns != "" {
+			base := fmt.Sprintf("http://%s", toHostURL(dns))
+			name, _ := lb.Spec["Name"].(string)
+			if strings.Contains(name, "cli") {
+				endpointChecks = append(endpointChecks,
+					endpointCheck{url: base, wantStatus: http.StatusOK},
+					endpointCheck{url: base + "/main", wantStatus: http.StatusOK},
+				)
+			} else {
+				endpointChecks = append(endpointChecks,
+					endpointCheck{url: base, wantStatus: http.StatusNotFound},
+					endpointCheck{url: base + "/api/getAllProducts", wantStatus: http.StatusOK},
+				)
+			}
+		}
+	}
+
+	if len(endpointChecks) > 0 {
+		client := &http.Client{Timeout: 5 * time.Second}
+		for _, check := range endpointChecks {
+			var lastErr error
+			for attempt := 0; attempt < 30; attempt++ {
+				resp, err := client.Get(check.url)
+				if err == nil {
+					if resp.StatusCode == check.wantStatus {
+						// For API endpoints, verify response is JSON not HTML
+						if strings.Contains(check.url, "/api/") {
+							ct := resp.Header.Get("Content-Type")
+							body, _ := io.ReadAll(resp.Body)
+							resp.Body.Close()
+							if !strings.Contains(ct, "json") {
+								lastErr = fmt.Errorf("expected JSON content-type, got %q; body: %s", ct, string(body[:min(len(body), 200)]))
+								time.Sleep(2 * time.Second)
+								continue
+							}
+						} else {
+							resp.Body.Close()
+						}
+						t.Logf("Endpoint %s returned %d as expected after %d attempts", check.url, resp.StatusCode, attempt+1)
+						lastErr = nil
+						break
+					}
+					resp.Body.Close()
+					lastErr = fmt.Errorf("got status %d, want %d", resp.StatusCode, check.wantStatus)
+				} else {
+					lastErr = err
+				}
+				time.Sleep(2 * time.Second)
+			}
+			if lastErr != nil {
+				t.Errorf("Endpoint %s not reachable with expected status after retries: %v", check.url, lastErr)
 			}
 		}
 	}

@@ -2,7 +2,6 @@ package integration
 
 import (
 	"context"
-	"fmt"
 	"log/slog"
 	"net"
 	"os"
@@ -13,6 +12,7 @@ import (
 	"time"
 
 	"github.com/jlvoiseux/cotton_cloud/internal/core"
+	"github.com/jlvoiseux/cotton_cloud/internal/generate"
 	awsprovider "github.com/jlvoiseux/cotton_cloud/internal/providers/aws"
 	"github.com/jlvoiseux/cotton_cloud/internal/providers/aws/mappers"
 	"github.com/jlvoiseux/cotton_cloud/internal/resources"
@@ -67,8 +67,6 @@ func TestTofuFullCycle(t *testing.T) {
 
 	time.Sleep(100 * time.Millisecond)
 
-	endpoint := fmt.Sprintf("http://localhost:%d", port)
-
 	// Set up working directory: copy terraform files to temp dir
 	infraDir := filepath.Join("..", "..", "third_party", "amazon-ecs-fullstack-app-terraform", "Infrastructure")
 	absInfraDir, err := filepath.Abs(infraDir)
@@ -83,7 +81,18 @@ func TestTofuFullCycle(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read infra dir: %v", err)
 	}
+	skipFiles := map[string]bool{
+		".terraform":              true,
+		".terraform.lock.hcl":     true,
+		"terraform.tfstate":       true,
+		"terraform.tfstate.backup": true,
+		"provider_override.tf":    true,
+		"terraform.tfvars":        true,
+	}
 	for _, e := range entries {
+		if skipFiles[e.Name()] {
+			continue
+		}
 		src := filepath.Join(absInfraDir, e.Name())
 		dst := filepath.Join(tmpDir, e.Name())
 		if e.IsDir() {
@@ -101,54 +110,11 @@ func TestTofuFullCycle(t *testing.T) {
 		}
 	}
 
-	// Write provider_override.tf
-	overrideTF := fmt.Sprintf(`provider "aws" {
-  region                      = "us-east-1"
-  access_key                  = "test"
-  secret_key                  = "test"
-  skip_credentials_validation = true
-  skip_metadata_api_check     = true
-  skip_requesting_account_id  = false
-
-  endpoints {
-    ec2                    = "%s"
-    ecs                    = "%s"
-    ecr                    = "%s"
-    elbv2                  = "%s"
-    iam                    = "%s"
-    sts                    = "%s"
-    s3                     = "%s"
-    dynamodb               = "%s"
-    cloudwatch             = "%s"
-    cloudwatchlogs         = "%s"
-    sns                    = "%s"
-    codebuild              = "%s"
-    codedeploy             = "%s"
-    codepipeline           = "%s"
-    appautoscaling         = "%s"
-  }
-
-  s3_use_path_style           = true
-  s3_force_path_style         = true
-}
-`, endpoint, endpoint, endpoint, endpoint, endpoint, endpoint,
-		endpoint, endpoint, endpoint, endpoint, endpoint, endpoint,
-		endpoint, endpoint, endpoint)
-
-	if err := os.WriteFile(filepath.Join(tmpDir, "provider_override.tf"), []byte(overrideTF), 0644); err != nil {
+	// Write provider_override.tf and terraform.tfvars using the same generator as the CLI
+	if err := os.WriteFile(filepath.Join(tmpDir, "provider_override.tf"), []byte(generate.Override(port)), 0644); err != nil {
 		t.Fatalf("write override: %v", err)
 	}
-
-	// Write terraform.tfvars with required variables
-	tfvars := `aws_profile       = "test"
-aws_region        = "us-east-1"
-environment_name  = "test"
-github_token      = "ghp_dummy"
-repository_owner  = "testowner"
-repository_name   = "testrepo"
-repository_branch = "main"
-`
-	if err := os.WriteFile(filepath.Join(tmpDir, "terraform.tfvars"), []byte(tfvars), 0644); err != nil {
+	if err := os.WriteFile(filepath.Join(tmpDir, "terraform.tfvars"), []byte(generate.TFVars("us-east-1")), 0644); err != nil {
 		t.Fatalf("write tfvars: %v", err)
 	}
 
