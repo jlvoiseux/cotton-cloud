@@ -2,14 +2,17 @@ package main
 
 import (
 	"context"
+	"flag"
 	"fmt"
 	"log/slog"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"syscall"
 	"time"
 
 	"github.com/jlvoiseux/cotton_cloud/internal/core"
+	"github.com/jlvoiseux/cotton_cloud/internal/generate"
 	awsprovider "github.com/jlvoiseux/cotton_cloud/internal/providers/aws"
 	"github.com/jlvoiseux/cotton_cloud/internal/providers/aws/mappers"
 	"github.com/jlvoiseux/cotton_cloud/internal/resources"
@@ -99,45 +102,43 @@ func main() {
 }
 
 func genOverride(args []string) {
-	cfg, err := core.ParseConfig(args)
+	fs := flag.NewFlagSet("gen-override", flag.ContinueOnError)
+	outputDir := fs.String("output-dir", "", "Directory to write provider_override.tf and terraform.tfvars")
+	if err := fs.Parse(args); err != nil {
+		fmt.Fprintf(os.Stderr, "error: %v\n", err)
+		os.Exit(1)
+	}
+
+	cfg, err := core.ParseConfig(fs.Args())
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "error: %v\n", err)
 		os.Exit(1)
 	}
-	fmt.Print(GenerateOverride(cfg.AWSPort))
+
+	if *outputDir == "" {
+		fmt.Print(GenerateOverride(cfg.AWSPort))
+		return
+	}
+
+	overridePath := filepath.Join(*outputDir, "provider_override.tf")
+	if err := os.WriteFile(overridePath, []byte(GenerateOverride(cfg.AWSPort)), 0644); err != nil {
+		fmt.Fprintf(os.Stderr, "error writing provider_override.tf: %v\n", err)
+		os.Exit(1)
+	}
+
+	tfvarsPath := filepath.Join(*outputDir, "terraform.tfvars")
+	if err := os.WriteFile(tfvarsPath, []byte(GenerateTFVars(cfg.Region)), 0644); err != nil {
+		fmt.Fprintf(os.Stderr, "error writing terraform.tfvars: %v\n", err)
+		os.Exit(1)
+	}
+}
+
+func GenerateTFVars(region string) string {
+	return generate.TFVars(region)
 }
 
 func GenerateOverride(port int) string {
-	endpoint := fmt.Sprintf("http://localhost:%d", port)
-	return fmt.Sprintf(`provider "aws" {
-  region                      = "us-east-1"
-  access_key                  = "test"
-  secret_key                  = "test"
-  skip_credentials_validation = true
-  skip_metadata_api_check     = true
-  skip_requesting_account_id  = false
-
-  endpoints {
-    ec2                    = %q
-    ecs                    = %q
-    ecr                    = %q
-    elasticloadbalancingv2 = %q
-    iam                    = %q
-    sts                    = %q
-    s3                     = %q
-    dynamodb               = %q
-    cloudwatch             = %q
-    cloudwatchlogs         = %q
-    sns                    = %q
-    codebuild              = %q
-    codedeploy             = %q
-    codepipeline           = %q
-    appautoscaling         = %q
-  }
-
-  s3_use_path_style = true
-}
-`, endpoint, endpoint, endpoint, endpoint, endpoint, endpoint, endpoint, endpoint, endpoint, endpoint, endpoint, endpoint, endpoint, endpoint, endpoint)
+	return generate.Override(port)
 }
 
 func setupLogging(level string) {
