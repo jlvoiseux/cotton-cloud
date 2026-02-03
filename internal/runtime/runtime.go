@@ -57,11 +57,11 @@ func (rm *RuntimeManager) DockerAvailable() bool {
 	return rm.docker
 }
 
-func (rm *RuntimeManager) CreateLoadBalancer(r *core.Resource) error {
+func (rm *RuntimeManager) CreateLoadBalancer(r *core.Resource, s core.ResourceStore) error {
 	if !rm.docker {
 		return nil
 	}
-	return rm.LB.CreateLoadBalancer(r)
+	return rm.LB.CreateLoadBalancer(r, s)
 }
 
 func (rm *RuntimeManager) DeleteLoadBalancer(r *core.Resource) error {
@@ -233,7 +233,7 @@ func (n *NoOpRuntime) DeleteNetwork(r *core.Resource) error                     
 func (n *NoOpRuntime) StartService(r *core.Resource, s core.ResourceStore) error         { return nil }
 func (n *NoOpRuntime) ReconcileService(r *core.Resource, s core.ResourceStore) error     { return nil }
 func (n *NoOpRuntime) StopService(r *core.Resource, s core.ResourceStore) error          { return nil }
-func (n *NoOpRuntime) CreateLoadBalancer(r *core.Resource) error                         { return nil }
+func (n *NoOpRuntime) CreateLoadBalancer(r *core.Resource, s core.ResourceStore) error  { return nil }
 func (n *NoOpRuntime) DeleteLoadBalancer(r *core.Resource) error                         { return nil }
 func (n *NoOpRuntime) ConfigureListener(r *core.Resource, s core.ResourceStore) error    { return nil }
 func (n *NoOpRuntime) CreateTable(r *core.Resource) error                                { return nil }

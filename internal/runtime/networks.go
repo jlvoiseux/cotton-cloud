@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os/exec"
+	"strings"
 
 	"github.com/jlvoiseux/cotton_cloud/internal/core"
 )
@@ -30,7 +31,19 @@ func (rm *RuntimeManager) CreateNetwork(r *core.Resource) error {
 		return fmt.Errorf("docker network create %s: %s: %w", name, string(out), err)
 	}
 
-	slog.Info("created Docker network", "name", name, "subnet", cidr)
+	// Get gateway IP for container-to-host communication
+	inspectCmd := rm.dockerCmd("network", "inspect", name, "--format", "{{range .IPAM.Config}}{{.Gateway}}{{end}}")
+	gatewayOut, err := inspectCmd.Output()
+	if err != nil {
+		slog.Warn("failed to get network gateway", "name", name, "error", err)
+	} else {
+		if r.Outputs == nil {
+			r.Outputs = make(map[string]any)
+		}
+		r.Outputs["GatewayIP"] = strings.TrimSpace(string(gatewayOut))
+	}
+
+	slog.Info("created Docker network", "name", name, "subnet", cidr, "gateway", r.Outputs["GatewayIP"])
 	return nil
 }
 

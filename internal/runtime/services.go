@@ -61,6 +61,7 @@ func (rm *RuntimeManager) StartService(r *core.Resource, s core.ResourceStore) e
 				"AWS_ACCESS_KEY_ID":     "test",
 				"AWS_SECRET_ACCESS_KEY": "test",
 				"AWS_DEFAULT_REGION":    rm.Config.Region,
+				"AWS_REGION":            rm.Config.Region,
 			}
 			if envList, ok := cdef["environment"].([]any); ok {
 				for _, e := range envList {
@@ -81,7 +82,8 @@ func (rm *RuntimeManager) StartService(r *core.Resource, s core.ResourceStore) e
 					if pm, ok := p.(map[string]any); ok {
 						containerPort := getInt(pm["containerPort"], 0)
 						if containerPort > 0 {
-							hostPort, err := rm.Containers.AllocateHostPort()
+							portName := fmt.Sprintf("%s-%s-%d-%d", serviceName, containerName, replica, containerPort)
+							hostPort, err := rm.Containers.AllocateHostPort(portName)
 							if err != nil {
 								slog.Warn("failed to allocate host port", "error", err)
 								continue
@@ -224,15 +226,21 @@ func (rm *RuntimeManager) resolveNetwork(r *core.Resource, s core.ResourceStore)
 }
 
 func (rm *RuntimeManager) buildImageForService(localImage, originalImage string, s core.ResourceStore) error {
-	// Find matching build-project
-	buildProjects := s.List("build-project")
-	for _, bp := range buildProjects {
-		if envVars, ok := bp.Spec["EnvironmentVariables"].(map[string]any); ok {
-			if repoURL, ok := envVars["REPO_URL"].(string); ok {
-				if strings.Contains(originalImage, repoURL) || rm.Registry.ResolveImage(repoURL) == localImage {
-					return rm.Builder.BuildImage(bp, localImage)
+	// Find matching build-project. Retry because the build-project resource may
+	// not exist yet due to Terraform's parallel resource creation.
+	for attempt := 0; attempt < 15; attempt++ {
+		buildProjects := s.List("build-project")
+		for _, bp := range buildProjects {
+			if envVars, ok := bp.Spec["EnvironmentVariables"].(map[string]any); ok {
+				if repoURL, ok := envVars["REPO_URL"].(string); ok {
+					if strings.Contains(originalImage, repoURL) || rm.Registry.ResolveImage(repoURL) == localImage {
+						return rm.Builder.BuildImage(bp, localImage)
+					}
 				}
 			}
+		}
+		if attempt < 14 {
+			time.Sleep(2 * time.Second)
 		}
 	}
 
@@ -273,13 +281,14 @@ func (rm *RuntimeManager) registerWithTargetGroup(r *core.Resource, s core.Resou
 		}
 	}
 
-	endpoint := fmt.Sprintf("%s:%d", info.NetworkIP, containerPort)
+	hostPort := portMappings[containerPort]
+	endpoint := fmt.Sprintf("localhost:%d", hostPort)
 
 	targets, _ := tg.Outputs["Targets"].([]map[string]any)
 	targets = append(targets, map[string]any{
 		"IP":            info.NetworkIP,
 		"Port":          containerPort,
-		"HostPort":      portMappings[containerPort],
+		"HostPort":      hostPort,
 		"Endpoint":      endpoint,
 		"ContainerID":   containerID,
 	})
@@ -400,6 +409,46 @@ func (rm *RuntimeManager) collectLogsAndUpdateStatus(store core.ResourceStore) {
 		r.Outputs["RunningCount"] = runningCount
 		if runningCount != oldCount {
 			rm.updateClusterCount(r, store)
+		}
+	}
+
+	// Refresh LB proxy targets from target group outputs
+	rm.refreshLBTargets(store)
+}
+
+// refreshLBTargets reads target endpoints from each target group and pushes
+// them to the corresponding LB proxy so that containers registered after
+// ConfigureListener is called still become reachable.
+func (rm *RuntimeManager) refreshLBTargets(store core.ResourceStore) {
+	listeners := store.List("listener")
+	for _, l := range listeners {
+		defaultActions, _ := l.Spec["DefaultActions"].([]map[string]any)
+		for _, action := range defaultActions {
+			actionType, _ := action["Type"].(string)
+			if actionType != "forward" {
+				continue
+			}
+			tgRef, _ := action["TargetGroupRef"].(string)
+			if tgRef == "" {
+				continue
+			}
+			tg, err := store.Get(tgRef)
+			if err != nil {
+				continue
+			}
+
+			targets, _ := tg.Outputs["Targets"].([]map[string]any)
+			var endpoints []string
+			for _, t := range targets {
+				if ep, ok := t["Endpoint"].(string); ok {
+					endpoints = append(endpoints, ep)
+				}
+			}
+
+			lbRef, _ := l.Spec["LoadBalancerRef"].(string)
+			if lbRef != "" {
+				rm.LB.UpdateTargets(lbRef, endpoints)
+			}
 		}
 	}
 }

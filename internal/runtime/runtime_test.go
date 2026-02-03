@@ -27,7 +27,7 @@ func TestNoOpRuntimeMethods(t *testing.T) {
 	if err := noop.StopService(r, nil); err != nil {
 		t.Fatalf("StopService: %v", err)
 	}
-	if err := noop.CreateLoadBalancer(r); err != nil {
+	if err := noop.CreateLoadBalancer(r, nil); err != nil {
 		t.Fatalf("CreateLoadBalancer: %v", err)
 	}
 	if err := noop.DeleteLoadBalancer(r); err != nil {
@@ -94,7 +94,7 @@ func TestRuntimeManagerMethodsReturnNil(t *testing.T) {
 	if err := rm.StopService(r, nil); err != nil {
 		t.Fatalf("StopService: %v", err)
 	}
-	if err := rm.CreateLoadBalancer(r); err != nil {
+	if err := rm.CreateLoadBalancer(r, nil); err != nil {
 		t.Fatalf("CreateLoadBalancer: %v", err)
 	}
 	if err := rm.DeleteLoadBalancer(r); err != nil {

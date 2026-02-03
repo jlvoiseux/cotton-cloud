@@ -88,13 +88,12 @@ func TestContainerWithPorts(t *testing.T) {
 	ports := NewPortAllocator(32100, 32199)
 	cr := NewContainerRuntime("", ports)
 
-	hostPort, err := cr.AllocateHostPort()
+	name := "cotton-test-ports"
+	hostPort, err := cr.AllocateHostPort(name)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer cr.ReleaseHostPort(hostPort)
-
-	name := "cotton-test-ports"
 	portMap := map[int]int{80: hostPort}
 
 	id, err := createContainerWithCmd(cr, name, "alpine:latest", "", portMap,

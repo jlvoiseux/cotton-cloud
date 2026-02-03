@@ -27,7 +27,7 @@ func NewBuildRuntime(sourceDir, dockerHost string) *BuildRuntime {
 // BuildImage builds a Docker image from a build-project resource.
 // Steps:
 // 1. Copy source tree to temp dir
-// 2. Apply _COTTON_SOURCE_PATCHES
+// 2. Apply _COTTON_SOURCE_PATCHES (generic test hook)
 // 3. Apply env var replacements in source files
 // 4. Run docker build
 func (br *BuildRuntime) BuildImage(buildProject *core.Resource, imageName string) error {
@@ -149,7 +149,7 @@ func applyEnvVarPatches(dir, varName, value string) {
 		content := string(data)
 		modified := false
 
-		// Replace <VAR_NAME> pattern
+		// Replace <VAR_NAME> pattern (e.g. <SERVER_ALB_URL>)
 		placeholder := "<" + varName + ">"
 		if strings.Contains(content, placeholder) {
 			content = strings.ReplaceAll(content, placeholder, value)
