@@ -19,7 +19,7 @@ func TestLBCreateAndDelete(t *testing.T) {
 		ProviderMeta: make(map[string]any),
 	}
 
-	if err := lb.CreateLoadBalancer(r); err != nil {
+	if err := lb.CreateLoadBalancer(r, nil); err != nil {
 		t.Fatalf("CreateLoadBalancer: %v", err)
 	}
 
@@ -50,6 +50,35 @@ func TestLBCreateAndDelete(t *testing.T) {
 	}
 }
 
+func TestLBNoTargetsReturns502(t *testing.T) {
+	ports := NewPortAllocator(34300, 34399)
+	lb := NewLBRuntime(ports)
+
+	r := &core.Resource{
+		URN:          "urn:cotton:load-balancer/lb-no-targets",
+		ID:           "lb-no-targets",
+		Outputs:      make(map[string]any),
+		ProviderMeta: make(map[string]any),
+	}
+
+	if err := lb.CreateLoadBalancer(r, nil); err != nil {
+		t.Fatalf("CreateLoadBalancer: %v", err)
+	}
+	defer lb.DeleteLoadBalancer(r)
+
+	port := r.Outputs["ListenPort"].(int)
+
+	resp, err := http.Get(fmt.Sprintf("http://localhost:%d/", port))
+	if err != nil {
+		t.Fatalf("request to LB failed: %v", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusBadGateway {
+		t.Fatalf("expected 502 Bad Gateway with no targets, got %d", resp.StatusCode)
+	}
+}
+
 func TestLBTargetRouting(t *testing.T) {
 	if !dockerAvailable() {
 		t.Skip("Docker not available")
@@ -58,12 +87,13 @@ func TestLBTargetRouting(t *testing.T) {
 	// Start a simple HTTP server container
 	cr := NewContainerRuntime("", NewPortAllocator(34100, 34199))
 
-	hostPort, err := cr.AllocateHostPort()
+	targetName := "cotton-lb-test-target"
+	hostPort, err := cr.AllocateHostPort(targetName)
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	containerID, err := createContainerWithCmd(cr, "cotton-lb-test-target", "alpine:latest", "",
+	containerID, err := createContainerWithCmd(cr, targetName, "alpine:latest", "",
 		map[int]int{8080: hostPort}, nil, nil,
 		"sh", "-c", "echo -e 'HTTP/1.1 200 OK\\r\\nContent-Length: 2\\r\\n\\r\\nok' | nc -l -p 8080")
 	if err != nil {
@@ -87,7 +117,7 @@ func TestLBTargetRouting(t *testing.T) {
 		ProviderMeta: make(map[string]any),
 	}
 
-	if err := lb.CreateLoadBalancer(r); err != nil {
+	if err := lb.CreateLoadBalancer(r, nil); err != nil {
 		t.Fatal(err)
 	}
 	defer lb.DeleteLoadBalancer(r)

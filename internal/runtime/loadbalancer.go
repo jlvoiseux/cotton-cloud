@@ -37,8 +37,9 @@ func NewLBRuntime(lbPorts *PortAllocator) *LBRuntime {
 	}
 }
 
-func (lb *LBRuntime) CreateLoadBalancer(r *core.Resource) error {
-	port, err := lb.lbPorts.Allocate()
+func (lb *LBRuntime) CreateLoadBalancer(r *core.Resource, s core.ResourceStore) error {
+	name, _ := r.Spec["Name"].(string)
+	port, err := lb.lbPorts.Allocate(name)
 	if err != nil {
 		return fmt.Errorf("allocate LB port: %w", err)
 	}
@@ -55,6 +56,7 @@ func (lb *LBRuntime) CreateLoadBalancer(r *core.Resource) error {
 			proxy.mu.RUnlock()
 
 			if len(targets) == 0 {
+				// Scheme is left empty; the wrapping handler prevents this path.
 				return
 			}
 
@@ -68,6 +70,20 @@ func (lb *LBRuntime) CreateLoadBalancer(r *core.Resource) error {
 		},
 	}
 
+	// Wrap the reverse proxy to return 502 when no targets are registered,
+	// avoiding the "unsupported protocol scheme" error from an empty Director.
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		proxy.mu.RLock()
+		hasTargets := len(proxy.targets) > 0
+		proxy.mu.RUnlock()
+
+		if !hasTargets {
+			http.Error(w, "no healthy upstream targets", http.StatusBadGateway)
+			return
+		}
+		rp.ServeHTTP(w, r)
+	})
+
 	listener, err := net.Listen("tcp", fmt.Sprintf(":%d", port))
 	if err != nil {
 		lb.lbPorts.Release(port)
@@ -75,7 +91,7 @@ func (lb *LBRuntime) CreateLoadBalancer(r *core.Resource) error {
 	}
 
 	proxy.listener = listener
-	proxy.server = &http.Server{Handler: rp}
+	proxy.server = &http.Server{Handler: handler}
 
 	go func() {
 		if err := proxy.server.Serve(listener); err != nil && err != http.ErrServerClosed {
@@ -88,7 +104,8 @@ func (lb *LBRuntime) CreateLoadBalancer(r *core.Resource) error {
 	lb.mu.Unlock()
 
 	r.Outputs["ListenPort"] = port
-	r.Outputs["DNSName"] = fmt.Sprintf("localhost:%d", port)
+	// Use host.docker.internal for container-to-host communication (works on Docker Desktop and Linux 20.10+)
+	r.Outputs["DNSName"] = fmt.Sprintf("host.docker.internal:%d", port)
 	r.ProviderMeta["aws_dns_name"] = fmt.Sprintf("cotton-lb-%s-%d.us-east-1.elb.amazonaws.com", r.ID, port)
 
 	slog.Info("created LB proxy", "port", port, "urn", r.URN)
@@ -209,3 +226,4 @@ func (lb *LBRuntime) GetPort(lbURN string) int {
 	}
 	return proxy.port
 }
+

@@ -26,7 +26,7 @@ func RegisterLoadBalancer(reg *core.SchemaRegistry) {
 
 func lbOnCreate(r *core.Resource, s core.ResourceStore) error {
 	if rt := s.Runtime(); rt != nil {
-		return rt.CreateLoadBalancer(r)
+		return rt.CreateLoadBalancer(r, s)
 	}
 	return nil
 }
