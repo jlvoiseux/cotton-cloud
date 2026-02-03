@@ -12,7 +12,7 @@ type RuntimeHook interface {
 	StartService(r *Resource, s ResourceStore) error
 	ReconcileService(r *Resource, s ResourceStore) error
 	StopService(r *Resource, s ResourceStore) error
-	CreateLoadBalancer(r *Resource) error
+	CreateLoadBalancer(r *Resource, s ResourceStore) error
 	DeleteLoadBalancer(r *Resource) error
 	ConfigureListener(r *Resource, s ResourceStore) error
 	CreateTable(r *Resource) error

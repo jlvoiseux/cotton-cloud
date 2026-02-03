@@ -53,6 +53,24 @@ func (m *CodeBuildMapper) createProject(params map[string]any, store *core.Store
 	}
 	if v, ok := params["environment"].(map[string]any); ok {
 		spec["Environment"] = v
+		if envVars, ok := v["environmentVariables"].([]any); ok {
+			flat := map[string]any{}
+			for _, ev := range envVars {
+				if m, ok := ev.(map[string]any); ok {
+					if name, _ := m["name"].(string); name != "" {
+						flat[name] = m["value"]
+					}
+				}
+			}
+			spec["EnvironmentVariables"] = flat
+			if folderPath, ok := flat["FOLDER_PATH"].(string); ok {
+				if src, ok := spec["Source"].(map[string]any); ok {
+					if _, exists := src["FolderPath"]; !exists {
+						src["FolderPath"] = folderPath
+					}
+				}
+			}
+		}
 	}
 	if v, ok := params["timeoutInMinutes"].(float64); ok {
 		spec["BuildTimeout"] = int(v)
@@ -122,6 +140,29 @@ func (m *CodeBuildMapper) updateProject(params map[string]any, store *core.Store
 	}
 	if v, ok := params["environment"].(map[string]any); ok {
 		updates["Environment"] = v
+		if envVars, ok := v["environmentVariables"].([]any); ok {
+			flat := map[string]any{}
+			for _, ev := range envVars {
+				if m, ok := ev.(map[string]any); ok {
+					if name, _ := m["name"].(string); name != "" {
+						flat[name] = m["value"]
+					}
+				}
+			}
+			updates["EnvironmentVariables"] = flat
+			if folderPath, ok := flat["FOLDER_PATH"].(string); ok {
+				src := updates["Source"]
+				if src == nil {
+					src = r.Spec["Source"]
+				}
+				if srcMap, ok := src.(map[string]any); ok {
+					if _, exists := srcMap["FolderPath"]; !exists {
+						srcMap["FolderPath"] = folderPath
+						updates["Source"] = srcMap
+					}
+				}
+			}
+		}
 	}
 	if v, ok := params["logsConfig"].(map[string]any); ok {
 		updates["LogsConfig"] = v

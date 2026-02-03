@@ -115,16 +115,9 @@ func (m *ELBv2Mapper) createLoadBalancer(params map[string]any, store *core.Stor
 		lbType = "application"
 	}
 
-	// Resolve subnets - can come as []any or as {"member": []any} from query params
+	// Resolve subnets - can come as []any, {"member": []any}, or {"member": {"1": ..., "2": ...}}
 	var subnetURNs []string
-	var subnetList []any
-	if subnets, ok := params["Subnets"].([]any); ok {
-		subnetList = subnets
-	} else if sm, ok := params["Subnets"].(map[string]any); ok {
-		if members, ok := sm["member"].([]any); ok {
-			subnetList = members
-		}
-	}
+	subnetList := memberSlice(params["Subnets"])
 	for _, s := range subnetList {
 		if sid, ok := s.(string); ok {
 			sub, err := store.GetByProviderID("aws", sid)
@@ -135,16 +128,9 @@ func (m *ELBv2Mapper) createLoadBalancer(params map[string]any, store *core.Stor
 		}
 	}
 
-	// Resolve security groups - can come as []any or as {"member": []any} from query params
+	// Resolve security groups - same formats as subnets
 	var sgURNs []string
-	var sgList []any
-	if sgs, ok := params["SecurityGroups"].([]any); ok {
-		sgList = sgs
-	} else if sgm, ok := params["SecurityGroups"].(map[string]any); ok {
-		if members, ok := sgm["member"].([]any); ok {
-			sgList = members
-		}
-	}
+	sgList := memberSlice(params["SecurityGroups"])
 	for _, s := range sgList {
 		if sgid, ok := s.(string); ok {
 			sg, err := store.GetByProviderID("aws", sgid)
@@ -260,25 +246,11 @@ func (m *ELBv2Mapper) describeLoadBalancers(params map[string]any, store *core.S
 	result := &DescribeLBsResult{}
 	lbs := store.List("load-balancer")
 
-	// Parse LoadBalancerArns - can come as []any or {"member": []any}
-	var arnFilter []any
-	if arns, ok := params["LoadBalancerArns"].([]any); ok {
-		arnFilter = arns
-	} else if am, ok := params["LoadBalancerArns"].(map[string]any); ok {
-		if members, ok := am["member"].([]any); ok {
-			arnFilter = members
-		}
-	}
+	// Parse LoadBalancerArns - can come as []any, {"member": []any}, or {"member": {"1": "...", "2": "..."}}
+	arnFilter := memberSlice(params["LoadBalancerArns"])
 
-	// Parse Names - can come as []any or {"member": []any}
-	var nameFilter []any
-	if names, ok := params["Names"].([]any); ok {
-		nameFilter = names
-	} else if nm, ok := params["Names"].(map[string]any); ok {
-		if members, ok := nm["member"].([]any); ok {
-			nameFilter = members
-		}
-	}
+	// Parse Names - same formats
+	nameFilter := memberSlice(params["Names"])
 
 	for _, r := range lbs {
 		if arnFilter != nil {
@@ -727,9 +699,17 @@ func (m *ELBv2Mapper) createListener(params map[string]any, store *core.Store, i
 		return nil, err
 	}
 
-	// Parse actions
+	// Parse actions — handle both direct []any and query-protocol {"member": []any}
 	var actions []map[string]any
-	if actionList, ok := params["DefaultActions"].([]any); ok {
+	var actionList []any
+	if al, ok := params["DefaultActions"].([]any); ok {
+		actionList = al
+	} else if m, ok := params["DefaultActions"].(map[string]any); ok {
+		if members, ok := m["member"].([]any); ok {
+			actionList = members
+		}
+	}
+	if actionList != nil {
 		for _, a := range actionList {
 			if am, ok := a.(map[string]any); ok {
 				action := map[string]any{}
@@ -932,15 +912,8 @@ type ELBv2Tag struct {
 func (m *ELBv2Mapper) describeTags(params map[string]any, store *core.Store, identity *Identity) (*DescribeTagsResult, error) {
 	result := &DescribeTagsResult{}
 
-	// ResourceArns can come as []any or as {"member": []any} from query params
-	var arnList []any
-	if arns, ok := params["ResourceArns"].([]any); ok {
-		arnList = arns
-	} else if rm, ok := params["ResourceArns"].(map[string]any); ok {
-		if members, ok := rm["member"].([]any); ok {
-			arnList = members
-		}
-	}
+	// ResourceArns can come as []any, {"member": []any}, or {"member": {"1": ..., "2": ...}}
+	arnList := memberSlice(params["ResourceArns"])
 
 	for _, a := range arnList {
 		if arn, ok := a.(string); ok {
@@ -954,4 +927,33 @@ func (m *ELBv2Mapper) describeTags(params map[string]any, store *core.Store, ide
 		}
 	}
 	return result, nil
+}
+
+// memberSlice extracts values from query params that can be either:
+// - []any (direct slice)
+// - map[string]any with numeric keys like {"1": "val1", "2": "val2"}
+func memberSlice(v any) []any {
+	if slice, ok := v.([]any); ok {
+		return slice
+	}
+	if m, ok := v.(map[string]any); ok {
+		// Could be indexed map like {"1": "val", "2": "val"} or contain "member" key
+		if members, ok := m["member"]; ok {
+			return memberSlice(members)
+		}
+		// Indexed map - extract values in order
+		var result []any
+		for i := 1; ; i++ {
+			key := fmt.Sprintf("%d", i)
+			if val, ok := m[key]; ok {
+				result = append(result, val)
+			} else {
+				break
+			}
+		}
+		if len(result) > 0 {
+			return result
+		}
+	}
+	return nil
 }
