@@ -9,7 +9,6 @@ import (
 
 	"github.com/jlvoiseux/cotton_cloud/internal/core"
 	"github.com/jlvoiseux/cotton_cloud/internal/providers"
-	"github.com/jlvoiseux/cotton_cloud/internal/telemetry"
 )
 
 type Server struct {
@@ -26,7 +25,7 @@ func New(store *core.Store, provider providers.Provider, port int) *Server {
 	return &Server{
 		httpServer: &http.Server{
 			Addr:    fmt.Sprintf(":%d", port),
-			Handler: telemetry.Middleware(mux),
+			Handler: mux,
 		},
 		store: store,
 	}

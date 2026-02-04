@@ -7,7 +7,6 @@ import (
 	"github.com/jlvoiseux/cotton_cloud/internal/core"
 	"github.com/jlvoiseux/cotton_cloud/internal/providers/aws/mappers"
 	"github.com/jlvoiseux/cotton_cloud/internal/providers/aws/protocol"
-	"github.com/jlvoiseux/cotton_cloud/internal/telemetry"
 )
 
 type AWSProvider struct {
@@ -85,7 +84,6 @@ func (p *AWSProvider) handleQuery(w http.ResponseWriter, r *http.Request, store 
 	}
 
 	action := qr.Action
-	telemetry.SetAWSInfo(r.Context(), service, action)
 	slog.Debug("aws request", "service", service, "action", action)
 
 	mapper, ok := p.mapperMap[mapperKey]
@@ -140,8 +138,6 @@ func (p *AWSProvider) handleJSON(w http.ResponseWriter, r *http.Request, store *
 		service = resolvedService
 	}
 	action := jr.Action
-	telemetry.SetAWSInfo(r.Context(), service, action)
-
 	slog.Debug("aws request", "service", service, "action", action)
 
 	protocol.SetJSONRequestID(w, requestID)
@@ -165,7 +161,6 @@ func (p *AWSProvider) handleJSON(w http.ResponseWriter, r *http.Request, store *
 func (p *AWSProvider) handleS3(w http.ResponseWriter, r *http.Request, store *core.Store, requestID string) {
 	s3req := protocol.DecodeS3Request(r)
 
-	telemetry.SetAWSInfo(r.Context(), "s3", s3req.Action)
 	slog.Debug("aws request", "service", "s3", "action", s3req.Action, "bucket", s3req.Bucket)
 
 	mapper, ok := p.mapperMap["s3"]

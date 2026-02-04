@@ -53,9 +53,6 @@ func TestDefaultConfig(t *testing.T) {
 	if cfg.DockerHost != "" {
 		t.Errorf("DockerHost = %q, want empty", cfg.DockerHost)
 	}
-	if cfg.OTelEndpoint != "" {
-		t.Errorf("OTelEndpoint = %q, want empty", cfg.OTelEndpoint)
-	}
 }
 
 func TestParseConfigDefaults(t *testing.T) {
@@ -79,7 +76,6 @@ func TestParseConfigFlags(t *testing.T) {
 		"--log-level", "debug",
 		"--no-runtime",
 		"--lb-port-start", "20000",
-		"--otel-endpoint", "localhost:4317",
 	}
 	cfg, err := ParseConfig(args)
 	if err != nil {
@@ -102,9 +98,6 @@ func TestParseConfigFlags(t *testing.T) {
 	}
 	if cfg.LBPortStart != 20000 {
 		t.Errorf("LBPortStart = %d, want 20000", cfg.LBPortStart)
-	}
-	if cfg.OTelEndpoint != "localhost:4317" {
-		t.Errorf("OTelEndpoint = %q, want %q", cfg.OTelEndpoint, "localhost:4317")
 	}
 }
 

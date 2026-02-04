@@ -22,7 +22,6 @@ type Config struct {
 	AppPortEnd   int
 	RegistryPort int
 	DockerHost   string
-	OTelEndpoint string
 }
 
 func DefaultConfig() Config {
@@ -42,7 +41,6 @@ func DefaultConfig() Config {
 		AppPortEnd:   11999,
 		RegistryPort: 5111,
 		DockerHost:   "",
-		OTelEndpoint: "",
 	}
 }
 
@@ -65,7 +63,6 @@ func ParseConfig(args []string) (Config, error) {
 	fs.IntVar(&cfg.AppPortEnd, "app-port-end", cfg.AppPortEnd, "App port range end")
 	fs.IntVar(&cfg.RegistryPort, "registry-port", cfg.RegistryPort, "Registry port")
 	fs.StringVar(&cfg.DockerHost, "docker-host", cfg.DockerHost, "Docker host")
-	fs.StringVar(&cfg.OTelEndpoint, "otel-endpoint", cfg.OTelEndpoint, "OTel endpoint")
 
 	if err := fs.Parse(args); err != nil {
 		return cfg, err
@@ -118,7 +115,6 @@ func ParseConfig(args []string) (Config, error) {
 	applyEnvInt("app-port-end", "COTTON_CLOUD_APP_PORT_END", &cfg.AppPortEnd)
 	applyEnvInt("registry-port", "COTTON_CLOUD_REGISTRY_PORT", &cfg.RegistryPort)
 	applyEnvString("docker-host", "COTTON_CLOUD_DOCKER_HOST", &cfg.DockerHost)
-	applyEnvString("otel-endpoint", "COTTON_CLOUD_OTEL_ENDPOINT", &cfg.OTelEndpoint)
 
 	return cfg, nil
 }

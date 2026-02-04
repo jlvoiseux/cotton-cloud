@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 
@@ -18,7 +19,6 @@ import (
 	"github.com/jlvoiseux/cotton_cloud/internal/resources"
 	"github.com/jlvoiseux/cotton_cloud/internal/runtime"
 	"github.com/jlvoiseux/cotton_cloud/internal/server"
-	"github.com/jlvoiseux/cotton_cloud/internal/telemetry"
 )
 
 const Version = "0.1.0"
@@ -36,12 +36,6 @@ func main() {
 	}
 
 	setupLogging(cfg.LogLevel)
-
-	otelShutdown, err := telemetry.Init(context.Background(), cfg.OTelEndpoint)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "telemetry init error: %v\n", err)
-		os.Exit(1)
-	}
 
 	slog.Info("cotton_cloud starting", "version", Version)
 
@@ -96,9 +90,6 @@ func main() {
 
 	// 2-5. Shutdown runtime (LB proxies, containers, networks, flush)
 	rm.Shutdown(store)
-
-	// 6. OTel shutdown (flush pending telemetry)
-	otelShutdown(shutdownCtx)
 }
 
 func genOverride(args []string) {
@@ -143,7 +134,7 @@ func GenerateOverride(port int) string {
 
 func setupLogging(level string) {
 	var lvl slog.Level
-	switch level {
+	switch strings.ToLower(level) {
 	case "debug":
 		lvl = slog.LevelDebug
 	case "warn":
@@ -153,5 +144,5 @@ func setupLogging(level string) {
 	default:
 		lvl = slog.LevelInfo
 	}
-	telemetry.InstallSlogBridge(lvl)
+	slog.SetDefault(slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: lvl})))
 }
