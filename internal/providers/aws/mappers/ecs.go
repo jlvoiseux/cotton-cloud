@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/jlvoiseux/cotton_cloud/internal/core"
@@ -11,6 +12,7 @@ import (
 )
 
 type ECSMapper struct {
+	mu               sync.RWMutex
 	deletedServices  map[string]map[string]any // ARN → formatted service response
 	deletedClusters  map[string]map[string]any // ARN → formatted cluster response
 	deletedTaskDefs  map[string]map[string]any // ARN → formatted task definition response
@@ -97,7 +99,10 @@ func (m *ECSMapper) describeClusters(params map[string]any, store *core.Store, i
 		r, arn := m.resolveCluster(name, store, id)
 		if r == nil {
 			// Check deleted clusters cache
-			if cached, ok := m.deletedClusters[name]; ok {
+			m.mu.RLock()
+			cached, ok := m.deletedClusters[name]
+			m.mu.RUnlock()
+			if ok {
 				result = append(result, cached)
 				continue
 			}
@@ -125,7 +130,9 @@ func (m *ECSMapper) deleteCluster(params map[string]any, store *core.Store, id *
 
 	r.Status["State"] = "INACTIVE"
 	clusterResp := m.formatCluster(r, arn, nil)
+	m.mu.Lock()
 	m.deletedClusters[arn] = clusterResp
+	m.mu.Unlock()
 
 	if err := store.Delete(r.URN); err != nil {
 		return nil, err
@@ -293,7 +300,10 @@ func (m *ECSMapper) describeTaskDefinition(params map[string]any, store *core.St
 				cacheKey = id.ECSARN("task-definition/" + cacheKey)
 			}
 		}
-		if cached, ok := m.deletedTaskDefs[cacheKey]; ok {
+		m.mu.RLock()
+		cached, ok := m.deletedTaskDefs[cacheKey]
+		m.mu.RUnlock()
+		if ok {
 			return map[string]any{
 				"taskDefinition": cached,
 			}, nil
@@ -317,7 +327,9 @@ func (m *ECSMapper) deregisterTaskDefinition(params map[string]any, store *core.
 	resp["status"] = "INACTIVE"
 
 	// Cache for subsequent DescribeTaskDefinition polling
+	m.mu.Lock()
 	m.deletedTaskDefs[arn] = resp
+	m.mu.Unlock()
 
 	// Clear role refs so they don't block role deletion, then delete from store
 	delete(r.Spec, "ExecutionRoleRef")
@@ -579,7 +591,10 @@ func (m *ECSMapper) describeServices(params map[string]any, store *core.Store, i
 		r, svcARN := m.resolveService(name, clusterRef, store, id)
 		if r == nil {
 			// Check deleted services cache — provider polls multiple times
-			if cached, ok := m.deletedServices[name]; ok {
+			m.mu.RLock()
+			cached, ok := m.deletedServices[name]
+			m.mu.RUnlock()
+			if ok {
 				result = append(result, cached)
 				continue
 			}
@@ -696,7 +711,9 @@ func (m *ECSMapper) deleteService(params map[string]any, store *core.Store, id *
 	svc := m.formatService(r, svcARN, clusterARN, taskDefARN, id, store)
 
 	// Cache for subsequent DescribeServices polling
+	m.mu.Lock()
 	m.deletedServices[svcARN] = svc
+	m.mu.Unlock()
 
 	if err := store.Delete(r.URN); err != nil {
 		return nil, err
