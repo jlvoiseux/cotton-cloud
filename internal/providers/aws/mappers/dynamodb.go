@@ -9,10 +9,14 @@ import (
 	"github.com/jlvoiseux/cotton_cloud/internal/runtime"
 )
 
-type DynamoDBMapper struct{}
+type DynamoDBMapper struct {
+	cache *DynamoDBItemCache
+}
 
 func NewDynamoDBMapper() *DynamoDBMapper {
-	return &DynamoDBMapper{}
+	return &DynamoDBMapper{
+		cache: NewDynamoDBItemCache(),
+	}
 }
 
 func (m *DynamoDBMapper) Handle(action string, params map[string]any, store *core.Store, identity *Identity) (any, error) {
@@ -276,10 +280,16 @@ func (m *DynamoDBMapper) putItem(params map[string]any, store *core.Store) (any,
 		return map[string]any{}, nil
 	}
 
-	// Use PutItemRaw to store both raw (for Terraform) and native (for app) versions
-	if err := tr.PutItemRaw(tableName, ddbItem); err != nil {
+	// Convert to native format and store
+	nativeItem := UnmarshalDynamoDBItem(ddbItem)
+	if err := tr.PutItem(tableName, nativeItem); err != nil {
 		return nil, fmt.Errorf("PutItem: %w", err)
 	}
+
+	// Cache raw item for exact format preservation
+	hashKey, rangeKey, _ := tr.GetTableInfo(tableName)
+	pk := makePrimaryKeyDDB(ddbItem, hashKey, rangeKey)
+	m.cache.Put(tableName, pk, ddbItem)
 
 	return map[string]any{}, nil
 }
@@ -296,15 +306,28 @@ func (m *DynamoDBMapper) getItem(params map[string]any, store *core.Store) (any,
 		return map[string]any{}, nil
 	}
 
-	// Use GetItemRaw to return exact format for Terraform state verification
-	item, err := tr.GetItemRaw(tableName, ddbKey)
+	hashKey, rangeKey, ok := tr.GetTableInfo(tableName)
+	if !ok {
+		return nil, fmt.Errorf("table not found: %s", tableName)
+	}
+
+	pk := makePrimaryKeyDDB(ddbKey, hashKey, rangeKey)
+
+	// Try cache first for exact format preservation
+	if rawItem, ok := m.cache.Get(tableName, pk); ok {
+		return map[string]any{"Item": rawItem}, nil
+	}
+
+	// Fallback to native item marshaled to DynamoDB format
+	nativeKey := UnmarshalDynamoDBItem(ddbKey)
+	item, err := tr.GetItem(tableName, nativeKey)
 	if err != nil {
 		return nil, fmt.Errorf("GetItem: %w", err)
 	}
 
 	result := map[string]any{}
 	if item != nil {
-		result["Item"] = item
+		result["Item"] = MarshalDynamoDBItem(item)
 	}
 	return result, nil
 }
@@ -321,10 +344,20 @@ func (m *DynamoDBMapper) deleteItem(params map[string]any, store *core.Store) (a
 		return map[string]any{}, nil
 	}
 
-	// Use DeleteItemRaw since key is in DynamoDB format
-	if err := tr.DeleteItemRaw(tableName, ddbKey); err != nil {
+	hashKey, rangeKey, ok := tr.GetTableInfo(tableName)
+	if !ok {
+		return nil, fmt.Errorf("table not found: %s", tableName)
+	}
+
+	// Convert to native format and delete
+	nativeKey := UnmarshalDynamoDBItem(ddbKey)
+	if err := tr.DeleteItem(tableName, nativeKey); err != nil {
 		return nil, fmt.Errorf("DeleteItem: %w", err)
 	}
+
+	// Remove from cache
+	pk := makePrimaryKeyDDB(ddbKey, hashKey, rangeKey)
+	m.cache.Delete(tableName, pk)
 
 	return map[string]any{}, nil
 }
@@ -346,7 +379,7 @@ func (m *DynamoDBMapper) scan(params map[string]any, store *core.Store) (any, er
 	// Convert to DynamoDB format for API response
 	var ddbItems []any
 	for _, item := range items {
-		ddbItems = append(ddbItems, runtime.MarshalDynamoDBItem(item))
+		ddbItems = append(ddbItems, MarshalDynamoDBItem(item))
 	}
 	if ddbItems == nil {
 		ddbItems = []any{}
@@ -377,7 +410,7 @@ func (m *DynamoDBMapper) query(params map[string]any, store *core.Store) (any, e
 	if exprValues, ok := params["ExpressionAttributeValues"].(map[string]any); ok {
 		for _, v := range exprValues {
 			if vm, ok := v.(map[string]any); ok {
-				partitionValue = runtime.UnmarshalDynamoDBValue(vm)
+				partitionValue = UnmarshalDynamoDBValue(vm)
 				break
 			}
 		}
@@ -397,7 +430,7 @@ func (m *DynamoDBMapper) query(params map[string]any, store *core.Store) (any, e
 	// Convert to DynamoDB format for API response
 	var ddbItems []any
 	for _, item := range items {
-		ddbItems = append(ddbItems, runtime.MarshalDynamoDBItem(item))
+		ddbItems = append(ddbItems, MarshalDynamoDBItem(item))
 	}
 	if ddbItems == nil {
 		ddbItems = []any{}
@@ -422,7 +455,7 @@ func (m *DynamoDBMapper) updateItem(params map[string]any, store *core.Store) (a
 		return map[string]any{}, nil
 	}
 
-	key := runtime.UnmarshalDynamoDBItem(ddbKey)
+	key := UnmarshalDynamoDBItem(ddbKey)
 
 	// Parse ExpressionAttributeValues for updates
 	updates := make(map[string]any)
@@ -430,7 +463,7 @@ func (m *DynamoDBMapper) updateItem(params map[string]any, store *core.Store) (a
 		if exprNames, ok := params["ExpressionAttributeNames"].(map[string]any); ok {
 			for placeholder, attrVal := range exprValues {
 				if vm, ok := attrVal.(map[string]any); ok {
-					val := runtime.UnmarshalDynamoDBValue(vm)
+					val := UnmarshalDynamoDBValue(vm)
 					// Try to map the placeholder to a real attribute name
 					namePlaceholder := "#" + placeholder[1:] // :val -> #val
 					if realName, ok := exprNames[namePlaceholder]; ok {
@@ -443,7 +476,7 @@ func (m *DynamoDBMapper) updateItem(params map[string]any, store *core.Store) (a
 		} else {
 			for placeholder, attrVal := range exprValues {
 				if vm, ok := attrVal.(map[string]any); ok {
-					updates[placeholder] = runtime.UnmarshalDynamoDBValue(vm)
+					updates[placeholder] = UnmarshalDynamoDBValue(vm)
 				}
 			}
 		}
@@ -454,9 +487,14 @@ func (m *DynamoDBMapper) updateItem(params map[string]any, store *core.Store) (a
 		return nil, fmt.Errorf("UpdateItem: %w", err)
 	}
 
+	// Clear cache since item was modified
+	hashKey, rangeKey, _ := tr.GetTableInfo(tableName)
+	pk := makePrimaryKeyDDB(ddbKey, hashKey, rangeKey)
+	m.cache.Delete(tableName, pk)
+
 	result := map[string]any{}
 	if item != nil {
-		result["Attributes"] = runtime.MarshalDynamoDBItem(item)
+		result["Attributes"] = MarshalDynamoDBItem(item)
 	}
 	return result, nil
 }
@@ -473,16 +511,26 @@ func (m *DynamoDBMapper) batchGetItem(params map[string]any, store *core.Store) 
 	for tableName, req := range requestItems {
 		if reqMap, ok := req.(map[string]any); ok {
 			if keys, ok := reqMap["Keys"].([]any); ok {
+				hashKey, rangeKey, _ := tr.GetTableInfo(tableName)
 				var ddbItems []any
 				for _, k := range keys {
 					if km, ok := k.(map[string]any); ok {
-						// Use GetItemRaw to get exact format
-						item, err := tr.GetItemRaw(tableName, km)
+						pk := makePrimaryKeyDDB(km, hashKey, rangeKey)
+
+						// Try cache first
+						if rawItem, ok := m.cache.Get(tableName, pk); ok {
+							ddbItems = append(ddbItems, rawItem)
+							continue
+						}
+
+						// Fallback to native item
+						nativeKey := UnmarshalDynamoDBItem(km)
+						item, err := tr.GetItem(tableName, nativeKey)
 						if err != nil {
 							return nil, fmt.Errorf("BatchGetItem: %w", err)
 						}
 						if item != nil {
-							ddbItems = append(ddbItems, item)
+							ddbItems = append(ddbItems, MarshalDynamoDBItem(item))
 						}
 					}
 				}
@@ -508,23 +556,32 @@ func (m *DynamoDBMapper) batchWriteItem(params map[string]any, store *core.Store
 	requestItems, _ := params["RequestItems"].(map[string]any)
 
 	for tableName, reqs := range requestItems {
+		hashKey, rangeKey, _ := tr.GetTableInfo(tableName)
 		if reqList, ok := reqs.([]any); ok {
 			for _, req := range reqList {
 				if reqMap, ok := req.(map[string]any); ok {
 					if putReq, ok := reqMap["PutRequest"].(map[string]any); ok {
-						if item, ok := putReq["Item"].(map[string]any); ok {
-							// Use PutItemRaw for raw format preservation
-							if err := tr.PutItemRaw(tableName, item); err != nil {
+						if ddbItem, ok := putReq["Item"].(map[string]any); ok {
+							// Convert to native format and store
+							nativeItem := UnmarshalDynamoDBItem(ddbItem)
+							if err := tr.PutItem(tableName, nativeItem); err != nil {
 								return nil, fmt.Errorf("BatchWriteItem PutItem: %w", err)
 							}
+							// Cache raw item
+							pk := makePrimaryKeyDDB(ddbItem, hashKey, rangeKey)
+							m.cache.Put(tableName, pk, ddbItem)
 						}
 					}
 					if delReq, ok := reqMap["DeleteRequest"].(map[string]any); ok {
-						if key, ok := delReq["Key"].(map[string]any); ok {
-							// Use DeleteItemRaw since key is in DynamoDB format
-							if err := tr.DeleteItemRaw(tableName, key); err != nil {
+						if ddbKey, ok := delReq["Key"].(map[string]any); ok {
+							// Convert to native format and delete
+							nativeKey := UnmarshalDynamoDBItem(ddbKey)
+							if err := tr.DeleteItem(tableName, nativeKey); err != nil {
 								return nil, fmt.Errorf("BatchWriteItem DeleteItem: %w", err)
 							}
+							// Remove from cache
+							pk := makePrimaryKeyDDB(ddbKey, hashKey, rangeKey)
+							m.cache.Delete(tableName, pk)
 						}
 					}
 				}

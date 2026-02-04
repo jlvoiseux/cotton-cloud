@@ -7,15 +7,13 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
-	"strings"
 	"sync"
 )
 
 type TableRuntime struct {
-	mu       sync.RWMutex
-	tables   map[string]*tableData
-	seedDir  string
-	rawItems map[string]map[string]map[string]any // tableName -> primaryKey -> raw DynamoDB item
+	mu      sync.RWMutex
+	tables  map[string]*tableData
+	seedDir string
 }
 
 type tableData struct {
@@ -26,9 +24,8 @@ type tableData struct {
 
 func NewTableRuntime(seedDir string) *TableRuntime {
 	return &TableRuntime{
-		tables:   make(map[string]*tableData),
-		seedDir:  seedDir,
-		rawItems: make(map[string]map[string]map[string]any),
+		tables:  make(map[string]*tableData),
+		seedDir: seedDir,
 	}
 }
 
@@ -41,7 +38,6 @@ func (tr *TableRuntime) CreateTable(name, hashKey, rangeKey string) {
 		rangeKey: rangeKey,
 		items:    make(map[string]map[string]any),
 	}
-	tr.rawItems[name] = make(map[string]map[string]any)
 
 	// Load seed data if available
 	if tr.seedDir != "" {
@@ -54,8 +50,6 @@ func (tr *TableRuntime) CreateTable(name, hashKey, rangeKey string) {
 				for _, item := range items {
 					pk := makePrimaryKey(item, td.hashKey, td.rangeKey)
 					td.items[pk] = item
-					// Also store as DynamoDB format for raw access
-					tr.rawItems[name][pk] = MarshalDynamoDBItem(item)
 				}
 				slog.Info("loaded seed data", "table", name, "items", len(items))
 			}
@@ -67,7 +61,6 @@ func (tr *TableRuntime) DeleteTable(name string) {
 	tr.mu.Lock()
 	defer tr.mu.Unlock()
 	delete(tr.tables, name)
-	delete(tr.rawItems, name)
 }
 
 // PutItem stores an item in native format.
@@ -82,31 +75,6 @@ func (tr *TableRuntime) PutItem(tableName string, item map[string]any) error {
 
 	pk := makePrimaryKey(item, td.hashKey, td.rangeKey)
 	td.items[pk] = item
-	return nil
-}
-
-// PutItemRaw stores an item in DynamoDB format (for Terraform state verification).
-// Also stores the native version for internal use.
-func (tr *TableRuntime) PutItemRaw(tableName string, ddbItem map[string]any) error {
-	tr.mu.Lock()
-	defer tr.mu.Unlock()
-
-	td, ok := tr.tables[tableName]
-	if !ok {
-		return fmt.Errorf("table not found: %s", tableName)
-	}
-
-	// Store raw item for Terraform reads
-	pk := makePrimaryKeyDDB(ddbItem, td.hashKey, td.rangeKey)
-	if tr.rawItems[tableName] == nil {
-		tr.rawItems[tableName] = make(map[string]map[string]any)
-	}
-	tr.rawItems[tableName][pk] = ddbItem
-
-	// Also store native version for internal use
-	nativeItem := UnmarshalDynamoDBItem(ddbItem)
-	td.items[pk] = nativeItem
-
 	return nil
 }
 
@@ -128,34 +96,6 @@ func (tr *TableRuntime) GetItem(tableName string, key map[string]any) (map[strin
 	return item, nil
 }
 
-// GetItemRaw retrieves an item in its original DynamoDB format.
-// Returns the raw item if available, otherwise marshals from native.
-func (tr *TableRuntime) GetItemRaw(tableName string, ddbKey map[string]any) (map[string]any, error) {
-	tr.mu.RLock()
-	defer tr.mu.RUnlock()
-
-	td, ok := tr.tables[tableName]
-	if !ok {
-		return nil, fmt.Errorf("table not found: %s", tableName)
-	}
-
-	pk := makePrimaryKeyDDB(ddbKey, td.hashKey, td.rangeKey)
-
-	// Try raw cache first
-	if rawTable, ok := tr.rawItems[tableName]; ok {
-		if rawItem, ok := rawTable[pk]; ok {
-			return rawItem, nil
-		}
-	}
-
-	// Fallback to native item marshaled to DynamoDB format
-	if item, ok := td.items[pk]; ok {
-		return MarshalDynamoDBItem(item), nil
-	}
-
-	return nil, nil
-}
-
 // DeleteItem removes an item. Key should be in native format.
 func (tr *TableRuntime) DeleteItem(tableName string, key map[string]any) error {
 	tr.mu.Lock()
@@ -168,27 +108,6 @@ func (tr *TableRuntime) DeleteItem(tableName string, key map[string]any) error {
 
 	pk := makePrimaryKey(key, td.hashKey, td.rangeKey)
 	delete(td.items, pk)
-	if rawTable, ok := tr.rawItems[tableName]; ok {
-		delete(rawTable, pk)
-	}
-	return nil
-}
-
-// DeleteItemRaw removes an item. Key should be in DynamoDB format.
-func (tr *TableRuntime) DeleteItemRaw(tableName string, ddbKey map[string]any) error {
-	tr.mu.Lock()
-	defer tr.mu.Unlock()
-
-	td, ok := tr.tables[tableName]
-	if !ok {
-		return fmt.Errorf("table not found: %s", tableName)
-	}
-
-	pk := makePrimaryKeyDDB(ddbKey, td.hashKey, td.rangeKey)
-	delete(td.items, pk)
-	if rawTable, ok := tr.rawItems[tableName]; ok {
-		delete(rawTable, pk)
-	}
 	return nil
 }
 
@@ -267,10 +186,6 @@ func (tr *TableRuntime) UpdateItem(tableName string, key map[string]any, updates
 	}
 
 	td.items[pk] = item
-	// Clear raw cache since item was modified
-	if rawTable, ok := tr.rawItems[tableName]; ok {
-		delete(rawTable, pk)
-	}
 	return item, nil
 }
 
@@ -342,140 +257,4 @@ func makePrimaryKey(item map[string]any, hashKey, rangeKey string) string {
 		pk += "|" + fmt.Sprintf("%v", item[rangeKey])
 	}
 	return pk
-}
-
-// makePrimaryKeyDDB creates a primary key string from a DynamoDB-format item.
-func makePrimaryKeyDDB(item map[string]any, hashKey, rangeKey string) string {
-	hashVal := ""
-	if av, ok := item[hashKey].(map[string]any); ok {
-		hashVal = fmt.Sprintf("%v", extractDDBValue(av))
-	}
-	pk := hashVal
-	if rangeKey != "" {
-		rangeVal := ""
-		if av, ok := item[rangeKey].(map[string]any); ok {
-			rangeVal = fmt.Sprintf("%v", extractDDBValue(av))
-		}
-		pk += "|" + rangeVal
-	}
-	return pk
-}
-
-// extractDDBValue extracts the actual value from a DynamoDB attribute value.
-func extractDDBValue(av map[string]any) any {
-	if s, ok := av["S"]; ok {
-		return s
-	}
-	if n, ok := av["N"]; ok {
-		return n // Keep as string for consistent comparison
-	}
-	if b, ok := av["BOOL"]; ok {
-		return b
-	}
-	if _, ok := av["NULL"]; ok {
-		return nil
-	}
-	return nil
-}
-
-// MarshalDynamoDBValue converts a Go value to DynamoDB attribute value format.
-func MarshalDynamoDBValue(val any) map[string]any {
-	switch v := val.(type) {
-	case string:
-		return map[string]any{"S": v}
-	case float64:
-		return map[string]any{"N": strings.TrimRight(strings.TrimRight(fmt.Sprintf("%f", v), "0"), ".")}
-	case int:
-		return map[string]any{"N": fmt.Sprintf("%d", v)}
-	case int64:
-		return map[string]any{"N": fmt.Sprintf("%d", v)}
-	case bool:
-		return map[string]any{"BOOL": v}
-	case map[string]any:
-		m := make(map[string]any)
-		for mk, mv := range v {
-			m[mk] = MarshalDynamoDBValue(mv)
-		}
-		return map[string]any{"M": m}
-	case []any:
-		var list []any
-		for _, lv := range v {
-			list = append(list, MarshalDynamoDBValue(lv))
-		}
-		return map[string]any{"L": list}
-	case nil:
-		return map[string]any{"NULL": true}
-	default:
-		return map[string]any{"S": fmt.Sprintf("%v", v)}
-	}
-}
-
-// UnmarshalDynamoDBValue converts a DynamoDB attribute value to a Go value.
-func UnmarshalDynamoDBValue(av map[string]any) any {
-	if s, ok := av["S"]; ok {
-		return s
-	}
-	if n, ok := av["N"]; ok {
-		if ns, ok := n.(string); ok {
-			// Try int first, then float
-			if strings.Contains(ns, ".") {
-				var f float64
-				fmt.Sscanf(ns, "%f", &f)
-				return f
-			}
-			var i int64
-			fmt.Sscanf(ns, "%d", &i)
-			return float64(i) // JSON numbers are float64
-		}
-		return n
-	}
-	if b, ok := av["BOOL"]; ok {
-		return b
-	}
-	if m, ok := av["M"]; ok {
-		if mm, ok := m.(map[string]any); ok {
-			result := make(map[string]any)
-			for k, v := range mm {
-				if vm, ok := v.(map[string]any); ok {
-					result[k] = UnmarshalDynamoDBValue(vm)
-				}
-			}
-			return result
-		}
-	}
-	if l, ok := av["L"]; ok {
-		if ll, ok := l.([]any); ok {
-			var result []any
-			for _, v := range ll {
-				if vm, ok := v.(map[string]any); ok {
-					result = append(result, UnmarshalDynamoDBValue(vm))
-				}
-			}
-			return result
-		}
-	}
-	if _, ok := av["NULL"]; ok {
-		return nil
-	}
-	return nil
-}
-
-// MarshalDynamoDBItem converts a Go map to DynamoDB item format.
-func MarshalDynamoDBItem(item map[string]any) map[string]any {
-	result := make(map[string]any)
-	for k, v := range item {
-		result[k] = MarshalDynamoDBValue(v)
-	}
-	return result
-}
-
-// UnmarshalDynamoDBItem converts a DynamoDB item to a Go map.
-func UnmarshalDynamoDBItem(ddbItem map[string]any) map[string]any {
-	result := make(map[string]any)
-	for k, v := range ddbItem {
-		if vm, ok := v.(map[string]any); ok {
-			result[k] = UnmarshalDynamoDBValue(vm)
-		}
-	}
-	return result
 }

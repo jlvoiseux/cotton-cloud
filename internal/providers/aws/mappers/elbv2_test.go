@@ -5,11 +5,6 @@ import (
 	"testing"
 )
 
-func createTestVpcWithSubnets(t *testing.T, store interface{ List(string) []*interface{} }) (string, string, string) {
-	// This helper is not needed as we use the ec2 mapper directly
-	return "", "", ""
-}
-
 func TestELBv2CreateLB(t *testing.T) {
 	ec2 := NewEC2Mapper()
 	m := NewELBv2Mapper()
