@@ -16,6 +16,7 @@ import (
 	awsprovider "github.com/jlvoiseux/cotton_cloud/internal/providers/aws"
 	"github.com/jlvoiseux/cotton_cloud/internal/providers/aws/mappers"
 	"github.com/jlvoiseux/cotton_cloud/internal/resources"
+	"github.com/jlvoiseux/cotton_cloud/internal/runtime"
 	"github.com/jlvoiseux/cotton_cloud/internal/server"
 )
 
@@ -30,6 +31,17 @@ func TestTofuFullCycle(t *testing.T) {
 	reg := core.NewSchemaRegistry()
 	resources.RegisterAll(reg)
 	store := core.NewStore(reg)
+
+	// Set up runtime manager for DynamoDB table operations
+	cfg := &core.Config{
+		NoRuntime:    true, // Don't need Docker for tofu-only tests
+		LBPortStart:  10000,
+		LBPortEnd:    19999,
+		AppPortStart: 20000,
+		AppPortEnd:   29999,
+	}
+	rm := runtime.NewRuntimeManager(cfg)
+	store.SetRuntime(rm)
 
 	provider := awsprovider.NewAWSProvider("123456789012", "us-east-1")
 	provider.RegisterMapper("sts", mappers.NewSTSMapper())

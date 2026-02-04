@@ -16,6 +16,9 @@ func TestContainerLifecycle(t *testing.T) {
 
 	name := "cotton-test-container"
 
+	// Cleanup any leftover container from previous failed runs
+	cr.RemoveContainer(name)
+
 	// Create container with a command
 	id, err := createContainerWithCmd(cr, name, "alpine:latest", "", nil,
 		map[string]string{"TEST_VAR": "hello"},
@@ -89,7 +92,7 @@ func TestContainerWithPorts(t *testing.T) {
 	cr := NewContainerRuntime("", ports)
 
 	name := "cotton-test-ports"
-	hostPort, err := cr.AllocateHostPort(name)
+	hostPort, err := cr.AllocateHostPort()
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -223,8 +223,8 @@ func TestCleanupOrphans(t *testing.T) {
 		t.Skip("Docker not available")
 	}
 
-	// Create orphaned container and network manually
-	exec.Command("docker", "create", "--name", "cotton-orphan-test", "alpine:latest", "sleep", "60").Run()
+	// Create orphaned container and network manually (with cotton.service label to simulate runtime-managed container)
+	exec.Command("docker", "create", "--name", "cotton-orphan-test", "--label", "cotton.service=test", "alpine:latest", "sleep", "60").Run()
 	defer exec.Command("docker", "rm", "-f", "cotton-orphan-test").Run()
 
 	exec.Command("docker", "network", "create", "cotton-orphan-net-test").Run()

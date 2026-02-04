@@ -70,6 +70,14 @@ func (sr *SchemaRegistry) Get(resType string) *ResourceSchema {
 	return sr.schemas[resType]
 }
 
+func (sr *SchemaRegistry) Types() []string {
+	types := make([]string, 0, len(sr.schemas))
+	for t := range sr.schemas {
+		types = append(types, t)
+	}
+	return types
+}
+
 func (sr *SchemaRegistry) ValidateSpec(resType string, spec map[string]any) error {
 	schema := sr.schemas[resType]
 	if schema == nil {

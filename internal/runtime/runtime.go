@@ -155,8 +155,8 @@ func (rm *RuntimeManager) CleanupOrphans() {
 		return
 	}
 
-	// Remove orphaned containers
-	cmd := rm.dockerCmd("ps", "-a", "-q", "--filter", "name=cotton-")
+	// Remove orphaned containers (only those with cotton.service label, i.e. managed by runtime)
+	cmd := rm.dockerCmd("ps", "-a", "-q", "--filter", "label=cotton.service")
 	output, err := cmd.Output()
 	if err == nil {
 		ids := strings.TrimSpace(string(output))
