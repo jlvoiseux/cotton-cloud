@@ -38,8 +38,7 @@ func NewLBRuntime(lbPorts *PortAllocator) *LBRuntime {
 }
 
 func (lb *LBRuntime) CreateLoadBalancer(r *core.Resource, s core.ResourceStore) error {
-	name, _ := r.Spec["Name"].(string)
-	port, err := lb.lbPorts.Allocate(name)
+	port, err := lb.lbPorts.Allocate()
 	if err != nil {
 		return fmt.Errorf("allocate LB port: %w", err)
 	}

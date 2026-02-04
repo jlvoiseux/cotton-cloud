@@ -82,8 +82,7 @@ func (rm *RuntimeManager) StartService(r *core.Resource, s core.ResourceStore) e
 					if pm, ok := p.(map[string]any); ok {
 						containerPort := getInt(pm["containerPort"], 0)
 						if containerPort > 0 {
-							portName := fmt.Sprintf("%s-%s-%d-%d", serviceName, containerName, replica, containerPort)
-							hostPort, err := rm.Containers.AllocateHostPort(portName)
+							hostPort, err := rm.Containers.AllocateHostPort()
 							if err != nil {
 								slog.Warn("failed to allocate host port", "error", err)
 								continue

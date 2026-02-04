@@ -88,7 +88,7 @@ func TestLBTargetRouting(t *testing.T) {
 	cr := NewContainerRuntime("", NewPortAllocator(34100, 34199))
 
 	targetName := "cotton-lb-test-target"
-	hostPort, err := cr.AllocateHostPort(targetName)
+	hostPort, err := cr.AllocateHostPort()
 	if err != nil {
 		t.Fatal(err)
 	}

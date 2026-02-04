@@ -195,8 +195,8 @@ func (cr *ContainerRuntime) ContainerLogs(id, since string) (string, error) {
 }
 
 // AllocateHostPort allocates a host port from the port pool.
-func (cr *ContainerRuntime) AllocateHostPort(name string) (int, error) {
-	return cr.ports.Allocate(name)
+func (cr *ContainerRuntime) AllocateHostPort() (int, error) {
+	return cr.ports.Allocate()
 }
 
 // ReleaseHostPort releases a previously allocated host port.
