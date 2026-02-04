@@ -124,6 +124,12 @@ func TestContainerWithPorts(t *testing.T) {
 
 // createContainerWithCmd creates a container with a command appended.
 func createContainerWithCmd(cr *ContainerRuntime, name, image, network string, portMappings map[int]int, env, labels map[string]string, cmdArgs ...string) (string, error) {
+	// Pull image first to ensure it's fully available (required for CI environments)
+	pullCmd := cr.dockerCmd("pull", image)
+	if output, err := pullCmd.CombinedOutput(); err != nil {
+		return "", fmt.Errorf("pull image %s: %s: %w", image, string(output), err)
+	}
+
 	args := []string{"create", "--name", name}
 
 	if network != "" {
