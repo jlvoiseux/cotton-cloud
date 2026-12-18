@@ -1,0 +1,72 @@
+package eks
+
+import (
+	"context"
+	"strings"
+	"testing"
+
+	"github.com/jlvoiseux/cotton_cloud/internal/model"
+	"github.com/jlvoiseux/cotton_cloud/internal/runtime"
+	"github.com/jlvoiseux/cotton_cloud/internal/store"
+)
+
+func clusterFixture(t *testing.T) (*store.Store, *runtime.FakeClusters, *ClusterReconciler, *store.Object) {
+	st, _ := store.Open(":memory:")
+	t.Cleanup(func() { st.Close() })
+	st.Create(model.KindVPC, "vpc-1", "", model.VPCSpec{}, nil)
+	o, _ := st.Create(model.KindEKSCluster, "dev", "", model.EKSClusterSpec{Version: "1.33", VPCID: "vpc-1", ServiceIPv4CIDR: "10.100.0.0/16"}, nil)
+	fc := runtime.NewFakeClusters()
+	r := &ClusterReconciler{Instance: "t", Store: st, Clusters: fc, WebhookURL: "http://host.k3d.internal:4566/_cotton/eks/authenticate",
+		Registries: func() string { return "mirrors: {}" }}
+	return st, fc, r, o
+}
+
+func TestClusterWaitsForVPC(t *testing.T) {
+	_, fc, r, o := clusterFixture(t)
+	out, err := r.Reconcile(context.Background(), o)
+	if err != nil || out.Phase != store.PhasePending || out.RequeueAfter == 0 {
+		t.Errorf("out = %+v err %v, want pending until the VPC is active", out, err)
+	}
+	if fc.Cluster("t-dev") != nil {
+		t.Error("cluster created before its VPC network")
+	}
+}
+
+func TestClusterCreatedOnVPCNetwork(t *testing.T) {
+	st, fc, r, o := clusterFixture(t)
+	st.UpdateStatus(model.KindVPC, "vpc-1", store.StatusUpdate{Phase: store.PhaseActive})
+	out, err := r.Reconcile(context.Background(), o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	status := out.Status.(model.EKSClusterStatus)
+	if status.Endpoint == "" || status.CAData == "" || status.K3dCluster != "t-dev" {
+		t.Errorf("status = %+v", status)
+	}
+	c := fc.Cluster("t-dev")
+	if c.Spec.Network != "t-vpc-1" || c.Spec.Image != model.K3sImages["1.33"] || c.Spec.Registries != "mirrors: {}" {
+		t.Errorf("cluster spec = %+v", c.Spec)
+	}
+	args := strings.Join(c.Spec.ServerArgs, " ")
+	for _, want := range []string{"authentication-token-webhook-config-file", "control-plane:NoSchedule", "--disable=traefik", "--service-cidr=10.100.0.0/16", "--cluster-dns=10.100.0.10"} {
+		if !strings.Contains(args, want) {
+			t.Errorf("server args %q lack %q", args, want)
+		}
+	}
+	if len(c.Spec.Files) != 1 || !strings.Contains(string(c.Spec.Files[0].Content), r.WebhookURL) {
+		t.Errorf("webhook config not written: %+v", c.Spec.Files)
+	}
+
+	// Idempotent; a stopped cluster is started, not recreated.
+	c.Running = false
+	if _, err := r.Reconcile(context.Background(), o); err != nil {
+		t.Fatal(err)
+	}
+	if !fc.Cluster("t-dev").Running || fc.Creates["t-dev"] != 1 {
+		t.Errorf("running %v, created %d times", fc.Cluster("t-dev").Running, fc.Creates["t-dev"])
+	}
+
+	if err := r.Finalize(context.Background(), o); err != nil || fc.Cluster("t-dev") != nil {
+		t.Errorf("finalize: %v", err)
+	}
+}

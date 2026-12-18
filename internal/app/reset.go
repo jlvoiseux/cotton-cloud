@@ -10,7 +10,7 @@ import (
 	"github.com/jlvoiseux/cotton_cloud/internal/runtime"
 )
 
-// Reset removes every container of the instance, for when state and runtime
+// Reset removes every cluster and container of the instance, for when state and runtime
 // have drifted beyond repair or for a clean slate. With purge it also
 // removes the data volumes, the networks and the state database. Cotton
 // Cloud must not be running.
@@ -18,6 +18,17 @@ func Reset(ctx context.Context, cfg Config, purge bool) error {
 	docker, err := runtime.NewDocker()
 	if err != nil {
 		return err
+	}
+	// Clusters first: k3d removes their nodes, volumes and helpers.
+	clusters := runtime.NewClusters()
+	clusterNames, err := clusters.List(ctx, map[string]string{runtime.LabelInstance: cfg.Instance})
+	if err != nil {
+		return err
+	}
+	for _, c := range clusterNames {
+		if err := clusters.Delete(ctx, c); err != nil {
+			return fmt.Errorf("delete cluster %s: %w", c, err)
+		}
 	}
 	names, err := docker.ListManaged(ctx, map[string]string{runtime.LabelInstance: cfg.Instance})
 	if err != nil {
@@ -39,8 +50,14 @@ func Reset(ctx context.Context, cfg Config, purge bool) error {
 			}
 		}
 	}
-	if err := docker.RemoveNetwork(ctx, set.NetworkName()); err != nil {
+	networks, err := docker.ListNetworks(ctx, map[string]string{runtime.LabelInstance: cfg.Instance})
+	if err != nil {
 		return err
+	}
+	for _, n := range networks {
+		if err := docker.RemoveNetwork(ctx, n); err != nil {
+			return fmt.Errorf("remove network %s: %w", n, err)
+		}
 	}
 	db := filepath.Join(cfg.DataDir, "state.db")
 	for _, f := range []string{db, db + "-wal", db + "-shm"} {

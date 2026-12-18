@@ -14,9 +14,11 @@ import (
 
 	"github.com/jlvoiseux/cotton_cloud/internal/aws"
 	"github.com/jlvoiseux/cotton_cloud/internal/aws/ec2"
+	awseks "github.com/jlvoiseux/cotton_cloud/internal/aws/eks"
 	"github.com/jlvoiseux/cotton_cloud/internal/aws/iam"
 	"github.com/jlvoiseux/cotton_cloud/internal/aws/s3control"
 	"github.com/jlvoiseux/cotton_cloud/internal/aws/sts"
+	"github.com/jlvoiseux/cotton_cloud/internal/eks"
 	"github.com/jlvoiseux/cotton_cloud/internal/model"
 	"github.com/jlvoiseux/cotton_cloud/internal/reconcile"
 	"github.com/jlvoiseux/cotton_cloud/internal/regional"
@@ -35,7 +37,10 @@ type App struct {
 	Server   *server.Server
 	S3Proxy  *server.Server
 	Docker   runtime.Docker
+	Clusters runtime.Clusters
 	Regional *regional.Set
+
+	clusterReconciler *eks.ClusterReconciler
 }
 
 // New opens the store, connects to Docker and builds every component,
@@ -60,14 +65,19 @@ func New(cfg Config) (*App, error) {
 		Manager:  reconcile.NewManager(st, reconcile.Options{}),
 		Facade:   aws.NewFacade(id),
 		Docker:   docker,
+		Clusters: runtime.NewClusters(),
 		Regional: regionalServices(cfg),
 	}
+	a.clusterReconciler = &eks.ClusterReconciler{Instance: cfg.Instance, Store: st, Clusters: a.Clusters}
 	a.Manager.Register(regional.Kind, &regional.Reconciler{Set: a.Regional, Docker: docker})
 	a.Manager.Register(model.KindVPC, &vpc.Reconciler{Instance: cfg.Instance, Docker: docker, Regional: a.Regional})
+	a.Manager.Register(model.KindEKSCluster, a.clusterReconciler)
 
 	a.Facade.AddQuery(sts.New(id))
 	a.Facade.AddQuery(ec2.New(id, st))
 	a.Facade.AddQuery(iam.New(id, st))
+	a.Facade.AddRest(awseks.New(id, st))
+	a.Facade.HandleInternal("POST /_cotton/eks/authenticate", eks.WebhookHandler(cfg.AccountID))
 	a.Facade.SetS3Control(s3control.New(st))
 	a.Facade.HandleInternal("GET /_cotton/endpoints", http.HandlerFunc(a.serveEndpoints))
 	a.Server = server.New(cfg.Listen, a.Facade)
@@ -90,6 +100,9 @@ func (a *App) Run(ctx context.Context) error {
 		return err
 	}
 	a.Facade.S3Endpoint = "http://localhost:" + portOf(a.S3Proxy.Addr())
+	// Cluster nodes reach the API on the host through host.k3d.internal,
+	// which k3d maps to the host on every platform.
+	a.clusterReconciler.WebhookURL = "http://host.k3d.internal:" + portOf(a.Server.Addr()) + "/_cotton/eks/authenticate"
 	done := make(chan struct{})
 	go func() {
 		a.Manager.Run(ctx)
