@@ -8,6 +8,7 @@ import (
 	"net"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/docker/go-connections/nat"
@@ -65,7 +66,8 @@ type NodeSpec struct {
 }
 
 // PortRange publishes Count consecutive ports from HostStart to
-// ContainerStart on the node.
+// ContainerStart on the node, on the host's 127.0.0.1 like every
+// published port.
 type PortRange struct {
 	HostStart      int
 	ContainerStart int
@@ -73,10 +75,12 @@ type PortRange struct {
 	Protocol       string
 }
 
+// NodeInfo is an agent node. k3d reads back only its own labels, so
+// Cotton Cloud's Docker labels are not reported: node names carry what a
+// reconciler needs.
 type NodeInfo struct {
 	Name    string
 	Running bool
-	Labels  map[string]string
 }
 
 type Clusters interface {
@@ -103,6 +107,10 @@ type Clusters interface {
 
 type k3dClusters struct {
 	rt runtimes.Runtime
+	// nodeOps serializes adding and removing nodes: k3d starts a shared
+	// "tools" container per cluster for each, and concurrent calls race on
+	// it.
+	nodeOps sync.Mutex
 }
 
 // NewClusters drives k3d through its Go library.
@@ -241,7 +249,7 @@ func (k *k3dClusters) AddNode(ctx context.Context, cluster string, spec NodeSpec
 		if proto == "" {
 			proto = "tcp"
 		}
-		specs = append(specs, fmt.Sprintf("0.0.0.0:%d-%d:%d-%d/%s",
+		specs = append(specs, fmt.Sprintf("127.0.0.1:%d-%d:%d-%d/%s",
 			p.HostStart, p.HostStart+p.Count-1, p.ContainerStart, p.ContainerStart+p.Count-1, proto))
 	}
 	_, bindings, err := nat.ParsePortSpecs(specs)
@@ -252,9 +260,10 @@ func (k *k3dClusters) AddNode(ctx context.Context, cluster string, spec NodeSpec
 	for key, v := range spec.Labels {
 		labels[key] = v
 	}
-	// Args are always set: NodeAddToCluster copies a node of the same role,
-	// or the server when there is no agent yet, and server-only flags must
-	// not reach an agent. Non-empty Args replace the copied ones.
+	// NodeAddToCluster copies a node of the same role, or the server when
+	// there is no agent yet. Server-only flags and another group's labels
+	// must not reach this node, so Cmd and Args are always set: non-empty
+	// ones replace the copied ones.
 	args := []string{}
 	for key, v := range spec.KubeLabels {
 		args = append(args, "--node-label="+key+"="+v)
@@ -266,8 +275,11 @@ func (k *k3dClusters) AddNode(ctx context.Context, cluster string, spec NodeSpec
 		args = []string{"--node-label=cotton.cloud/agent=true"}
 	}
 	node := &k3d.Node{
-		Name:          spec.Name,
-		Role:          k3d.AgentRole,
+		Name: spec.Name,
+		Role: k3d.AgentRole,
+		// The copied node's command includes its own args: replace it too,
+		// or the new node inherits the copied node's labels and taints.
+		Cmd:           k3d.DefaultRoleCmds[k3d.AgentRole],
 		Image:         spec.Image,
 		Ports:         bindings,
 		Args:          args,
@@ -275,6 +287,8 @@ func (k *k3dClusters) AddNode(ctx context.Context, cluster string, spec NodeSpec
 		Memory:        spec.Memory,
 		Restart:       true,
 	}
+	k.nodeOps.Lock()
+	defer k.nodeOps.Unlock()
 	slog.Info("adding node", "cluster", cluster, "node", spec.Name)
 	return k3dclient.NodeAddToCluster(ctx, k.rt, node, cl, k3d.NodeCreateOpts{Wait: true, Timeout: 3 * time.Minute})
 }
@@ -295,6 +309,8 @@ func (k *k3dClusters) DeleteNode(ctx context.Context, name string) error {
 		}
 		return err
 	}
+	k.nodeOps.Lock()
+	defer k.nodeOps.Unlock()
 	slog.Info("deleting node", "node", name)
 	return k3dclient.NodeDelete(ctx, k.rt, n, k3d.NodeDeleteOpts{SkipLBUpdate: true})
 }
@@ -310,7 +326,7 @@ func (k *k3dClusters) Nodes(ctx context.Context, cluster string, labels map[stri
 	}
 	var out []NodeInfo
 	for _, n := range nodes {
-		out = append(out, NodeInfo{Name: n.Name, Running: n.State.Running, Labels: n.RuntimeLabels})
+		out = append(out, NodeInfo{Name: n.Name, Running: n.State.Running})
 	}
 	return out, nil
 }

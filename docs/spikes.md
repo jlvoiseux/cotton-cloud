@@ -36,7 +36,9 @@ and `client.ClusterRun`, as the CLI does. It requires Go 1.26.
 `NodeAddToCluster` copies the spec of an existing node of the same role, or of the
 server when there is none. Server-only flags (the webhook arguments) are copied too.
 They must not reach agents, so agents always get their own `Args`, which replaces the
-copied ones.
+copied ones. The copied node's `Cmd` (read back from its container) also holds its
+args, so agents get their own `Cmd` (`agent`) as well: found in milestone 5, when a
+second agent inherited the first one's taint and kubelet refused the duplicate.
 
 ## Webhook token authentication on k3s
 

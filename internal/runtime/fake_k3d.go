@@ -172,7 +172,7 @@ outer:
 				continue outer
 			}
 		}
-		out = append(out, NodeInfo{Name: name, Running: n.Running, Labels: n.Spec.Labels})
+		out = append(out, NodeInfo{Name: name, Running: n.Running})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out, nil
