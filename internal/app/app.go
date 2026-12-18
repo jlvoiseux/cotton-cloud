@@ -4,30 +4,44 @@ package app
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"os"
 	"path/filepath"
 	"time"
 
 	"github.com/jlvoiseux/cotton_cloud/internal/aws"
+	"github.com/jlvoiseux/cotton_cloud/internal/aws/s3control"
 	"github.com/jlvoiseux/cotton_cloud/internal/aws/sts"
 	"github.com/jlvoiseux/cotton_cloud/internal/reconcile"
+	"github.com/jlvoiseux/cotton_cloud/internal/regional"
+	"github.com/jlvoiseux/cotton_cloud/internal/runtime"
+	"github.com/jlvoiseux/cotton_cloud/internal/s3proxy"
 	"github.com/jlvoiseux/cotton_cloud/internal/server"
 	"github.com/jlvoiseux/cotton_cloud/internal/store"
 )
 
 type App struct {
-	Config  Config
-	Store   *store.Store
-	Manager *reconcile.Manager
-	Facade  *aws.Facade
-	Server  *server.Server
+	Config   Config
+	Store    *store.Store
+	Manager  *reconcile.Manager
+	Facade   *aws.Facade
+	Server   *server.Server
+	S3Proxy  *server.Server
+	Docker   runtime.Docker
+	Regional *regional.Set
 }
 
-// New opens the store and builds every component, without starting them.
+// New opens the store, connects to Docker and builds every component,
+// without starting them.
 func New(cfg Config) (*App, error) {
 	if err := os.MkdirAll(cfg.DataDir, 0o755); err != nil {
+		return nil, err
+	}
+	docker, err := runtime.NewDocker()
+	if err != nil {
 		return nil, err
 	}
 	st, err := store.Open(filepath.Join(cfg.DataDir, "state.db"))
@@ -37,21 +51,38 @@ func New(cfg Config) (*App, error) {
 	id := aws.Identity{AccountID: cfg.AccountID, Region: cfg.Region, Partition: "aws"}
 
 	a := &App{
-		Config:  cfg,
-		Store:   st,
-		Manager: reconcile.NewManager(st, reconcile.Options{}),
-		Facade:  aws.NewFacade(id),
+		Config:   cfg,
+		Store:    st,
+		Manager:  reconcile.NewManager(st, reconcile.Options{}),
+		Facade:   aws.NewFacade(id),
+		Docker:   docker,
+		Regional: regionalServices(cfg),
 	}
+	a.Manager.Register(regional.Kind, &regional.Reconciler{Set: a.Regional, Docker: docker})
+
 	a.Facade.AddQuery(sts.New(id))
+	a.Facade.SetS3Control(s3control.New(st))
+	a.Facade.HandleInternal("GET /_cotton/endpoints", http.HandlerFunc(a.serveEndpoints))
 	a.Server = server.New(cfg.Listen, a.Facade)
+	a.S3Proxy = server.New(fmt.Sprintf("127.0.0.1:%d", cfg.S3Port), s3proxy.New(func() string {
+		st, _ := regional.Endpoint(a.Store, "s3")
+		return st.HostEndpoint
+	}, s3control.BucketTags{Store: st}))
 	return a, nil
 }
 
 // Run serves the API and reconciles until ctx is cancelled.
 func (a *App) Run(ctx context.Context) error {
+	if err := a.Regional.Ensure(a.Store); err != nil {
+		return err
+	}
 	if err := a.Server.Start(); err != nil {
 		return err
 	}
+	if err := a.S3Proxy.Start(); err != nil {
+		return err
+	}
+	a.Facade.S3Endpoint = "http://localhost:" + portOf(a.S3Proxy.Addr())
 	done := make(chan struct{})
 	go func() {
 		a.Manager.Run(ctx)
@@ -63,6 +94,50 @@ func (a *App) Run(ctx context.Context) error {
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	a.Server.Shutdown(shutdownCtx)
+	a.S3Proxy.Shutdown(shutdownCtx)
 	<-done
 	return a.Store.Close()
+}
+
+// Endpoints is what /_cotton/endpoints reports: where things are, from the
+// Mac (Host) and from containers and pods on a VPC network (Network).
+type Endpoints struct {
+	API      Endpoint            `json:"api"`
+	Services map[string]Endpoint `json:"services"`
+}
+
+type Endpoint struct {
+	Host    string `json:"host"`
+	Network string `json:"network,omitempty"`
+	Ready   bool   `json:"ready"`
+}
+
+func (a *App) endpoints() Endpoints {
+	e := Endpoints{
+		API:      Endpoint{Host: "http://" + a.Server.Addr(), Network: "http://host.docker.internal:" + portOf(a.Server.Addr()), Ready: true},
+		Services: map[string]Endpoint{},
+	}
+	for _, name := range a.Regional.Names() {
+		st, ok := regional.Endpoint(a.Store, name)
+		e.Services[name] = Endpoint{Host: st.HostEndpoint, Network: st.NetworkEndpoint, Ready: ok}
+	}
+	if s3, ok := e.Services["s3"]; ok {
+		s3.Host = "http://localhost:" + portOf(a.S3Proxy.Addr())
+		e.Services["s3"] = s3
+	}
+	return e
+}
+
+func (a *App) serveEndpoints(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(a.endpoints())
+}
+
+func portOf(addr string) string {
+	for i := len(addr) - 1; i >= 0; i-- {
+		if addr[i] == ':' {
+			return addr[i+1:]
+		}
+	}
+	return addr
 }

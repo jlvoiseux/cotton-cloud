@@ -49,7 +49,13 @@ type Facade struct {
 	json  map[string]*JSONService
 	rest  map[string]*RestService
 	extra *http.ServeMux
+
+	s3control http.Handler
 }
+
+// SetS3Control serves S3 Control. It signs as "s3" like S3 itself; its
+// paths all start with /v20180820/.
+func (f *Facade) SetS3Control(h http.Handler) { f.s3control = h }
 
 func NewFacade(id Identity) *Facade {
 	return &Facade{
@@ -176,6 +182,10 @@ func (f *Facade) serveJSON(w http.ResponseWriter, r *http.Request, s *JSONServic
 func (f *Facade) serveUnknownService(w http.ResponseWriter, r *http.Request, service, requestID string) {
 	if service == "" {
 		service = "unknown"
+	}
+	if service == "s3" && f.s3control != nil && strings.HasPrefix(r.URL.Path, "/v20180820/") {
+		f.s3control.ServeHTTP(w, r)
+		return
 	}
 	if service == "s3" {
 		e := &Error{Code: NotImplementedCode, Status: http.StatusNotImplemented,

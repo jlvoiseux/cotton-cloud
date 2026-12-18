@@ -5,15 +5,20 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 )
 
 type Config struct {
+	// Instance prefixes every Docker object and labels it, so two instances
+	// (a test run next to a dev one) never touch each other's objects.
+	Instance  string
 	Listen    string // AWS API address
 	DataDir   string // state.db and generated files
 	Region    string
 	AccountID string
 	LogLevel  string
+	S3Port    int // S3 store on the Mac (0 picks a free port)
 }
 
 // ParseFlags reads flags, with COTTON_<FLAG> environment variables as
@@ -22,11 +27,13 @@ func ParseFlags(name string, args []string) (Config, error) {
 	home, _ := os.UserHomeDir()
 	var c Config
 	fs := flag.NewFlagSet(name, flag.ContinueOnError)
+	fs.StringVar(&c.Instance, "instance", env("INSTANCE", "cotton"), "name prefix of every Docker object")
 	fs.StringVar(&c.Listen, "listen", env("LISTEN", "127.0.0.1:4566"), "AWS API listen address")
 	fs.StringVar(&c.DataDir, "data-dir", env("DATA_DIR", filepath.Join(home, ".cotton")), "state directory")
 	fs.StringVar(&c.Region, "region", env("REGION", "us-east-1"), "AWS region")
 	fs.StringVar(&c.AccountID, "account-id", env("ACCOUNT_ID", "123456789012"), "AWS account ID")
 	fs.StringVar(&c.LogLevel, "log-level", env("LOG_LEVEL", "info"), "debug, info, warn or error")
+	fs.IntVar(&c.S3Port, "s3-port", envInt("S3_PORT", 4567), "S3 store port on the Mac")
 	if err := fs.Parse(args); err != nil {
 		return c, err
 	}
@@ -34,6 +41,15 @@ func ParseFlags(name string, args []string) (Config, error) {
 		return c, fmt.Errorf("unexpected arguments: %s", strings.Join(fs.Args(), " "))
 	}
 	return c, nil
+}
+
+func envInt(name string, def int) int {
+	if v := os.Getenv("COTTON_" + name); v != "" {
+		if n, err := strconv.Atoi(v); err == nil {
+			return n
+		}
+	}
+	return def
 }
 
 func env(name, def string) string {

@@ -19,8 +19,11 @@ const version = "0.2.0-dev"
 const usage = `usage: cotton <command> [flags]
 
 commands:
-  serve     run the AWS API and the reconcilers (default)
-  version   print the version
+  serve       run the AWS API and the reconcilers (default)
+  endpoints   list where the API and the services are, from the Mac and from VPCs
+  env         print AWS_* exports for a shell: eval "$(cotton env)"
+  reset       remove the instance's containers (-purge: also volumes, networks, state)
+  version     print the version
 
 Run "cotton <command> -h" for the flags of a command.
 `
@@ -35,6 +38,12 @@ func main() {
 	switch cmd {
 	case "serve":
 		err = serve(args)
+	case "endpoints":
+		err = endpoints(args)
+	case "env":
+		err = env(args)
+	case "reset":
+		err = reset(args)
 	case "version":
 		fmt.Println(version)
 	case "help":
@@ -72,4 +81,22 @@ func setupLogging(level string) {
 		lvl = slog.LevelInfo
 	}
 	slog.SetDefault(slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: lvl})))
+}
+
+func reset(args []string) error {
+	purge := false
+	var rest []string
+	for _, a := range args {
+		if a == "-purge" || a == "--purge" {
+			purge = true
+			continue
+		}
+		rest = append(rest, a)
+	}
+	cfg, err := app.ParseFlags("reset", rest)
+	if err != nil {
+		return err
+	}
+	setupLogging(cfg.LogLevel)
+	return app.Reset(context.Background(), cfg, purge)
 }

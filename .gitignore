@@ -1,2 +1,6 @@
 logs/
 /cotton
+.terraform/
+.terraform.lock.hcl
+*.tfstate
+*.tfstate.backup

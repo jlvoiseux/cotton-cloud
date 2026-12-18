@@ -1,0 +1,34 @@
+package app
+
+import "github.com/jlvoiseux/cotton_cloud/internal/regional"
+
+// Images are pinned; every one was checked on arm64 (docs/spikes.md).
+const (
+	imageSeaweedFS = "chrislusf/seaweedfs:4.03"
+)
+
+// regionalServices defines the services every VPC shares.
+func regionalServices(cfg Config) *regional.Set {
+	s3Volume := cfg.Instance + "-s3-data"
+	return &regional.Set{
+		Instance: cfg.Instance,
+		Services: map[string]regional.Service{
+			"s3": {
+				Name:  "s3",
+				Image: imageSeaweedFS,
+				// One process: master, volume server, filer and S3 gateway.
+				// No IAM config: every signed request is accepted, as Cotton
+				// Cloud does not enforce IAM.
+				Cmd:           []string{"server", "-dir=/data", "-s3", "-s3.port=8333", "-volume.max=0"},
+				ContainerPort: 8333,
+				// The Mac goes through the S3 proxy on cfg.S3Port; the
+				// store's own port is an implementation detail.
+				HostPort: 0,
+				Hostname:      "s3.cotton.internal",
+				ProbePath:     "/healthz",
+				Mounts:        []string{s3Volume + ":/data"},
+				Volumes:       []string{s3Volume},
+			},
+		},
+	}
+}

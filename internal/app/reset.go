@@ -1,0 +1,53 @@
+package app
+
+import (
+	"context"
+	"fmt"
+	"log/slog"
+	"os"
+	"path/filepath"
+
+	"github.com/jlvoiseux/cotton_cloud/internal/runtime"
+)
+
+// Reset removes every container of the instance, for when state and runtime
+// have drifted beyond repair or for a clean slate. With purge it also
+// removes the data volumes, the networks and the state database. Cotton
+// Cloud must not be running.
+func Reset(ctx context.Context, cfg Config, purge bool) error {
+	docker, err := runtime.NewDocker()
+	if err != nil {
+		return err
+	}
+	names, err := docker.ListManaged(ctx, map[string]string{runtime.LabelInstance: cfg.Instance})
+	if err != nil {
+		return err
+	}
+	for _, n := range names {
+		if err := docker.RemoveContainer(ctx, n); err != nil {
+			return fmt.Errorf("remove %s: %w", n, err)
+		}
+	}
+	if !purge {
+		return nil
+	}
+	set := regionalServices(cfg)
+	for _, svc := range set.Services {
+		for _, v := range svc.Volumes {
+			if err := docker.RemoveVolume(ctx, v); err != nil {
+				return fmt.Errorf("remove volume %s: %w", v, err)
+			}
+		}
+	}
+	if err := docker.RemoveNetwork(ctx, set.NetworkName()); err != nil {
+		return err
+	}
+	db := filepath.Join(cfg.DataDir, "state.db")
+	for _, f := range []string{db, db + "-wal", db + "-shm"} {
+		if err := os.Remove(f); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+	}
+	slog.Info("purged", "instance", cfg.Instance)
+	return nil
+}
