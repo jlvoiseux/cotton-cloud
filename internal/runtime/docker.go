@@ -96,6 +96,8 @@ type Docker interface {
 	RemoveVolume(ctx context.Context, name string) error
 	// ListManaged lists the containers carrying all the given labels.
 	ListManaged(ctx context.Context, labels map[string]string) ([]string, error)
+	// ListNetworks lists the networks carrying all the given labels.
+	ListNetworks(ctx context.Context, labels map[string]string) ([]string, error)
 }
 
 type dockerClient struct {
@@ -321,6 +323,23 @@ func (d *dockerClient) ListManaged(ctx context.Context, labels map[string]string
 		if len(c.Names) > 0 {
 			names = append(names, strings.TrimPrefix(c.Names[0], "/"))
 		}
+	}
+	sort.Strings(names)
+	return names, nil
+}
+
+func (d *dockerClient) ListNetworks(ctx context.Context, labels map[string]string) ([]string, error) {
+	f := filters.NewArgs()
+	for k, v := range labels {
+		f.Add("label", k+"="+v)
+	}
+	list, err := d.c.NetworkList(ctx, network.ListOptions{Filters: f})
+	if err != nil {
+		return nil, err
+	}
+	var names []string
+	for _, n := range list {
+		names = append(names, n.Name)
 	}
 	sort.Strings(names)
 	return names, nil

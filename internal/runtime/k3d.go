@@ -1,0 +1,354 @@
+package runtime
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"log/slog"
+	"net"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/docker/go-connections/nat"
+	k3dclient "github.com/k3d-io/k3d/v5/pkg/client"
+	k3dconfig "github.com/k3d-io/k3d/v5/pkg/config"
+	cfgtypes "github.com/k3d-io/k3d/v5/pkg/config/types"
+	conf "github.com/k3d-io/k3d/v5/pkg/config/v1alpha5"
+	k3dlog "github.com/k3d-io/k3d/v5/pkg/logger"
+	"github.com/k3d-io/k3d/v5/pkg/runtimes"
+	k3d "github.com/k3d-io/k3d/v5/pkg/types"
+	"github.com/sirupsen/logrus"
+	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/tools/clientcmd"
+)
+
+// ClusterSpec is a k3s cluster: one server node, no k3d load balancer, on
+// an existing Docker network (its VPC).
+type ClusterSpec struct {
+	Name    string
+	Image   string
+	Network string
+	Labels  map[string]string // Docker labels on every node
+	// ServerArgs are extra k3s server flags.
+	ServerArgs []string
+	// Files are written into the server node before k3s starts.
+	Files []File
+	// Registries is the k3s registries.yaml (mirrors), if any.
+	Registries string
+}
+
+type File struct {
+	Path    string
+	Content []byte
+}
+
+type ClusterInfo struct {
+	Name    string
+	Running bool // the server node is running
+	// Endpoint is the API server URL from the Mac (https://127.0.0.1:port).
+	Endpoint string
+	// CAData is the PEM of the cluster CA.
+	CAData []byte
+}
+
+// NodeSpec is an agent node joining a cluster.
+type NodeSpec struct {
+	Name   string
+	Image  string
+	Labels map[string]string // Docker labels
+	// KubeLabels and Taints are registered with the node by k3s.
+	KubeLabels map[string]string
+	Taints     []string // key=value:Effect
+	Ports      []PortRange
+	Memory     string // Docker memory limit (e.g. "4g"), "" for none
+}
+
+// PortRange publishes Count consecutive ports from HostStart to
+// ContainerStart on the node.
+type PortRange struct {
+	HostStart      int
+	ContainerStart int
+	Count          int
+	Protocol       string
+}
+
+type NodeInfo struct {
+	Name    string
+	Running bool
+	Labels  map[string]string
+}
+
+type Clusters interface {
+	// Get returns nil, nil when the cluster does not exist.
+	Get(ctx context.Context, name string) (*ClusterInfo, error)
+	Create(ctx context.Context, spec ClusterSpec) error
+	Start(ctx context.Context, name string) error
+	Delete(ctx context.Context, name string) error
+	// List returns the names of the clusters whose Docker labels include
+	// all of labels.
+	List(ctx context.Context, labels map[string]string) ([]string, error)
+
+	AddNode(ctx context.Context, cluster string, spec NodeSpec) error
+	StartNode(ctx context.Context, name string) error
+	DeleteNode(ctx context.Context, name string) error
+	// Nodes lists a cluster's agent nodes whose Docker labels include all
+	// of labels.
+	Nodes(ctx context.Context, cluster string, labels map[string]string) ([]NodeInfo, error)
+
+	// Kube returns an admin client for the cluster (k3s's own client
+	// certificate, not the EKS token path).
+	Kube(ctx context.Context, cluster string) (kubernetes.Interface, error)
+}
+
+type k3dClusters struct {
+	rt runtimes.Runtime
+}
+
+// NewClusters drives k3d through its Go library.
+func NewClusters() Clusters {
+	// k3d logs through logrus at info level; keep only its warnings.
+	k3dlog.Log().SetLevel(logrus.WarnLevel)
+	k3dlog.Log().SetOutput(io.Discard)
+	k3dlog.Log().AddHook(&slogHook{})
+	return &k3dClusters{rt: runtimes.Docker}
+}
+
+func (k *k3dClusters) Get(ctx context.Context, name string) (*ClusterInfo, error) {
+	cl, err := k3dclient.ClusterGet(ctx, k.rt, &k3d.Cluster{Name: name})
+	if err != nil {
+		if strings.Contains(err.Error(), "No nodes found") || strings.Contains(err.Error(), "not found") {
+			return nil, nil
+		}
+		return nil, err
+	}
+	info := &ClusterInfo{Name: name}
+	for _, n := range cl.Nodes {
+		if n.Role == k3d.ServerRole {
+			info.Running = n.State.Running
+		}
+	}
+	if !info.Running {
+		return info, nil
+	}
+	kc, err := k3dclient.KubeconfigGet(ctx, k.rt, cl)
+	if err != nil {
+		return nil, fmt.Errorf("kubeconfig of %s: %w", name, err)
+	}
+	for _, c := range kc.Clusters {
+		info.Endpoint = c.Server
+		info.CAData = c.CertificateAuthorityData
+	}
+	return info, nil
+}
+
+func (k *k3dClusters) Create(ctx context.Context, spec ClusterSpec) error {
+	// k3d only writes the port into the kubeconfig when it is given one.
+	apiPort, err := freePort()
+	if err != nil {
+		return err
+	}
+	sc := conf.SimpleConfig{
+		TypeMeta:   cfgtypes.TypeMeta{Kind: "Simple", APIVersion: conf.ApiVersion},
+		ObjectMeta: cfgtypes.ObjectMeta{Name: spec.Name},
+		Servers:    1,
+		Image:      spec.Image,
+		Network:    spec.Network,
+		// The API is for this Mac only.
+		ExposeAPI: conf.SimpleExposureOpts{HostIP: "127.0.0.1", HostPort: strconv.Itoa(apiPort)},
+		Options: conf.SimpleConfigOptions{
+			K3dOptions: conf.SimpleConfigOptionsK3d{Wait: true, Timeout: 4 * time.Minute, DisableLoadbalancer: true},
+		},
+		Registries: conf.SimpleConfigRegistries{Config: spec.Registries},
+	}
+	for _, a := range spec.ServerArgs {
+		sc.Options.K3sOptions.ExtraArgs = append(sc.Options.K3sOptions.ExtraArgs, conf.K3sArgWithNodeFilters{Arg: a, NodeFilters: []string{"server:*"}})
+	}
+	for key, v := range spec.Labels {
+		sc.Options.Runtime.Labels = append(sc.Options.Runtime.Labels, conf.LabelWithNodeFilters{Label: key + "=" + v, NodeFilters: []string{"all"}})
+	}
+	cc, err := k3dconfig.TransformSimpleToClusterConfig(ctx, k.rt, sc, "")
+	if err != nil {
+		return fmt.Errorf("k3d config: %w", err)
+	}
+	cc, err = k3dconfig.ProcessClusterConfig(*cc)
+	if err != nil {
+		return fmt.Errorf("k3d config: %w", err)
+	}
+	for _, n := range cc.Cluster.Nodes {
+		if n.Role != k3d.ServerRole {
+			continue
+		}
+		for _, f := range spec.Files {
+			n.Files = append(n.Files, k3d.File{Content: f.Content, Destination: f.Path})
+		}
+	}
+	if err := k3dconfig.ValidateClusterConfig(ctx, k.rt, *cc); err != nil {
+		return fmt.Errorf("k3d config: %w", err)
+	}
+	slog.Info("creating k3d cluster", "cluster", spec.Name, "image", spec.Image, "network", spec.Network)
+	if err := k3dclient.ClusterRun(ctx, k.rt, cc); err != nil {
+		return fmt.Errorf("create cluster %s: %w", spec.Name, err)
+	}
+	return nil
+}
+
+func (k *k3dClusters) Start(ctx context.Context, name string) error {
+	cl, err := k3dclient.ClusterGet(ctx, k.rt, &k3d.Cluster{Name: name})
+	if err != nil {
+		return err
+	}
+	return k3dclient.ClusterStart(ctx, k.rt, cl, k3d.ClusterStartOpts{WaitForServer: true, Timeout: 3 * time.Minute})
+}
+
+func (k *k3dClusters) Delete(ctx context.Context, name string) error {
+	cl, err := k3dclient.ClusterGet(ctx, k.rt, &k3d.Cluster{Name: name})
+	if err != nil {
+		if strings.Contains(err.Error(), "No nodes found") || strings.Contains(err.Error(), "not found") {
+			return nil
+		}
+		return err
+	}
+	slog.Info("deleting k3d cluster", "cluster", name)
+	return k3dclient.ClusterDelete(ctx, k.rt, cl, k3d.ClusterDeleteOpts{SkipRegistryCheck: true})
+}
+
+func (k *k3dClusters) List(ctx context.Context, labels map[string]string) ([]string, error) {
+	nodes, err := k.rt.GetNodesByLabel(ctx, labels)
+	if err != nil {
+		return nil, err
+	}
+	seen := map[string]bool{}
+	var names []string
+	for _, n := range nodes {
+		c := n.RuntimeLabels[k3d.LabelClusterName]
+		if c != "" && !seen[c] {
+			seen[c] = true
+			names = append(names, c)
+		}
+	}
+	return names, nil
+}
+
+func (k *k3dClusters) AddNode(ctx context.Context, cluster string, spec NodeSpec) error {
+	cl, err := k3dclient.ClusterGet(ctx, k.rt, &k3d.Cluster{Name: cluster})
+	if err != nil {
+		return err
+	}
+	var specs []string
+	for _, p := range spec.Ports {
+		proto := p.Protocol
+		if proto == "" {
+			proto = "tcp"
+		}
+		specs = append(specs, fmt.Sprintf("0.0.0.0:%d-%d:%d-%d/%s",
+			p.HostStart, p.HostStart+p.Count-1, p.ContainerStart, p.ContainerStart+p.Count-1, proto))
+	}
+	_, bindings, err := nat.ParsePortSpecs(specs)
+	if err != nil {
+		return err
+	}
+	labels := map[string]string{k3d.LabelRole: string(k3d.AgentRole)}
+	for key, v := range spec.Labels {
+		labels[key] = v
+	}
+	// Args are always set: NodeAddToCluster copies a node of the same role,
+	// or the server when there is no agent yet, and server-only flags must
+	// not reach an agent. Non-empty Args replace the copied ones.
+	args := []string{}
+	for key, v := range spec.KubeLabels {
+		args = append(args, "--node-label="+key+"="+v)
+	}
+	for _, t := range spec.Taints {
+		args = append(args, "--node-taint="+t)
+	}
+	if len(args) == 0 {
+		args = []string{"--node-label=cotton.cloud/agent=true"}
+	}
+	node := &k3d.Node{
+		Name:          spec.Name,
+		Role:          k3d.AgentRole,
+		Image:         spec.Image,
+		Ports:         bindings,
+		Args:          args,
+		RuntimeLabels: labels,
+		Memory:        spec.Memory,
+		Restart:       true,
+	}
+	slog.Info("adding node", "cluster", cluster, "node", spec.Name)
+	return k3dclient.NodeAddToCluster(ctx, k.rt, node, cl, k3d.NodeCreateOpts{Wait: true, Timeout: 3 * time.Minute})
+}
+
+func (k *k3dClusters) StartNode(ctx context.Context, name string) error {
+	n, err := k3dclient.NodeGet(ctx, k.rt, &k3d.Node{Name: name})
+	if err != nil {
+		return err
+	}
+	return k3dclient.NodeStart(ctx, k.rt, n, &k3d.NodeStartOpts{Wait: true, Timeout: 3 * time.Minute, NodeHooks: n.HookActions})
+}
+
+func (k *k3dClusters) DeleteNode(ctx context.Context, name string) error {
+	n, err := k3dclient.NodeGet(ctx, k.rt, &k3d.Node{Name: name})
+	if err != nil {
+		if strings.Contains(err.Error(), "not found") || strings.Contains(err.Error(), "No such") {
+			return nil
+		}
+		return err
+	}
+	slog.Info("deleting node", "node", name)
+	return k3dclient.NodeDelete(ctx, k.rt, n, k3d.NodeDeleteOpts{SkipLBUpdate: true})
+}
+
+func (k *k3dClusters) Nodes(ctx context.Context, cluster string, labels map[string]string) ([]NodeInfo, error) {
+	filter := map[string]string{k3d.LabelClusterName: cluster, k3d.LabelRole: string(k3d.AgentRole)}
+	for key, v := range labels {
+		filter[key] = v
+	}
+	nodes, err := k.rt.GetNodesByLabel(ctx, filter)
+	if err != nil {
+		return nil, err
+	}
+	var out []NodeInfo
+	for _, n := range nodes {
+		out = append(out, NodeInfo{Name: n.Name, Running: n.State.Running, Labels: n.RuntimeLabels})
+	}
+	return out, nil
+}
+
+func (k *k3dClusters) Kube(ctx context.Context, cluster string) (kubernetes.Interface, error) {
+	cl, err := k3dclient.ClusterGet(ctx, k.rt, &k3d.Cluster{Name: cluster})
+	if err != nil {
+		return nil, err
+	}
+	kc, err := k3dclient.KubeconfigGet(ctx, k.rt, cl)
+	if err != nil {
+		return nil, err
+	}
+	rc, err := clientcmd.NewDefaultClientConfig(*kc, &clientcmd.ConfigOverrides{}).ClientConfig()
+	if err != nil {
+		return nil, err
+	}
+	rc.Timeout = 30 * time.Second
+	return kubernetes.NewForConfig(rc)
+}
+
+func freePort() (int, error) {
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return 0, err
+	}
+	defer l.Close()
+	return l.Addr().(*net.TCPAddr).Port, nil
+}
+
+// slogHook forwards k3d's warnings and errors to slog.
+type slogHook struct{}
+
+func (slogHook) Levels() []logrus.Level {
+	return []logrus.Level{logrus.WarnLevel, logrus.ErrorLevel, logrus.FatalLevel, logrus.PanicLevel}
+}
+
+func (slogHook) Fire(e *logrus.Entry) error {
+	slog.Warn("k3d: " + e.Message)
+	return nil
+}

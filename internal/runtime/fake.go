@@ -208,3 +208,20 @@ func (f *FakeDocker) Container(name string) *FakeContainer {
 	defer f.mu.Unlock()
 	return f.Containers[name]
 }
+
+func (f *FakeDocker) ListNetworks(ctx context.Context, labels map[string]string) ([]string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var names []string
+outer:
+	for name, l := range f.Networks {
+		for k, v := range labels {
+			if l[k] != v {
+				continue outer
+			}
+		}
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return names, nil
+}
