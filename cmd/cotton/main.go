@@ -3,11 +3,73 @@
 package main
 
 import (
+	"context"
 	"fmt"
+	"log/slog"
 	"os"
+	"os/signal"
+	"strings"
+	"syscall"
+
+	"github.com/jlvoiseux/cotton_cloud/internal/app"
 )
 
+const version = "0.2.0-dev"
+
+const usage = `usage: cotton <command> [flags]
+
+commands:
+  serve     run the AWS API and the reconcilers (default)
+  version   print the version
+
+Run "cotton <command> -h" for the flags of a command.
+`
+
 func main() {
-	fmt.Fprintln(os.Stderr, "cotton: being rebuilt, see the rework plan")
-	os.Exit(1)
+	args := os.Args[1:]
+	cmd := "serve"
+	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
+		cmd, args = args[0], args[1:]
+	}
+	var err error
+	switch cmd {
+	case "serve":
+		err = serve(args)
+	case "version":
+		fmt.Println(version)
+	case "help":
+		fmt.Print(usage)
+	default:
+		fmt.Fprint(os.Stderr, usage)
+		os.Exit(2)
+	}
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "cotton %s: %v\n", cmd, err)
+		os.Exit(1)
+	}
+}
+
+func serve(args []string) error {
+	cfg, err := app.ParseFlags("serve", args)
+	if err != nil {
+		return err
+	}
+	setupLogging(cfg.LogLevel)
+	slog.Info("cotton cloud starting", "version", version)
+
+	a, err := app.New(cfg)
+	if err != nil {
+		return err
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+	return a.Run(ctx)
+}
+
+func setupLogging(level string) {
+	var lvl slog.Level
+	if err := lvl.UnmarshalText([]byte(level)); err != nil {
+		lvl = slog.LevelInfo
+	}
+	slog.SetDefault(slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: lvl})))
 }
