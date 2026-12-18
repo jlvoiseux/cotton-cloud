@@ -16,6 +16,9 @@ import (
 	"github.com/jlvoiseux/cotton_cloud/internal/store"
 )
 
+// DefaultPoll is the requeue delay reconcilers use while waiting on progress.
+const DefaultPoll = 3 * time.Second
+
 // Outcome is what a reconcile pass reports.
 type Outcome struct {
 	// Phase is store.PhaseActive once converged, or store.PhasePending while

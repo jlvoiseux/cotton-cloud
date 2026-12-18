@@ -114,22 +114,35 @@ func (h *harness) waitFor(what string, timeout time.Duration, cond func() bool) 
 	h.t.Fatalf("timed out after %s waiting for %s", timeout, what)
 }
 
-// copyStack copies a stack directory to a temp dir, so .terraform and local
-// state never land in the source tree.
-func (h *harness) copyStack(src string) string {
+// repoRoot is the repository root, relative to this package.
+const repoRoot = "../.."
+
+// copyStack copies platform/ and the stack at rel (relative to the
+// repository root) into a temp dir with the same layout, so module sources
+// resolve and .terraform and local state never land in the source tree.
+// It returns the stack's directory in the copy.
+func (h *harness) copyStack(rel string) string {
 	h.t.Helper()
-	dst := h.t.TempDir()
+	root := h.t.TempDir()
+	for _, dir := range []string{"platform", rel} {
+		h.copyTree(filepath.Join(repoRoot, dir), filepath.Join(root, dir))
+	}
+	return filepath.Join(root, rel)
+}
+
+func (h *harness) copyTree(src, dst string) {
 	err := filepath.Walk(src, func(path string, info os.FileInfo, err error) error {
 		if err != nil {
 			return err
 		}
-		rel, _ := filepath.Rel(src, path)
-		if strings.HasPrefix(rel, ".terraform") || strings.HasSuffix(rel, ".tfstate") || strings.HasSuffix(rel, ".tfstate.backup") {
+		name := info.Name()
+		if name == ".terraform" || strings.HasSuffix(name, ".tfstate") || strings.HasSuffix(name, ".tfstate.backup") || name == ".terraform.lock.hcl" {
 			if info.IsDir() {
 				return filepath.SkipDir
 			}
 			return nil
 		}
+		rel, _ := filepath.Rel(src, path)
 		target := filepath.Join(dst, rel)
 		if info.IsDir() {
 			return os.MkdirAll(target, 0o755)
@@ -143,7 +156,6 @@ func (h *harness) copyStack(src string) string {
 	if err != nil {
 		h.t.Fatalf("copy %s: %v", src, err)
 	}
-	return dst
 }
 
 // tofu runs tofu in dir and fails the test on error.

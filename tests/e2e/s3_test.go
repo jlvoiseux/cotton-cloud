@@ -3,7 +3,6 @@
 package e2e
 
 import (
-	"path/filepath"
 	"strings"
 	"testing"
 
@@ -15,19 +14,19 @@ import (
 func TestRemoteStateOnCottonS3(t *testing.T) {
 	h := start(t)
 
-	boot := h.copyStack(filepath.Join("..", "..", "platform", "bootstrap"))
+	boot := h.copyStack("platform/bootstrap")
 	h.tofu(boot, "init")
 	h.tofu(boot, "apply", "-auto-approve", "-var", "s3_use_path_style=true")
 	h.requireNoChanges(boot, "-var", "s3_use_path_style=true")
 
-	stack := h.copyStack(filepath.Join("testdata", "remote-state"))
+	stack := h.copyStack("tests/e2e/testdata/remote-state")
 	h.tofu(stack, "init", "-backend-config=use_path_style=true")
 	h.tofu(stack, "apply", "-auto-approve")
 	if out := h.tofu(stack, "output", "-raw", "marker"); out != "stored remotely" {
 		t.Errorf("output = %q", out)
 	}
 	// The state is in the bucket: a second working copy sees it.
-	other := h.copyStack(filepath.Join("testdata", "remote-state"))
+	other := h.copyStack("tests/e2e/testdata/remote-state")
 	h.tofu(other, "init", "-backend-config=use_path_style=true")
 	if out := h.tofu(other, "state", "list"); !strings.Contains(out, "terraform_data.marker") {
 		t.Errorf("state not shared through S3:\n%s", out)

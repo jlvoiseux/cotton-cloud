@@ -13,15 +13,18 @@ import (
 	"time"
 
 	"github.com/jlvoiseux/cotton_cloud/internal/aws"
+	"github.com/jlvoiseux/cotton_cloud/internal/aws/ec2"
 	"github.com/jlvoiseux/cotton_cloud/internal/aws/iam"
 	"github.com/jlvoiseux/cotton_cloud/internal/aws/s3control"
 	"github.com/jlvoiseux/cotton_cloud/internal/aws/sts"
+	"github.com/jlvoiseux/cotton_cloud/internal/model"
 	"github.com/jlvoiseux/cotton_cloud/internal/reconcile"
 	"github.com/jlvoiseux/cotton_cloud/internal/regional"
 	"github.com/jlvoiseux/cotton_cloud/internal/runtime"
 	"github.com/jlvoiseux/cotton_cloud/internal/s3proxy"
 	"github.com/jlvoiseux/cotton_cloud/internal/server"
 	"github.com/jlvoiseux/cotton_cloud/internal/store"
+	"github.com/jlvoiseux/cotton_cloud/internal/vpc"
 )
 
 type App struct {
@@ -60,8 +63,10 @@ func New(cfg Config) (*App, error) {
 		Regional: regionalServices(cfg),
 	}
 	a.Manager.Register(regional.Kind, &regional.Reconciler{Set: a.Regional, Docker: docker})
+	a.Manager.Register(model.KindVPC, &vpc.Reconciler{Instance: cfg.Instance, Docker: docker, Regional: a.Regional})
 
 	a.Facade.AddQuery(sts.New(id))
+	a.Facade.AddQuery(ec2.New(id, st))
 	a.Facade.AddQuery(iam.New(id, st))
 	a.Facade.SetS3Control(s3control.New(st))
 	a.Facade.HandleInternal("GET /_cotton/endpoints", http.HandlerFunc(a.serveEndpoints))
