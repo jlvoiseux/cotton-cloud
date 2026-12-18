@@ -5,36 +5,27 @@ import (
 	"net/http"
 	"testing"
 	"time"
-
-	"github.com/jlvoiseux/cotton_cloud/internal/core"
-	"github.com/jlvoiseux/cotton_cloud/internal/resources"
 )
 
-type testProvider struct{}
-
-func (p *testProvider) Name() string { return "test" }
-func (p *testProvider) HTTPHandler(store *core.Store) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		http.NotFound(w, r)
-	})
-}
-
-func TestServerStartAndStop(t *testing.T) {
-	reg := core.NewSchemaRegistry()
-	resources.RegisterAll(reg)
-	store := core.NewStore(reg)
-
-	srv := New(store, &testProvider{}, 0) // port 0 = random
-	// Use a specific high port to avoid conflicts
-	srv.httpServer.Addr = ":0"
-
+func TestServerStartServeAndStop(t *testing.T) {
+	srv := New("127.0.0.1:0", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusTeapot)
+	}))
 	if err := srv.Start(); err != nil {
 		t.Fatalf("Start() error: %v", err)
 	}
 
+	resp, err := http.Get("http://" + srv.Addr() + "/")
+	if err != nil {
+		t.Fatalf("GET: %v", err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusTeapot {
+		t.Errorf("status = %d, want %d", resp.StatusCode, http.StatusTeapot)
+	}
+
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-
 	if err := srv.Shutdown(ctx); err != nil {
 		t.Fatalf("Shutdown() error: %v", err)
 	}

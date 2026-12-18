@@ -1,56 +1,54 @@
+// Package server runs an HTTP handler on a TCP address with graceful shutdown.
 package server
 
 import (
 	"context"
-	"fmt"
+	"errors"
 	"log/slog"
 	"net"
 	"net/http"
-
-	"github.com/jlvoiseux/cotton_cloud/internal/core"
-	"github.com/jlvoiseux/cotton_cloud/internal/providers"
+	"time"
 )
 
 type Server struct {
 	httpServer *http.Server
-	store      *core.Store
+	listener   net.Listener
 }
 
-func New(store *core.Store, provider providers.Provider, port int) *Server {
-	mux := http.NewServeMux()
-
-	handler := provider.HTTPHandler(store)
-	mux.Handle("/", handler)
-
-	return &Server{
-		httpServer: &http.Server{
-			Addr:    fmt.Sprintf(":%d", port),
-			Handler: mux,
-		},
-		store: store,
-	}
+func New(addr string, handler http.Handler) *Server {
+	return &Server{httpServer: &http.Server{
+		Addr:              addr,
+		Handler:           handler,
+		ReadHeaderTimeout: 10 * time.Second,
+	}}
 }
 
+// Start listens and serves in the background. It returns once the listener
+// is bound, so callers can connect immediately.
 func (s *Server) Start() error {
 	ln, err := net.Listen("tcp", s.httpServer.Addr)
 	if err != nil {
 		return err
 	}
-	slog.Info("server started", "addr", s.httpServer.Addr)
+	s.listener = ln
+	slog.Info("server started", "addr", ln.Addr().String())
 	go func() {
-		if err := s.httpServer.Serve(ln); err != nil && err != http.ErrServerClosed {
+		if err := s.httpServer.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			slog.Error("server error", "error", err)
 		}
 	}()
 	return nil
 }
 
-func (s *Server) StartAndServe() error {
-	slog.Info("server starting", "addr", s.httpServer.Addr)
-	return s.httpServer.ListenAndServe()
+// Addr is the bound address, valid after Start.
+func (s *Server) Addr() string {
+	if s.listener == nil {
+		return s.httpServer.Addr
+	}
+	return s.listener.Addr().String()
 }
 
 func (s *Server) Shutdown(ctx context.Context) error {
-	slog.Info("server shutting down")
+	slog.Info("server shutting down", "addr", s.Addr())
 	return s.httpServer.Shutdown(ctx)
 }

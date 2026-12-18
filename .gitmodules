@@ -1,3 +1,0 @@
-[submodule "third_party/amazon-ecs-fullstack-app-terraform"]
-	path = third_party/amazon-ecs-fullstack-app-terraform
-	url = https://github.com/jlvoiseux/amazon-ecs-fullstack-app-terraform.git
