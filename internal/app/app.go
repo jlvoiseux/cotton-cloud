@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/jlvoiseux/cotton_cloud/internal/aws"
+	"github.com/jlvoiseux/cotton_cloud/internal/aws/iam"
 	"github.com/jlvoiseux/cotton_cloud/internal/aws/s3control"
 	"github.com/jlvoiseux/cotton_cloud/internal/aws/sts"
 	"github.com/jlvoiseux/cotton_cloud/internal/reconcile"
@@ -61,6 +62,7 @@ func New(cfg Config) (*App, error) {
 	a.Manager.Register(regional.Kind, &regional.Reconciler{Set: a.Regional, Docker: docker})
 
 	a.Facade.AddQuery(sts.New(id))
+	a.Facade.AddQuery(iam.New(id, st))
 	a.Facade.SetS3Control(s3control.New(st))
 	a.Facade.HandleInternal("GET /_cotton/endpoints", http.HandlerFunc(a.serveEndpoints))
 	a.Server = server.New(cfg.Listen, a.Facade)
