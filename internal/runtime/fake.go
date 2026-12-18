@@ -1,0 +1,210 @@
+package runtime
+
+import (
+	"context"
+	"fmt"
+	"sort"
+	"sync"
+)
+
+// FakeDocker is an in-memory Docker for reconciler tests.
+type FakeDocker struct {
+	mu         sync.Mutex
+	Networks   map[string]map[string]string // name -> labels
+	Containers map[string]*FakeContainer
+	Volumes    map[string]bool
+	nextPort   int
+	// Fail, when set, makes every call fail with it (Docker is down).
+	Fail error
+}
+
+type FakeContainer struct {
+	Spec     ContainerSpec
+	Running  bool
+	Networks map[string][]string // network -> aliases
+	Ports    map[string]int
+	Created  int // times (re)created
+}
+
+func NewFakeDocker() *FakeDocker {
+	return &FakeDocker{
+		Networks:   map[string]map[string]string{},
+		Containers: map[string]*FakeContainer{},
+		Volumes:    map[string]bool{},
+		nextPort:   30000,
+	}
+}
+
+func (f *FakeDocker) EnsureNetwork(ctx context.Context, name string, labels map[string]string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.Fail != nil {
+		return f.Fail
+	}
+	if _, ok := f.Networks[name]; !ok {
+		f.Networks[name] = labels
+	}
+	return nil
+}
+
+func (f *FakeDocker) RemoveNetwork(ctx context.Context, name string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.Fail != nil {
+		return f.Fail
+	}
+	for n, c := range f.Containers {
+		if _, ok := c.Networks[name]; ok {
+			return fmt.Errorf("network %s has active endpoints (%s)", name, n)
+		}
+	}
+	delete(f.Networks, name)
+	return nil
+}
+
+func (f *FakeDocker) EnsureContainer(ctx context.Context, spec ContainerSpec) (*Container, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.Fail != nil {
+		return nil, f.Fail
+	}
+	c, ok := f.Containers[spec.Name]
+	if ok && c.Spec.hash() != spec.hash() {
+		ok = false
+	}
+	if !ok {
+		if spec.Network != "" {
+			if _, exists := f.Networks[spec.Network]; !exists {
+				return nil, fmt.Errorf("network %s not found", spec.Network)
+			}
+		}
+		created := 1
+		if old := f.Containers[spec.Name]; old != nil {
+			created = old.Created + 1
+		}
+		c = &FakeContainer{Spec: spec, Networks: map[string][]string{}, Ports: map[string]int{}, Created: created}
+		if spec.Network != "" {
+			c.Networks[spec.Network] = spec.Aliases
+		}
+		for _, p := range spec.Ports {
+			proto := p.Protocol
+			if proto == "" {
+				proto = "tcp"
+			}
+			hp := p.HostPort
+			if hp == 0 {
+				f.nextPort++
+				hp = f.nextPort
+			}
+			c.Ports[fmt.Sprintf("%d/%s", p.ContainerPort, proto)] = hp
+		}
+		f.Containers[spec.Name] = c
+	}
+	c.Running = true
+	return f.inspect(spec.Name), nil
+}
+
+func (f *FakeDocker) InspectContainer(ctx context.Context, name string) (*Container, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.Fail != nil {
+		return nil, f.Fail
+	}
+	return f.inspect(name), nil
+}
+
+func (f *FakeDocker) inspect(name string) *Container {
+	c, ok := f.Containers[name]
+	if !ok {
+		return nil
+	}
+	out := &Container{Name: name, Running: c.Running, Networks: map[string]string{}, Ports: map[string]int{}, Labels: c.Spec.Labels}
+	for n := range c.Networks {
+		out.Networks[n] = "172.18.0.2"
+	}
+	for k, v := range c.Ports {
+		out.Ports[k] = v
+	}
+	return out
+}
+
+func (f *FakeDocker) RemoveContainer(ctx context.Context, name string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.Fail != nil {
+		return f.Fail
+	}
+	delete(f.Containers, name)
+	return nil
+}
+
+func (f *FakeDocker) Connect(ctx context.Context, network, container string, aliases []string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.Fail != nil {
+		return f.Fail
+	}
+	c, ok := f.Containers[container]
+	if !ok {
+		return fmt.Errorf("container %s not found", container)
+	}
+	if _, ok := f.Networks[network]; !ok {
+		return fmt.Errorf("network %s not found", network)
+	}
+	if _, ok := c.Networks[network]; !ok {
+		c.Networks[network] = aliases
+	}
+	return nil
+}
+
+func (f *FakeDocker) Disconnect(ctx context.Context, network, container string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.Fail != nil {
+		return f.Fail
+	}
+	if c, ok := f.Containers[container]; ok {
+		delete(c.Networks, network)
+	}
+	return nil
+}
+
+func (f *FakeDocker) RemoveVolume(ctx context.Context, name string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	delete(f.Volumes, name)
+	return nil
+}
+
+func (f *FakeDocker) ListManaged(ctx context.Context, labels map[string]string) ([]string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var names []string
+outer:
+	for name, c := range f.Containers {
+		for k, v := range labels {
+			if c.Spec.Labels[k] != v {
+				continue outer
+			}
+		}
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return names, nil
+}
+
+// Stop simulates a container that died.
+func (f *FakeDocker) Stop(name string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if c, ok := f.Containers[name]; ok {
+		c.Running = false
+	}
+}
+
+// Container returns a container's state, or nil.
+func (f *FakeDocker) Container(name string) *FakeContainer {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.Containers[name]
+}
