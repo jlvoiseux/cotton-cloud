@@ -1,0 +1,142 @@
+package eks_test
+
+import (
+	"context"
+	"strings"
+	"testing"
+
+	sdkaws "github.com/aws/aws-sdk-go-v2/aws"
+	sdkeks "github.com/aws/aws-sdk-go-v2/service/eks"
+	"github.com/aws/aws-sdk-go-v2/service/eks/types"
+
+	"github.com/jlvoiseux/cotton_cloud/internal/aws"
+	"github.com/jlvoiseux/cotton_cloud/internal/model"
+	"github.com/jlvoiseux/cotton_cloud/internal/store"
+)
+
+func (f *fixture) nodegroup(name string, size int32, tags map[string]string) (*types.Nodegroup, error) {
+	out, err := f.c.CreateNodegroup(context.Background(), &sdkeks.CreateNodegroupInput{
+		ClusterName:   sdkaws.String("dev"),
+		NodegroupName: sdkaws.String(name),
+		NodeRole:      sdkaws.String("arn:aws:iam::123456789012:role/node"),
+		Subnets:       f.subnets,
+		ScalingConfig: &types.NodegroupScalingConfig{MinSize: sdkaws.Int32(0), MaxSize: sdkaws.Int32(size), DesiredSize: sdkaws.Int32(1)},
+		Labels:        map[string]string{"role": name},
+		Taints:        []types.Taint{{Key: sdkaws.String("dedicated"), Value: sdkaws.String(name), Effect: types.TaintEffectNoSchedule}},
+		Tags:          tags,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return out.Nodegroup, nil
+}
+
+func TestNodegroupLifecycle(t *testing.T) {
+	f := setup(t)
+	ctx := context.Background()
+	f.create(t, "dev")
+	ng, err := f.nodegroup("game", 3, map[string]string{model.TagUDPPorts: "7000-7099", model.TagUDPHostPort: "17000"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ng.Status != types.NodegroupStatusCreating || *ng.Version != "1.33" || !strings.HasPrefix(*ng.NodegroupArn, "arn:aws:eks:us-east-1:123456789012:nodegroup/dev/game/") {
+		t.Errorf("created = %+v", ng)
+	}
+	var spec model.EKSNodegroupSpec
+	o, _ := f.st.Get(model.KindEKSNodegroup, "dev/game")
+	o.DecodeSpec(&spec)
+	if spec.UDP == nil || *spec.UDP != (model.NodePorts{Start: 7000, Count: 100, HostStart: 17000}) {
+		t.Errorf("UDP = %+v", spec.UDP)
+	}
+
+	list, err := f.c.ListNodegroups(ctx, &sdkeks.ListNodegroupsInput{ClusterName: sdkaws.String("dev")})
+	if err != nil || len(list.Nodegroups) != 1 || list.Nodegroups[0] != "game" {
+		t.Errorf("list = %v, %v", list, err)
+	}
+	tags, err := f.c.ListTagsForResource(ctx, &sdkeks.ListTagsForResourceInput{ResourceArn: ng.NodegroupArn})
+	if err != nil || tags.Tags[model.TagUDPPorts] != "7000-7099" {
+		t.Errorf("tags = %v, %v", tags, err)
+	}
+
+	// The cluster can't go while it has node groups.
+	if _, err := f.c.DeleteCluster(ctx, &sdkeks.DeleteClusterInput{Name: sdkaws.String("dev")}); code(err) != "ResourceInUseException" {
+		t.Errorf("delete cluster with node groups: %v", err)
+	}
+
+	// Converged: ACTIVE. A scaling update is in progress until the
+	// reconciler catches up.
+	f.st.UpdateStatus(model.KindEKSNodegroup, "dev/game", store.StatusUpdate{Phase: store.PhaseActive, ObservedGeneration: 1})
+	up, err := f.c.UpdateNodegroupConfig(ctx, &sdkeks.UpdateNodegroupConfigInput{ClusterName: sdkaws.String("dev"), NodegroupName: sdkaws.String("game"),
+		ScalingConfig: &types.NodegroupScalingConfig{MinSize: sdkaws.Int32(0), MaxSize: sdkaws.Int32(3), DesiredSize: sdkaws.Int32(3)}})
+	if err != nil || up.Update.Status != types.UpdateStatusInProgress {
+		t.Fatalf("update = %+v, %v", up, err)
+	}
+	d, _ := f.c.DescribeNodegroup(ctx, &sdkeks.DescribeNodegroupInput{ClusterName: sdkaws.String("dev"), NodegroupName: sdkaws.String("game")})
+	if d.Nodegroup.Status != types.NodegroupStatusUpdating || *d.Nodegroup.ScalingConfig.DesiredSize != 3 {
+		t.Errorf("during update: %s, %+v", d.Nodegroup.Status, d.Nodegroup.ScalingConfig)
+	}
+	f.st.UpdateStatus(model.KindEKSNodegroup, "dev/game", store.StatusUpdate{Phase: store.PhaseActive, ObservedGeneration: 2})
+	u, err := f.c.DescribeUpdate(ctx, &sdkeks.DescribeUpdateInput{Name: sdkaws.String("dev"), NodegroupName: sdkaws.String("game"), UpdateId: up.Update.Id})
+	if err != nil || u.Update.Status != types.UpdateStatusSuccessful {
+		t.Errorf("describe update = %+v, %v", u, err)
+	}
+	d, _ = f.c.DescribeNodegroup(ctx, &sdkeks.DescribeNodegroupInput{ClusterName: sdkaws.String("dev"), NodegroupName: sdkaws.String("game")})
+	if d.Nodegroup.Status != types.NodegroupStatusActive || d.Nodegroup.Taints[0].Effect != types.TaintEffectNoSchedule || d.Nodegroup.Labels["role"] != "game" {
+		t.Errorf("described = %+v", d.Nodegroup)
+	}
+
+	if _, err := f.c.DeleteNodegroup(ctx, &sdkeks.DeleteNodegroupInput{ClusterName: sdkaws.String("dev"), NodegroupName: sdkaws.String("game")}); err != nil {
+		t.Fatal(err)
+	}
+	d, _ = f.c.DescribeNodegroup(ctx, &sdkeks.DescribeNodegroupInput{ClusterName: sdkaws.String("dev"), NodegroupName: sdkaws.String("game")})
+	if d.Nodegroup.Status != types.NodegroupStatusDeleting {
+		t.Errorf("status after delete = %s", d.Nodegroup.Status)
+	}
+}
+
+func TestNodegroupValidation(t *testing.T) {
+	f := setup(t)
+	ctx := context.Background()
+	f.create(t, "dev")
+	if _, err := f.nodegroup("a", 3, map[string]string{model.TagUDPPorts: "7000-7099"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.nodegroup("a", 3, nil); code(err) != "ResourceInUseException" {
+		t.Errorf("duplicate: %v", err)
+	}
+	// a's nodes may publish 7000-7299.
+	if _, err := f.nodegroup("b", 2, map[string]string{model.TagUDPPorts: "7000-7099", model.TagUDPHostPort: "7200"}); code(err) != "InvalidParameterException" {
+		t.Errorf("overlapping host ports: %v", err)
+	}
+	if _, err := f.nodegroup("b", 2, map[string]string{model.TagUDPPorts: "7000-7099", model.TagUDPHostPort: "7300"}); err != nil {
+		t.Errorf("adjacent host ports: %v", err)
+	}
+	// Growing a past 3 nodes would reach b's ports.
+	if _, err := f.c.UpdateNodegroupConfig(ctx, &sdkeks.UpdateNodegroupConfigInput{ClusterName: sdkaws.String("dev"), NodegroupName: sdkaws.String("a"),
+		ScalingConfig: &types.NodegroupScalingConfig{MaxSize: sdkaws.Int32(4)}}); code(err) != "InvalidParameterException" {
+		t.Errorf("max size into another group's ports: %v", err)
+	}
+	for _, rng := range []string{"7000", "x-y", "7100-7000", "1-5000"} {
+		if _, err := f.nodegroup("c", 1, map[string]string{model.TagUDPPorts: rng}); code(err) != "InvalidParameterException" {
+			t.Errorf("range %q: %v", rng, err)
+		}
+	}
+	if _, err := f.c.CreateNodegroup(ctx, &sdkeks.CreateNodegroupInput{ClusterName: sdkaws.String("dev"), NodegroupName: sdkaws.String("c"),
+		NodeRole: sdkaws.String("r"), Subnets: f.subnets, ScalingConfig: &types.NodegroupScalingConfig{MinSize: sdkaws.Int32(2), MaxSize: sdkaws.Int32(1), DesiredSize: sdkaws.Int32(1)}}); code(err) != "InvalidParameterException" {
+		t.Errorf("min > max: %v", err)
+	}
+	if _, err := f.c.CreateNodegroup(ctx, &sdkeks.CreateNodegroupInput{ClusterName: sdkaws.String("dev"), NodegroupName: sdkaws.String("c"),
+		NodeRole: sdkaws.String("r"), Subnets: f.subnets, LaunchTemplate: &types.LaunchTemplateSpecification{Name: sdkaws.String("lt")}}); code(err) != aws.NotImplementedCode {
+		t.Errorf("launch template: %v", err)
+	}
+	if _, err := f.c.UpdateNodegroupConfig(ctx, &sdkeks.UpdateNodegroupConfigInput{ClusterName: sdkaws.String("dev"), NodegroupName: sdkaws.String("a"),
+		Labels: &types.UpdateLabelsPayload{AddOrUpdateLabels: map[string]string{"x": "y"}}}); code(err) != aws.NotImplementedCode {
+		t.Errorf("label update: %v", err)
+	}
+	if _, err := f.c.UpdateNodegroupVersion(ctx, &sdkeks.UpdateNodegroupVersionInput{ClusterName: sdkaws.String("dev"), NodegroupName: sdkaws.String("a")}); code(err) != aws.NotImplementedCode {
+		t.Errorf("version update: %v", err)
+	}
+	if _, err := f.c.DescribeNodegroup(ctx, &sdkeks.DescribeNodegroupInput{ClusterName: sdkaws.String("dev"), NodegroupName: sdkaws.String("zz")}); code(err) != "ResourceNotFoundException" {
+		t.Errorf("missing: %v", err)
+	}
+}

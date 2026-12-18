@@ -92,10 +92,10 @@ type logSetup struct {
 }
 
 type createClusterRequest struct {
-	Name                    string            `json:"name"`
-	Version                 string            `json:"version"`
-	RoleARN                 string            `json:"roleArn"`
-	ResourcesVpcConfig      vpcConfig         `json:"resourcesVpcConfig"`
+	Name                    string    `json:"name"`
+	Version                 string    `json:"version"`
+	RoleARN                 string    `json:"roleArn"`
+	ResourcesVpcConfig      vpcConfig `json:"resourcesVpcConfig"`
 	KubernetesNetworkConfig *struct {
 		ServiceIPv4CIDR string `json:"serviceIpv4Cidr"`
 		IPFamily        string `json:"ipFamily"`
@@ -445,7 +445,7 @@ func (s *service) updateClusterConfig(r *http.Request) (any, error) {
 // Updates that are records complete at once; their ids are not kept.
 func doneUpdate(updateType string) map[string]any {
 	return map[string]any{
-		"id":        strings.ToLower(randomHex(4)) + "-" + strings.ToLower(randomHex(2)) + "-" + strings.ToLower(randomHex(2)) + "-" + strings.ToLower(randomHex(2)) + "-" + strings.ToLower(randomHex(6)),
+		"id":        uuid(),
 		"status":    "Successful",
 		"type":      updateType,
 		"params":    []any{},
@@ -455,11 +455,21 @@ func doneUpdate(updateType string) map[string]any {
 }
 
 func (s *service) describeUpdate(r *http.Request) (any, error) {
-	if _, err := s.getCluster(r.PathValue("name")); err != nil {
+	cluster := r.PathValue("name")
+	if _, err := s.getCluster(cluster); err != nil {
 		return nil, err
 	}
 	u := doneUpdate("")
 	u["id"] = r.PathValue("id")
+	// Node group updates take effect through the reconciler; report them in
+	// progress until it has converged. Cluster updates are records only.
+	if ng := r.URL.Query().Get("nodegroupName"); ng != "" {
+		o, err := s.store.Get(model.KindEKSNodegroup, model.NodegroupID(cluster, ng))
+		if err != nil {
+			return nil, notFound("node group found for name: " + ng)
+		}
+		u["status"] = nodegroupUpdateStatus(o)
+	}
 	return map[string]any{"update": u}, nil
 }
 

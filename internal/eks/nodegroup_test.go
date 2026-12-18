@@ -1,0 +1,118 @@
+package eks
+
+import (
+	"context"
+	"testing"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	"github.com/jlvoiseux/cotton_cloud/internal/model"
+	"github.com/jlvoiseux/cotton_cloud/internal/runtime"
+	"github.com/jlvoiseux/cotton_cloud/internal/store"
+)
+
+func nodegroupFixture(t *testing.T, spec model.EKSNodegroupSpec) (*store.Store, *runtime.FakeClusters, *NodegroupReconciler) {
+	st, _ := store.Open(":memory:")
+	t.Cleanup(func() { st.Close() })
+	st.Create(model.KindEKSCluster, "dev", "", model.EKSClusterSpec{Version: "1.33"}, nil)
+	spec.Cluster, spec.Version, spec.CapacityType = "dev", "1.33", "ON_DEMAND"
+	st.Create(model.KindEKSNodegroup, "dev/"+spec.Name, "dev", spec, nil)
+	return st, runtime.NewFakeClusters(), &NodegroupReconciler{Instance: "t", Store: st}
+}
+
+func get(t *testing.T, st *store.Store, id string) *store.Object {
+	o, err := st.Get(model.KindEKSNodegroup, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return o
+}
+
+func TestNodegroupWaitsForCluster(t *testing.T) {
+	st, fc, r := nodegroupFixture(t, model.EKSNodegroupSpec{Name: "game", DesiredSize: 1})
+	r.Clusters = fc
+	out, err := r.Reconcile(context.Background(), get(t, st, "dev/game"))
+	if err != nil || out.Phase != store.PhasePending {
+		t.Errorf("out = %+v, %v; want pending until the cluster is active", out, err)
+	}
+}
+
+func TestNodegroupScales(t *testing.T) {
+	st, fc, r := nodegroupFixture(t, model.EKSNodegroupSpec{
+		Name: "game", MinSize: 0, MaxSize: 3, DesiredSize: 2,
+		Labels: map[string]string{"role": "game"},
+		Taints: []model.Taint{{Key: "agones.dev/gameservers", Value: "true", Effect: "NO_EXECUTE"}},
+		UDP:    &model.NodePorts{Start: 7000, Count: 100, HostStart: 17000},
+	})
+	r.Clusters = fc
+	ctx := context.Background()
+	fc.Create(ctx, runtime.ClusterSpec{Name: "t-dev"})
+	st.UpdateStatus(model.KindEKSCluster, "dev", store.StatusUpdate{Phase: store.PhaseActive})
+
+	out, err := r.Reconcile(ctx, get(t, st, "dev/game"))
+	if err != nil || out.Phase != "" && out.Phase != store.PhaseActive {
+		t.Fatalf("out = %+v, %v", out, err)
+	}
+	c := fc.Cluster("t-dev")
+	if len(c.Nodes) != 2 {
+		t.Fatalf("nodes = %v", c.Nodes)
+	}
+	n1 := c.Nodes["t-dev-game-1"]
+	if n1 == nil {
+		t.Fatalf("no node t-dev-game-1 in %v", c.Nodes)
+	}
+	if n1.Spec.KubeLabels[model.KubeLabelNodegroup] != "game" || n1.Spec.KubeLabels["role"] != "game" ||
+		n1.Spec.KubeLabels[model.KubeLabelHostPortOffset] != "10100" {
+		t.Errorf("kube labels = %v", n1.Spec.KubeLabels)
+	}
+	if len(n1.Spec.Taints) != 1 || n1.Spec.Taints[0] != "agones.dev/gameservers=true:NoExecute" {
+		t.Errorf("taints = %v", n1.Spec.Taints)
+	}
+	if p := n1.Spec.Ports; len(p) != 1 || p[0] != (runtime.PortRange{HostStart: 17100, ContainerStart: 7000, Count: 100, Protocol: "udp"}) {
+		t.Errorf("ports = %+v", p)
+	}
+	if n1.Spec.Image != model.K3sImages["1.33"] {
+		t.Errorf("image = %s", n1.Spec.Image)
+	}
+
+	// A dead node is restarted.
+	fc.StopNode("t-dev-game-0")
+	if _, err := r.Reconcile(ctx, get(t, st, "dev/game")); err != nil {
+		t.Fatal(err)
+	}
+	if !c.Nodes["t-dev-game-0"].Running {
+		t.Error("stopped node not restarted")
+	}
+
+	// Scale down to 1: the highest index goes, with its Node object.
+	var spec model.EKSNodegroupSpec
+	get(t, st, "dev/game").DecodeSpec(&spec)
+	spec.DesiredSize = 1
+	st.UpdateSpec(model.KindEKSNodegroup, "dev/game", spec)
+	if _, err := r.Reconcile(ctx, get(t, st, "dev/game")); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := c.Nodes["t-dev-game-1"]; ok || len(c.Nodes) != 1 {
+		t.Errorf("nodes after scale down = %v", c.Nodes)
+	}
+	nodes, _ := c.Kube.CoreV1().Nodes().List(ctx, metav1.ListOptions{})
+	if len(nodes.Items) != 1 || nodes.Items[0].Name != "t-dev-game-0" {
+		t.Errorf("Node objects = %v", nodes.Items)
+	}
+
+	if err := r.Finalize(ctx, get(t, st, "dev/game")); err != nil {
+		t.Fatal(err)
+	}
+	nodes, _ = c.Kube.CoreV1().Nodes().List(ctx, metav1.ListOptions{})
+	if len(c.Nodes) != 0 || len(nodes.Items) != 0 {
+		t.Errorf("after finalize: %d nodes, %d Node objects", len(c.Nodes), len(nodes.Items))
+	}
+}
+
+func TestNodegroupFinalizeWithoutCluster(t *testing.T) {
+	st, fc, r := nodegroupFixture(t, model.EKSNodegroupSpec{Name: "game", DesiredSize: 1})
+	r.Clusters = fc
+	if err := r.Finalize(context.Background(), get(t, st, "dev/game")); err != nil {
+		t.Errorf("finalize with the cluster gone: %v", err)
+	}
+}

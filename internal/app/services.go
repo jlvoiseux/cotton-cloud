@@ -23,11 +23,11 @@ func regionalServices(cfg Config) *regional.Set {
 				ContainerPort: 8333,
 				// The Mac goes through the S3 proxy on cfg.S3Port; the
 				// store's own port is an implementation detail.
-				HostPort: 0,
-				Hostname:      "s3.cotton.internal",
-				ProbePath:     "/healthz",
-				Mounts:        []string{s3Volume + ":/data"},
-				Volumes:       []string{s3Volume},
+				HostPort:  0,
+				Hostname:  "s3.cotton.internal",
+				ProbePath: "/healthz",
+				Mounts:    []string{s3Volume + ":/data"},
+				Volumes:   []string{s3Volume},
 			},
 		},
 	}

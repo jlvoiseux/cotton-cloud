@@ -30,3 +30,42 @@ setting it needs is path-style S3 addressing (`s3_use_path_style`, and
 Every Docker object carries `cotton.cloud/instance=<name>` and is named after the
 instance (`cotton-s3`). A test instance (`cottone2e`) runs next to a developer's without
 touching it, and `cotton reset` only removes its own instance's objects.
+
+## EKS: tokens, versions, the control plane
+
+- **Tokens.** Every k3s API server is started with a webhook token authenticator (a
+  kubeconfig written into the server node) that calls `/_cotton/eks/authenticate` on
+  the host through `host.k3d.internal`. Cotton Cloud checks that the token is a well-formed
+  `aws_eks_cluster_auth` token (a presigned `GetCallerIdentity` URL that signs the
+  `x-k8s-aws-id` header) and maps it to `kubernetes-admin` in `system:masters`. Access
+  entries and IAM are not modelled: every caller is a cluster admin.
+- **Versions.** EKS versions 1.31 to 1.34 map to pinned k3s images
+  (`model.K3sImages`). Any other version is refused. Node groups run the cluster's
+  version: a different one, and version upgrades, are not implemented.
+- **Control plane.** The k3s server is tainted `node-role.kubernetes.io/control-plane:NoSchedule`
+  and Traefik is disabled, so, as on EKS, pods run only on node groups and there is no
+  ingress controller until one is installed.
+
+## Node groups: k3d agents, UDP ranges from tags
+
+- Node *i* of a group is the k3d agent `<instance>-<cluster>-<group>-<i>` (also the
+  Kubernetes node name). Scaling keeps nodes 0 to desired-1: scaling down removes the
+  highest indices and deletes their Node objects, which k3s would otherwise keep.
+- Agents carry `eks.amazonaws.com/nodegroup` and `eks.amazonaws.com/capacityType`, plus the
+  group's labels and taints. Labels and taints are fixed when a node registers, so
+  changing them on a group is not implemented: replace the group.
+- Ports are fixed when a node is created, so a group's UDP range is part of its
+  configuration. It comes from tags read at creation: `cotton.cloud/udp-ports`
+  (`7000-7099`, Agones's port range) and optionally `cotton.cloud/udp-host-port` (the first
+  host port, default the start of the range). Node *i* publishes the range at
+  `udp-host-port + i*size` on the Mac's 127.0.0.1, and carries the label
+  `cotton.cloud/host-port-offset`. Tags rather than node labels, so Kubernetes never sees
+  the setting. Groups whose host ranges, at their max size, could overlap are refused
+  when created or rescaled.
+- Instance types, AMI types and disk sizes are recorded, not enforced.
+
+## Not modelled
+
+Egress routing (route tables, gateways, NAT), security groups and launch templates.
+Describe calls return synthesized defaults where the provider reads them. Writes return
+`CottonCloudNotImplemented`.
