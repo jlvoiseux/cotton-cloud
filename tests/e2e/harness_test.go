@@ -7,6 +7,7 @@ package e2e
 import (
 	"context"
 	"fmt"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -43,6 +44,10 @@ func start(t *testing.T) *harness {
 		AccountID: "123456789012",
 		LogLevel:  "info",
 		S3Port:    0,
+		// A free port, so a developer instance on 4568 is left alone. Not 0:
+		// Docker Desktop publishes a random port under another number inside
+		// its VM, where docker push runs.
+		RegistryPort: freePort(t),
 	}
 	if err := app.Reset(context.Background(), cfg, true); err != nil {
 		t.Fatalf("reset before: %v", err)
@@ -200,3 +205,12 @@ func (h *harness) managedObjects(kinds ...string) []string {
 	return left
 }
 
+func freePort(t *testing.T) int {
+	t.Helper()
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	return l.Addr().(*net.TCPAddr).Port
+}

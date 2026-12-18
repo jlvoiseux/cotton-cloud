@@ -5,11 +5,13 @@ import "github.com/jlvoiseux/cotton_cloud/internal/regional"
 // Images are pinned; every one was checked on arm64 (docs/spikes.md).
 const (
 	imageSeaweedFS = "chrislusf/seaweedfs:4.03"
+	imageRegistry  = "registry:2.8.3"
 )
 
 // regionalServices defines the services every VPC shares.
 func regionalServices(cfg Config) *regional.Set {
 	s3Volume := cfg.Instance + "-s3-data"
+	ecrVolume := cfg.Instance + "-ecr-data"
 	return &regional.Set{
 		Instance: cfg.Instance,
 		Services: map[string]regional.Service{
@@ -29,6 +31,22 @@ func regionalServices(cfg Config) *regional.Set {
 				Mounts:    []string{s3Volume + ":/data"},
 				Volumes:   []string{s3Volume},
 			},
+			"ecr": {
+				Name:  "ecr",
+				Image: imageRegistry,
+				// No authentication: ECR tokens are accepted as any
+				// credentials would be. Deletes are enabled for
+				// BatchDeleteImage and forced repository deletes.
+				Env:           []string{"REGISTRY_STORAGE_DELETE_ENABLED=true"},
+				ContainerPort: 5000,
+				HostPort:      cfg.RegistryPort,
+				Hostname:      registryHostname,
+				ProbePath:     "/v2/",
+				Mounts:        []string{ecrVolume + ":/var/lib/registry"},
+				Volumes:       []string{ecrVolume},
+			},
 		},
 	}
 }
+
+const registryHostname = "registry.cotton.internal"

@@ -19,6 +19,11 @@ type Config struct {
 	AccountID string
 	LogLevel  string
 	S3Port    int // S3 store on the Mac (0 picks a free port)
+	// RegistryPort is ECR's registry on the Mac. Repository URIs and every
+	// cluster's mirror config name it, so it must stay fixed. 0 picks a
+	// random port, which docker push cannot reach on Docker Desktop (the
+	// port differs inside its VM): for tests of the API only.
+	RegistryPort int
 }
 
 // ParseFlags reads flags, with COTTON_<FLAG> environment variables as
@@ -34,6 +39,7 @@ func ParseFlags(name string, args []string) (Config, error) {
 	fs.StringVar(&c.AccountID, "account-id", env("ACCOUNT_ID", "123456789012"), "AWS account ID")
 	fs.StringVar(&c.LogLevel, "log-level", env("LOG_LEVEL", "info"), "debug, info, warn or error")
 	fs.IntVar(&c.S3Port, "s3-port", envInt("S3_PORT", 4567), "S3 store port on the Mac")
+	fs.IntVar(&c.RegistryPort, "registry-port", envInt("REGISTRY_PORT", 4568), "ECR registry port on the Mac")
 	if err := fs.Parse(args); err != nil {
 		return c, err
 	}

@@ -25,8 +25,9 @@ type ClusterReconciler struct {
 	Clusters runtime.Clusters
 	// WebhookURL is the token webhook as seen from a cluster node.
 	WebhookURL string
-	// Registries is the k3s registries.yaml every cluster is created with.
-	Registries func() string
+	// Registries returns the k3s registries.yaml every cluster is created
+	// with, or false while the registry it names is not up.
+	Registries func() (string, bool)
 }
 
 var _ reconcile.Reconciler = (*ClusterReconciler)(nil)
@@ -49,7 +50,14 @@ func (r *ClusterReconciler) Reconcile(ctx context.Context, o *store.Object) (rec
 		return reconcile.Outcome{}, err
 	}
 	if info == nil {
-		if err := r.create(ctx, name, spec); err != nil {
+		var registries string
+		if r.Registries != nil {
+			var ok bool
+			if registries, ok = r.Registries(); !ok {
+				return reconcile.Outcome{Phase: store.PhasePending, RequeueAfter: reconcile.DefaultPoll}, nil
+			}
+		}
+		if err := r.create(ctx, name, spec, registries); err != nil {
 			return reconcile.Outcome{}, err
 		}
 	} else if !info.Running {
@@ -71,7 +79,7 @@ func (r *ClusterReconciler) Reconcile(ctx context.Context, o *store.Object) (rec
 	}}, nil
 }
 
-func (r *ClusterReconciler) create(ctx context.Context, name string, spec model.EKSClusterSpec) error {
+func (r *ClusterReconciler) create(ctx context.Context, name string, spec model.EKSClusterSpec, registries string) error {
 	image, err := model.K3sImage(spec.Version)
 	if err != nil {
 		return err
@@ -98,9 +106,7 @@ func (r *ClusterReconciler) create(ctx context.Context, name string, spec model.
 		Labels:     runtime.ManagedLabels(r.Instance, model.KindEKSCluster, strings.TrimPrefix(name, r.Instance+"-")),
 		ServerArgs: args,
 		Files:      []runtime.File{{Path: webhookConfigPath, Content: webhookKubeconfig(r.WebhookURL)}},
-	}
-	if r.Registries != nil {
-		cs.Registries = r.Registries()
+		Registries: registries,
 	}
 	return r.Clusters.Create(ctx, cs)
 }

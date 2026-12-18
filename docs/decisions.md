@@ -64,6 +64,26 @@ touching it, and `cotton reset` only removes its own instance's objects.
   when created or rescaled.
 - Instance types, AMI types and disk sizes are recorded, not enforced.
 
+## ECR: one registry, named by its address on the Mac
+
+- Repositories are records; images live in one regional `registry:2` container
+  (`registry.cotton.internal:5000` on every VPC network, port 4568 on the Mac). Cotton
+  Cloud reads and deletes images through the registry's API for `DescribeImages`,
+  `ListImages`, `BatchDeleteImage` and forced deletes; blobs stay until the registry's
+  garbage collection runs.
+- `repositoryUri` is `127.0.0.1:4568/<name>`, not the AWS hostname, so the same
+  reference works for `docker push` on the Mac and in pod specs. Not `localhost`:
+  Docker resolves it to `::1`, where the port is not published. Docker treats
+  127.0.0.0/8 as an insecure registry, so no TLS is needed.
+- Every cluster is created with a registries.yaml that mirrors both
+  `127.0.0.1:4568` and `<account>.dkr.ecr.<region>.amazonaws.com` to the registry on its
+  VPC network; clusters wait for the registry before they are created. The port must
+  stay fixed: a cluster keeps the mirror it was created with. On Docker Desktop a
+  randomly published port has another number inside the VM, where `docker push` runs,
+  so the e2e tests pick a free port instead of 0.
+- The registry has no authentication: `GetAuthorizationToken` returns a token any
+  `docker login` accepts. Lifecycle and repository policies are kept, not applied.
+
 ## Not modelled
 
 Egress routing (route tables, gateways, NAT), security groups and launch templates.

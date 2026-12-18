@@ -14,6 +14,7 @@ import (
 
 	"github.com/jlvoiseux/cotton_cloud/internal/aws"
 	"github.com/jlvoiseux/cotton_cloud/internal/aws/ec2"
+	"github.com/jlvoiseux/cotton_cloud/internal/aws/ecr"
 	awseks "github.com/jlvoiseux/cotton_cloud/internal/aws/eks"
 	"github.com/jlvoiseux/cotton_cloud/internal/aws/iam"
 	"github.com/jlvoiseux/cotton_cloud/internal/aws/s3control"
@@ -22,6 +23,7 @@ import (
 	"github.com/jlvoiseux/cotton_cloud/internal/model"
 	"github.com/jlvoiseux/cotton_cloud/internal/reconcile"
 	"github.com/jlvoiseux/cotton_cloud/internal/regional"
+	"github.com/jlvoiseux/cotton_cloud/internal/registry"
 	"github.com/jlvoiseux/cotton_cloud/internal/runtime"
 	"github.com/jlvoiseux/cotton_cloud/internal/s3proxy"
 	"github.com/jlvoiseux/cotton_cloud/internal/server"
@@ -68,7 +70,7 @@ func New(cfg Config) (*App, error) {
 		Clusters: runtime.NewClusters(),
 		Regional: regionalServices(cfg),
 	}
-	a.clusterReconciler = &eks.ClusterReconciler{Instance: cfg.Instance, Store: st, Clusters: a.Clusters}
+	a.clusterReconciler = &eks.ClusterReconciler{Instance: cfg.Instance, Store: st, Clusters: a.Clusters, Registries: a.registriesConfig}
 	a.Manager.Register(regional.Kind, &regional.Reconciler{Set: a.Regional, Docker: docker})
 	a.Manager.Register(model.KindVPC, &vpc.Reconciler{Instance: cfg.Instance, Docker: docker, Regional: a.Regional})
 	a.Manager.Register(model.KindEKSCluster, a.clusterReconciler)
@@ -78,6 +80,11 @@ func New(cfg Config) (*App, error) {
 	a.Facade.AddQuery(ec2.New(id, st))
 	a.Facade.AddQuery(iam.New(id, st))
 	a.Facade.AddRest(awseks.New(id, st))
+	reg := registry.New(func() string {
+		ep, _ := regional.Endpoint(a.Store, "ecr")
+		return ep.HostEndpoint
+	})
+	a.Facade.AddJSON(ecr.New(id, st, reg, a.registryHost))
 	a.Facade.HandleInternal("POST /_cotton/eks/authenticate", eks.WebhookHandler(cfg.AccountID))
 	a.Facade.SetS3Control(s3control.New(st))
 	a.Facade.HandleInternal("GET /_cotton/endpoints", http.HandlerFunc(a.serveEndpoints))
@@ -161,4 +168,34 @@ func portOf(addr string) string {
 		}
 	}
 	return addr
+}
+
+// registryHost is the registry as repository URIs name it: 127.0.0.1 and
+// its port on the Mac. Not localhost: Docker resolves it to ::1, where the
+// port is not published. 127.0.0.0/8 is an insecure registry to Docker by
+// default, so pushes need no TLS. "" until the registry is up, when its
+// port is picked at random.
+func (a *App) registryHost() string {
+	if ep, ok := regional.Endpoint(a.Store, "ecr"); ok {
+		return "127.0.0.1:" + registry.Port(ep.HostEndpoint)
+	}
+	if a.Config.RegistryPort != 0 {
+		return fmt.Sprintf("127.0.0.1:%d", a.Config.RegistryPort)
+	}
+	return ""
+}
+
+// registriesConfig is the k3s registries.yaml of every cluster: images
+// named after the registry on the Mac, or after the account's ECR
+// hostname, are pulled from the registry on the VPC network. False until
+// the registry is up.
+func (a *App) registriesConfig() (string, bool) {
+	host := a.registryHost()
+	if _, ok := regional.Endpoint(a.Store, "ecr"); !ok || host == "" {
+		return "", false
+	}
+	endpoint := fmt.Sprintf("http://%s:5000", registryHostname)
+	ecrHost := fmt.Sprintf("%s.dkr.ecr.%s.amazonaws.com", a.Config.AccountID, a.Config.Region)
+	return fmt.Sprintf("mirrors:\n  %q:\n    endpoint:\n      - %q\n  %q:\n    endpoint:\n      - %q\n",
+		host, endpoint, ecrHost, endpoint), true
 }
