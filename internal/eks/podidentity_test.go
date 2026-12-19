@@ -51,7 +51,7 @@ func TestPodIdentityWebhook(t *testing.T) {
 	h := PodIdentityWebhook(st, func() *PodIdentityConfig { return testPodIdentity })
 
 	pod := corev1.Pod{Spec: corev1.PodSpec{ServiceAccountName: "horde-server",
-		Containers: []corev1.Container{{Name: "server", Env: []corev1.EnvVar{{Name: "AWS_REGION", Value: "eu-west-1"}}}, {Name: "sidecar"}},
+		Containers:     []corev1.Container{{Name: "server", Env: []corev1.EnvVar{{Name: "AWS_REGION", Value: "eu-west-1"}}}, {Name: "sidecar"}},
 		InitContainers: []corev1.Container{{Name: "init"}}}}
 	resp := admit(t, h, "horde", pod)
 	var ops []patchOp
