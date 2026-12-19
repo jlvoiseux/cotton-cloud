@@ -34,5 +34,4 @@ other AWS names are trademarks of Amazon.com, Inc. or its affiliates. Kubernetes
 Prometheus, OpenTofu, Valkey and k3s are trademarks of The Linux Foundation. Docker,
 MongoDB, PostgreSQL, Redis, Grafana, Loki, Alloy, Terraform, Agones, Traefik,
 SeaweedFS, Horde, Perforce, Mac and macOS, and the other product names are trademarks
-of their respective owners. They are used only
-to say which APIs and software Cotton Cloud is compatible with or runs.
+of their respective owners. They are used only to say which APIs and software Cotton Cloud is compatible with or runs.
