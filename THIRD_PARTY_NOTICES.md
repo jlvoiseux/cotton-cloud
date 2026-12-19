@@ -8,9 +8,13 @@ licenses:
 |---|---|---|
 | `internal/console/static/htmx.min.js` | [htmx](https://htmx.org) 2.0.11 | Zero-Clause BSD |
 | `internal/console/static/sse.js` | [htmx SSE extension](https://github.com/bigskysoftware/htmx-extensions) 2.2.4 | Zero-Clause BSD |
-| `internal/autoscaler/protos/externalgrpc.proto` and the Go code generated from it | [Kubernetes cluster autoscaler](https://github.com/kubernetes/autoscaler), `cluster-autoscaler-1.34.1`, modified as described in that directory's README | Apache License 2.0, Copyright 2022 The Kubernetes Authors |
+| `internal/autoscaler/protos/externalgrpc.proto` and the Go code generated from it | [Kubernetes cluster autoscaler](https://github.com/kubernetes/autoscaler), `cluster-autoscaler-1.34.1`, modified as described in that directory's README | Apache License 2.0 (text in `internal/autoscaler/protos/LICENSE`), Copyright 2022 The Kubernetes Authors |
 
-Go dependencies are listed in `go.mod` and keep their own licenses.
+Go dependencies are listed in `go.mod` and keep their own licenses. All of them are
+permissive (Apache 2.0, MIT, BSD, ISC). The repository ships source only; a binary
+distribution of `cotton` must include those licenses and the NOTICE files of the
+dependencies that have one (among them the AWS SDK for Go v2, Docker, gRPC and the
+Prometheus client).
 
 ## Software Cotton Cloud runs but does not include
 

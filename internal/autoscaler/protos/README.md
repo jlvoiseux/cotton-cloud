@@ -14,5 +14,5 @@ v1.5.1:
     protoc --go_out=. --go_opt=paths=source_relative       --go-grpc_out=. --go-grpc_opt=paths=source_relative externalgrpc.proto
 
 Copyright 2022 The Kubernetes Authors, licensed under the Apache License,
-Version 2.0 (see the headers of the files). Cotton Cloud serves this
+Version 2.0 (text in [LICENSE](LICENSE)). Cotton Cloud serves this
 protocol so the upstream cluster autoscaler can scale its node groups.
