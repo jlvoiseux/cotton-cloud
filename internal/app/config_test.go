@@ -29,3 +29,17 @@ func TestListenIsLoopback(t *testing.T) {
 		}
 	}
 }
+
+func TestHeadlampPort(t *testing.T) {
+	c, err := ParseFlags("serve", nil)
+	if err != nil || c.HeadlampPort != 4573 {
+		t.Errorf("default: %d %v", c.HeadlampPort, err)
+	}
+	t.Setenv("COTTON_HEADLAMP_PORT", "-1")
+	if c, err = ParseFlags("serve", nil); err != nil || c.HeadlampPort != -1 {
+		t.Errorf("COTTON_HEADLAMP_PORT=-1: %d %v", c.HeadlampPort, err)
+	}
+	if c, err = ParseFlags("serve", []string{"-headlamp-port", "14573"}); err != nil || c.HeadlampPort != 14573 {
+		t.Errorf("-headlamp-port: %d %v", c.HeadlampPort, err)
+	}
+}

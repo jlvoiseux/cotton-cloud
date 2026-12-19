@@ -3,6 +3,7 @@ package app
 import (
 	"path/filepath"
 
+	"github.com/jlvoiseux/cotton-cloud/internal/headlamp"
 	"github.com/jlvoiseux/cotton-cloud/internal/model"
 	"github.com/jlvoiseux/cotton-cloud/internal/observability"
 	"github.com/jlvoiseux/cotton-cloud/internal/regional"
@@ -73,6 +74,14 @@ func regionalServices(cfg Config) *regional.Set {
 		}
 	}
 	return set
+}
+
+// headlampService is Headlamp, nil when it is off.
+func headlampService(cfg Config) *headlamp.Headlamp {
+	if cfg.HeadlampPort < 0 {
+		return nil
+	}
+	return &headlamp.Headlamp{Instance: cfg.Instance, Dir: filepath.Join(cfg.DataDir, "headlamp")}
 }
 
 // mirror is an upstream registry the clusters pull through a cache.

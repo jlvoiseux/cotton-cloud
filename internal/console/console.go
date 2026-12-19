@@ -39,6 +39,8 @@ type Deps struct {
 	// once the servers listen.
 	APIURL func() string
 	S3URL  func() string
+	// HeadlampURL is Headlamp on the Mac, "" when it is off. May be nil.
+	HeadlampURL func() string
 	// Observability is true when the monitoring stack runs.
 	Observability bool
 	// Usage measures the budget lines; Orphans finds orphaned storage.

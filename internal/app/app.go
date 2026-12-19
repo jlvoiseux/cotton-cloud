@@ -29,6 +29,7 @@ import (
 	"github.com/jlvoiseux/cotton-cloud/internal/dns"
 	"github.com/jlvoiseux/cotton-cloud/internal/eks"
 	"github.com/jlvoiseux/cotton-cloud/internal/environments"
+	"github.com/jlvoiseux/cotton-cloud/internal/headlamp"
 	"github.com/jlvoiseux/cotton-cloud/internal/metrics"
 	"github.com/jlvoiseux/cotton-cloud/internal/model"
 	"github.com/jlvoiseux/cotton-cloud/internal/observability"
@@ -50,18 +51,21 @@ type App struct {
 	// Autoscalers serve the cluster autoscaler's provider, per cluster.
 	Autoscalers *autoscaler.Listeners
 
-	Config   Config
-	Store    *store.Store
-	Manager  *reconcile.Manager
-	Facade   *aws.Facade
-	Server   *server.Server
-	S3Proxy  *server.Server
-	Console  *server.Server // nil when off
-	Webhooks *server.Server // admission webhooks, over TLS
-	Docker   runtime.Docker
-	Clusters runtime.Clusters
-	Regional *regional.Set
-	Stack    *observability.Stack
+	Config  Config
+	Store   *store.Store
+	Manager *reconcile.Manager
+	Facade  *aws.Facade
+	Server  *server.Server
+	S3Proxy *server.Server
+	Console *server.Server // nil when off
+	// HeadlampProxy serves Headlamp on the Mac; nil when it is off.
+	HeadlampProxy *server.Server
+	Webhooks      *server.Server // admission webhooks, over TLS
+	Docker        runtime.Docker
+	Clusters      runtime.Clusters
+	Regional      *regional.Set
+	Stack         *observability.Stack
+	headlamp      *headlamp.Headlamp // nil when off
 
 	Usage   *usage.Sampler
 	Orphans *usage.Orphans
@@ -213,11 +217,19 @@ func New(cfg Config) (a *App, err error) {
 		st, _ := regional.Endpoint(a.Store, "s3")
 		return st.Extra["filer"]
 	})))
+	if a.headlamp = headlampService(cfg); a.headlamp != nil {
+		a.Regional.Services["headlamp"] = a.headlamp.Service()
+		a.HeadlampProxy = server.New(fmt.Sprintf("127.0.0.1:%d", cfg.HeadlampPort), server.Local(headlamp.Proxy(func() (string, bool) {
+			ep, ok := regional.Endpoint(a.Store, "headlamp")
+			return ep.HostEndpoint, ok
+		})))
+	}
 	if cfg.ConsolePort >= 0 {
 		c, err := console.New(console.Deps{
 			Instance: cfg.Instance, Region: cfg.Region, Store: st,
 			APIURL:        func() string { return "http://127.0.0.1:" + portOf(a.Server.Addr()) },
 			S3URL:         func() string { return "http://127.0.0.1:" + portOf(a.S3Proxy.Addr()) },
+			HeadlampURL:   a.headlampURL,
 			Observability: cfg.Observability,
 			Usage:         a.Usage, Orphans: a.Orphans,
 			SetEnvironment: func(env string, stopped bool) error {
@@ -262,6 +274,20 @@ func (a *App) Run(ctx context.Context) error {
 	}
 	if err := a.Webhooks.Start(); err != nil {
 		return err
+	}
+	if a.HeadlampProxy != nil {
+		if err := a.HeadlampProxy.Start(); err != nil {
+			return err
+		}
+		// The kubeconfig is mounted: it must exist before the container.
+		if err := a.headlamp.Sync(a.Store); err != nil {
+			return fmt.Errorf("headlamp kubeconfig: %w", err)
+		}
+		a.every(ctx, 5*time.Second, func(context.Context) {
+			if err := a.headlamp.Sync(a.Store); err != nil {
+				slog.Warn("headlamp kubeconfig", "error", err)
+			}
+		})
 	}
 	if err := a.DNS.Start(); err != nil {
 		return err
@@ -317,6 +343,9 @@ func (a *App) Run(ctx context.Context) error {
 	if a.Console != nil {
 		log = append(log, "console", "http://"+a.Console.Addr())
 	}
+	if u := a.headlampURL(); u != "" {
+		log = append(log, "headlamp", u)
+	}
 	slog.Info("cotton cloud ready", log...)
 	<-ctx.Done()
 	return nil
@@ -333,6 +362,17 @@ func (a *App) shutdown() {
 	if a.Console != nil {
 		a.Console.Shutdown(ctx)
 	}
+	if a.HeadlampProxy != nil {
+		a.HeadlampProxy.Shutdown(ctx)
+	}
+}
+
+// headlampURL is Headlamp on the Mac, "" when it is off.
+func (a *App) headlampURL() string {
+	if a.HeadlampProxy == nil {
+		return ""
+	}
+	return "http://127.0.0.1:" + portOf(a.HeadlampProxy.Addr())
 }
 
 // spawn runs fn in the background; Run waits for it before it returns.
@@ -393,6 +433,11 @@ func (a *App) Endpoints() Endpoints {
 	if s3, ok := e.Services["s3"]; ok {
 		s3.Host = "http://localhost:" + portOf(a.S3Proxy.Addr())
 		e.Services["s3"] = s3
+	}
+	// The Mac goes through Headlamp's proxy, not the container's port.
+	if hl, ok := e.Services["headlamp"]; ok {
+		hl.Host = a.headlampURL()
+		e.Services["headlamp"] = hl
 	}
 	return e
 }

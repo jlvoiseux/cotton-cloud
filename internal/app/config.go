@@ -51,6 +51,9 @@ type Config struct {
 	// WebhookPort serves Kubernetes admission webhooks over TLS (0 picks
 	// a free port).
 	WebhookPort int
+	// HeadlampPort serves Headlamp, the Kubernetes web UI, on the Mac
+	// (0 picks a free port, -1 turns it off).
+	HeadlampPort int
 	// DNSPort serves the Route 53 zones on the Mac's loopback, UDP and
 	// TCP (0 picks a free port).
 	DNSPort int
@@ -105,6 +108,7 @@ func ParseFlags(name string, args []string) (Config, error) {
 	fs.StringVar(&c.ServerMemory, "server-memory", env("SERVER_MEMORY", "2g"), "memory cap of each cluster's control plane node")
 	fs.IntVar(&c.DNSPort, "dns-port", envInt("DNS_PORT", 4572), "DNS port on the Mac for the Route 53 zones (UDP and TCP)")
 	fs.IntVar(&c.WebhookPort, "webhook-port", envInt("WEBHOOK_PORT", 4571), "admission webhook (TLS) port on the Mac")
+	fs.IntVar(&c.HeadlampPort, "headlamp-port", envInt("HEADLAMP_PORT", 4573), "Headlamp (Kubernetes web UI) port on the Mac (-1: off)")
 	fs.BoolVar(&c.Mirror, "mirror", env("MIRROR", "true") == "true", "cache public images pulled by cluster nodes")
 	minMem := fs.String("min-vm-memory", env("MIN_VM_MEMORY", "32Gi"), "Docker VM memory below which a warning is shown")
 	minDisk := fs.String("min-vm-disk", env("MIN_VM_DISK", "300Gi"), "Docker VM disk below which a warning is shown")
