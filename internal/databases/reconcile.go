@@ -1,0 +1,122 @@
+package databases
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/jlvoiseux/cotton_cloud/internal/model"
+	"github.com/jlvoiseux/cotton_cloud/internal/reconcile"
+	"github.com/jlvoiseux/cotton_cloud/internal/runtime"
+	"github.com/jlvoiseux/cotton_cloud/internal/store"
+)
+
+// Desired is a database container: which VPC, which service's hostnames
+// (rds, docdb, cache) and which engine.
+type Desired struct {
+	VPCID   string
+	Service string
+	Engine  Engine
+}
+
+// Reconciler runs one kind of database. Desired reads an object's spec.
+type Reconciler struct {
+	Instance string
+	Store    *store.Store
+	Docker   runtime.Docker
+	Desired  func(o *store.Object) (Desired, error)
+}
+
+var _ reconcile.Reconciler = (*Reconciler)(nil)
+
+func (r *Reconciler) Reconcile(ctx context.Context, o *store.Object) (reconcile.Outcome, error) {
+	d, err := r.Desired(o)
+	if err != nil {
+		return reconcile.Outcome{}, err
+	}
+	vpc, err := r.Store.Get(model.KindVPC, d.VPCID)
+	if err != nil {
+		return reconcile.Outcome{}, fmt.Errorf("VPC %s: %w", d.VPCID, err)
+	}
+	if vpc.Phase != store.PhaseActive {
+		return reconcile.Outcome{Phase: store.PhasePending, RequeueAfter: reconcile.DefaultPoll}, nil
+	}
+	name := model.DBContainerName(r.Instance, d.Service, o.ID)
+	address := model.DBAddress(o.ID, d.Service)
+	c, err := r.Docker.EnsureContainer(ctx, runtime.ContainerSpec{
+		Name:    name,
+		Image:   d.Engine.Image,
+		Cmd:     d.Engine.Cmd,
+		Env:     d.Engine.Env,
+		Labels:  runtime.ManagedLabels(r.Instance, o.Kind, o.ID),
+		Network: model.VPCNetworkName(r.Instance, d.VPCID),
+		Aliases: []string{address},
+		Ports:   []runtime.Port{{ContainerPort: d.Engine.Port}},
+		Mounts:  []string{volume(name) + ":" + d.Engine.DataPath},
+	})
+	if err != nil {
+		return reconcile.Outcome{}, err
+	}
+	status := model.DBStatus{Container: name, Address: address, Port: d.Engine.Port, HostPort: c.HostPort(d.Engine.Port, "tcp")}
+	code, out, err := r.Docker.Exec(ctx, name, d.Engine.Ready)
+	if err != nil || code != 0 || !strings.Contains(out, d.Engine.ReadyOutput) {
+		return reconcile.Outcome{Phase: store.PhasePending, Status: status, RequeueAfter: 2 * time.Second}, nil
+	}
+	return reconcile.Outcome{Status: status}, nil
+}
+
+// Finalize removes the container and its data, as deleting a database
+// without a final snapshot does.
+func (r *Reconciler) Finalize(ctx context.Context, o *store.Object) error {
+	d, err := r.Desired(o)
+	if err != nil {
+		return err
+	}
+	name := model.DBContainerName(r.Instance, d.Service, o.ID)
+	if err := r.Docker.RemoveContainer(ctx, name); err != nil {
+		return err
+	}
+	return r.Docker.RemoveVolume(ctx, volume(name))
+}
+
+func volume(container string) string { return container + "-data" }
+
+// MemberReconciler follows a parent database: DocumentDB instances are
+// available when their cluster is, and share its endpoint.
+type MemberReconciler struct {
+	Store      *store.Store
+	ParentKind string
+	// Parent names an object's parent.
+	Parent func(o *store.Object) string
+}
+
+func (r *MemberReconciler) Reconcile(ctx context.Context, o *store.Object) (reconcile.Outcome, error) {
+	parent, err := r.Store.Get(r.ParentKind, r.Parent(o))
+	if err != nil {
+		return reconcile.Outcome{}, err
+	}
+	if parent.Phase != store.PhaseActive {
+		return reconcile.Outcome{Phase: store.PhasePending, RequeueAfter: reconcile.DefaultPoll}, nil
+	}
+	var status model.DBStatus
+	parent.DecodeStatus(&status)
+	return reconcile.Outcome{Status: status}, nil
+}
+
+func (r *MemberReconciler) Finalize(ctx context.Context, o *store.Object) error { return nil }
+
+// Choose sends each object to one of several reconcilers, for a kind
+// whose objects are realized in different ways (RDS instances: Postgres
+// containers, DocumentDB members).
+type Choose struct {
+	Pick func(o *store.Object) reconcile.Reconciler
+}
+
+func (c Choose) Reconcile(ctx context.Context, o *store.Object) (reconcile.Outcome, error) {
+	return c.Pick(o).Reconcile(ctx, o)
+}
+
+func (c Choose) Finalize(ctx context.Context, o *store.Object) error {
+	return c.Pick(o).Finalize(ctx, o)
+}

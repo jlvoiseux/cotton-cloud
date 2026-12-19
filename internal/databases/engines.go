@@ -1,0 +1,117 @@
+// Package databases runs managed databases as containers on their VPC's
+// Docker network: RDS Postgres, DocumentDB (MongoDB) and ElastiCache
+// (Valkey). The engines do the work; Cotton Cloud only starts them, waits
+// for them to answer, and reports their endpoints.
+package databases
+
+import (
+	"fmt"
+	"strconv"
+	"strings"
+)
+
+// Engine is how to run one database engine.
+type Engine struct {
+	Image    string
+	Cmd      []string
+	Env      []string
+	Port     int    // in the container, also the reported endpoint port
+	DataPath string // mounted from the database's volume
+	// Ready runs in the container; the database is available once it exits
+	// 0 (and prints ReadyOutput, if set).
+	Ready       []string
+	ReadyOutput string
+}
+
+// Images are pinned to major versions (checked on arm64, docs/spikes.md).
+var postgresMajors = map[string]bool{"14": true, "15": true, "16": true, "17": true}
+
+// DefaultPostgresVersion is reported when CreateDBInstance names none.
+const DefaultPostgresVersion = "17.6"
+
+// Postgres runs an RDS for PostgreSQL instance. version is "17" or "17.6":
+// the major version picks the image.
+func Postgres(version, user, password, dbName string, port int) (Engine, error) {
+	major, _, _ := strings.Cut(version, ".")
+	if !postgresMajors[major] {
+		return Engine{}, fmt.Errorf("unsupported postgres engine version %q (supported: 14 to 17)", version)
+	}
+	env := []string{"POSTGRES_USER=" + user, "POSTGRES_PASSWORD=" + password}
+	if dbName != "" {
+		env = append(env, "POSTGRES_DB="+dbName)
+	}
+	p := strconv.Itoa(port)
+	return Engine{
+		Image:    "postgres:" + major + "-alpine",
+		Cmd:      []string{"postgres", "-p", p},
+		Env:      env,
+		Port:     port,
+		DataPath: "/var/lib/postgresql/data",
+		// During initialization Postgres listens on its socket only, so a
+		// TCP check passes only once the real server is up.
+		Ready: []string{"pg_isready", "-h", "127.0.0.1", "-p", p, "-U", user},
+	}, nil
+}
+
+// DefaultDocDBVersion is reported when CreateDBCluster names none.
+const DefaultDocDBVersion = "5.0.0"
+
+// MongoDB runs a DocumentDB cluster. Every DocumentDB version runs on
+// MongoDB 7, a superset of the API DocumentDB emulates.
+func MongoDB(version, user, password string, port int) (Engine, error) {
+	switch major, _, _ := strings.Cut(version, "."); major {
+	case "3", "4", "5", "8":
+	default:
+		return Engine{}, fmt.Errorf("unsupported docdb engine version %q", version)
+	}
+	p := strconv.Itoa(port)
+	return Engine{
+		Image:    "mongo:7",
+		Cmd:      []string{"mongod", "--bind_ip_all", "--port", p},
+		Env:      []string{"MONGO_INITDB_ROOT_USERNAME=" + user, "MONGO_INITDB_ROOT_PASSWORD=" + password},
+		Port:     port,
+		DataPath: "/data/db",
+		// The initialization server listens on 127.0.0.1 only: ask the
+		// container's own address, which answers once the real one is up.
+		Ready:       []string{"sh", "-c", `mongosh --quiet --host "$(hostname -i)" --port ` + p + ` --eval 'db.adminCommand({ping: 1}).ok'`},
+		ReadyOutput: "1",
+	}, nil
+}
+
+// DefaultValkeyVersion and DefaultRedisVersion are reported when
+// CreateReplicationGroup names none.
+const (
+	DefaultValkeyVersion = "8.0"
+	DefaultRedisVersion  = "7.1"
+)
+
+// Valkey runs an ElastiCache replication group, for both engines: Redis OSS
+// versions run on Valkey 7.2, which is compatible with them.
+func Valkey(engine, version, authToken string, port int) (Engine, error) {
+	tag := ""
+	switch major, _, _ := strings.Cut(version, "."); {
+	case engine == "valkey" && (major == "8" || version == ""):
+		tag = "8-alpine"
+	case engine == "valkey" && major == "7":
+		tag = "7.2-alpine"
+	case engine == "redis" && (major == "6" || major == "7" || version == ""):
+		tag = "7.2-alpine"
+	default:
+		return Engine{}, fmt.Errorf("unsupported %s engine version %q", engine, version)
+	}
+	p := strconv.Itoa(port)
+	cmd := []string{"valkey-server", "--port", p, "--appendonly", "yes"}
+	ready := []string{"valkey-cli", "-p", p}
+	if authToken != "" {
+		cmd = append(cmd, "--requirepass", authToken)
+		ready = append(ready, "--no-auth-warning", "-a", authToken)
+	}
+	return Engine{
+		Image:       "valkey/valkey:" + tag,
+		Cmd:         cmd,
+		Port:        port,
+		DataPath:    "/data",
+		Ready:       append(ready, "ping"),
+		ReadyOutput: "PONG",
+	}, nil
+}

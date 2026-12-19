@@ -84,6 +84,25 @@ touching it, and `cotton reset` only removes its own instance's objects.
 - The registry has no authentication: `GetAuthorizationToken` returns a token any
   `docker login` accepts. Lifecycle and repository policies are kept, not applied.
 
+## Managed databases: one container each, on the VPC network
+
+- RDS for PostgreSQL instances, DocumentDB clusters and ElastiCache replication groups
+  each run one container (`postgres:<major>-alpine`, `mongo:7`, `valkey/valkey`) on their
+  subnet group's VPC network, with a named volume that is deleted with the database.
+  Postgres 14 to 17 are supported; every DocumentDB version runs on MongoDB 7; Redis OSS
+  6 and 7 run on Valkey 7.2, Valkey 7 and 8 on themselves. A database is available once
+  its engine answers a check run inside the container (`pg_isready`, `mongosh`,
+  `valkey-cli ping`); a TCP probe from the Mac would not do, as Docker Desktop accepts
+  connections on published ports before the container listens.
+- Endpoints are `<id>.rds|docdb|cache.cotton.internal` on the engine's port, aliases on
+  the VPC network, so pods use what AWS reports. The Mac reaches each database at a port
+  published on 127.0.0.1, listed by `cotton endpoints`.
+- DocumentDB instances and ElastiCache replicas are records served by their cluster's or
+  group's single container: reader endpoints equal writer endpoints, and failover,
+  Multi-AZ and storage settings are recorded only. Aurora, MySQL, cluster-mode Redis,
+  in-transit encryption, Secrets Manager passwords and final snapshots are not
+  implemented: delete with `skip_final_snapshot`.
+
 ## Not modelled
 
 Egress routing (route tables, gateways, NAT), security groups and launch templates.

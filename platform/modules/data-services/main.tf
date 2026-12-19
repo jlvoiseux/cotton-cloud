@@ -1,0 +1,186 @@
+# The managed data services of one environment, each optional: RDS for
+# PostgreSQL, ElastiCache (Valkey) and DocumentDB, in the environment's
+# private subnets.
+#
+# On Cotton Cloud each runs as a container on the VPC's network: pods reach
+# them at the endpoints below, the Mac through `cotton endpoints`. Security
+# groups are not modelled, so none are created here yet.
+
+terraform {
+  required_providers {
+    aws = {
+      source  = "hashicorp/aws"
+      version = "~> 6.0"
+    }
+    random = {
+      source  = "hashicorp/random"
+      version = "~> 3.6"
+    }
+  }
+}
+
+variable "name" {
+  type = string
+}
+
+variable "subnet_ids" {
+  type = list(string)
+}
+
+variable "postgres" {
+  type = object({
+    engine_version          = optional(string, "17")
+    instance_class          = optional(string, "db.t4g.micro")
+    allocated_storage       = optional(number, 20)
+    db_name                 = optional(string)
+    username                = optional(string, "app")
+    backup_retention_period = optional(number, 7)
+    deletion_protection     = optional(bool, false)
+  })
+  default = null
+}
+
+variable "cache" {
+  type = object({
+    engine             = optional(string, "valkey")
+    engine_version     = optional(string, "8.0")
+    node_type          = optional(string, "cache.t4g.micro")
+    num_cache_clusters = optional(number, 1)
+  })
+  default = null
+}
+
+variable "docdb" {
+  type = object({
+    engine_version = optional(string, "5.0.0")
+    instance_class = optional(string, "db.t4g.medium")
+    instances      = optional(number, 1)
+    username       = optional(string, "app")
+  })
+  default = null
+}
+
+variable "skip_final_snapshot" {
+  description = "Delete databases without a final snapshot. Cotton Cloud has no snapshots, so it must be true there."
+  type        = bool
+  default     = true
+}
+
+# --- RDS for PostgreSQL ---
+
+resource "random_password" "postgres" {
+  count   = var.postgres == null ? 0 : 1
+  length  = 32
+  special = false
+}
+
+resource "aws_db_subnet_group" "this" {
+  count      = var.postgres == null ? 0 : 1
+  name       = "${var.name}-postgres"
+  subnet_ids = var.subnet_ids
+}
+
+resource "aws_db_instance" "postgres" {
+  count = var.postgres == null ? 0 : 1
+
+  identifier              = "${var.name}-postgres"
+  engine                  = "postgres"
+  engine_version          = var.postgres.engine_version
+  instance_class          = var.postgres.instance_class
+  allocated_storage       = var.postgres.allocated_storage
+  db_name                 = var.postgres.db_name
+  username                = var.postgres.username
+  password                = random_password.postgres[0].result
+  db_subnet_group_name    = aws_db_subnet_group.this[0].name
+  backup_retention_period = var.postgres.backup_retention_period
+  deletion_protection     = var.postgres.deletion_protection
+  storage_encrypted       = true
+  skip_final_snapshot     = var.skip_final_snapshot
+}
+
+# --- ElastiCache ---
+
+resource "aws_elasticache_subnet_group" "this" {
+  count      = var.cache == null ? 0 : 1
+  name       = "${var.name}-cache"
+  subnet_ids = var.subnet_ids
+}
+
+resource "aws_elasticache_replication_group" "cache" {
+  count = var.cache == null ? 0 : 1
+
+  replication_group_id       = "${var.name}-cache"
+  description                = "${var.name} cache"
+  engine                     = var.cache.engine
+  engine_version             = var.cache.engine_version
+  node_type                  = var.cache.node_type
+  num_cache_clusters         = var.cache.num_cache_clusters
+  automatic_failover_enabled = var.cache.num_cache_clusters > 1
+  port                       = 6379
+  subnet_group_name          = aws_elasticache_subnet_group.this[0].name
+  at_rest_encryption_enabled = true
+}
+
+# --- DocumentDB ---
+
+resource "random_password" "docdb" {
+  count   = var.docdb == null ? 0 : 1
+  length  = 32
+  special = false
+}
+
+resource "aws_docdb_subnet_group" "this" {
+  count      = var.docdb == null ? 0 : 1
+  name       = "${var.name}-docdb"
+  subnet_ids = var.subnet_ids
+}
+
+resource "aws_docdb_cluster" "this" {
+  count = var.docdb == null ? 0 : 1
+
+  cluster_identifier   = "${var.name}-docdb"
+  engine               = "docdb"
+  engine_version       = var.docdb.engine_version
+  master_username      = var.docdb.username
+  master_password      = random_password.docdb[0].result
+  db_subnet_group_name = aws_docdb_subnet_group.this[0].name
+  storage_encrypted    = true
+  skip_final_snapshot  = var.skip_final_snapshot
+}
+
+resource "aws_docdb_cluster_instance" "this" {
+  count = var.docdb == null ? 0 : var.docdb.instances
+
+  identifier         = "${var.name}-docdb-${count.index}"
+  cluster_identifier = aws_docdb_cluster.this[0].id
+  instance_class     = var.docdb.instance_class
+}
+
+# --- outputs ---
+
+output "postgres" {
+  value = var.postgres == null ? null : {
+    address  = aws_db_instance.postgres[0].address
+    port     = aws_db_instance.postgres[0].port
+    username = aws_db_instance.postgres[0].username
+    password = random_password.postgres[0].result
+  }
+  sensitive = true
+}
+
+output "cache" {
+  value = var.cache == null ? null : {
+    address = aws_elasticache_replication_group.cache[0].primary_endpoint_address
+    port    = aws_elasticache_replication_group.cache[0].port
+  }
+}
+
+output "docdb" {
+  value = var.docdb == null ? null : {
+    address  = aws_docdb_cluster.this[0].endpoint
+    port     = aws_docdb_cluster.this[0].port
+    username = aws_docdb_cluster.this[0].master_username
+    password = random_password.docdb[0].result
+  }
+  sensitive = true
+}

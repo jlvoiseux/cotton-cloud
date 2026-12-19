@@ -16,7 +16,9 @@ import (
 	"github.com/jlvoiseux/cotton_cloud/internal/aws/ec2"
 	"github.com/jlvoiseux/cotton_cloud/internal/aws/ecr"
 	awseks "github.com/jlvoiseux/cotton_cloud/internal/aws/eks"
+	"github.com/jlvoiseux/cotton_cloud/internal/aws/elasticache"
 	"github.com/jlvoiseux/cotton_cloud/internal/aws/iam"
+	"github.com/jlvoiseux/cotton_cloud/internal/aws/rds"
 	"github.com/jlvoiseux/cotton_cloud/internal/aws/s3control"
 	"github.com/jlvoiseux/cotton_cloud/internal/aws/sts"
 	"github.com/jlvoiseux/cotton_cloud/internal/eks"
@@ -74,11 +76,14 @@ func New(cfg Config) (*App, error) {
 	a.Manager.Register(regional.Kind, &regional.Reconciler{Set: a.Regional, Docker: docker})
 	a.Manager.Register(model.KindVPC, &vpc.Reconciler{Instance: cfg.Instance, Docker: docker, Regional: a.Regional})
 	a.Manager.Register(model.KindEKSCluster, a.clusterReconciler)
+	a.registerDatabases()
 	a.Manager.Register(model.KindEKSNodegroup, &eks.NodegroupReconciler{Instance: cfg.Instance, Store: st, Clusters: a.Clusters})
 
 	a.Facade.AddQuery(sts.New(id))
 	a.Facade.AddQuery(ec2.New(id, st))
 	a.Facade.AddQuery(iam.New(id, st))
+	a.Facade.AddQuery(rds.New(id, st))
+	a.Facade.AddQuery(elasticache.New(id, st))
 	a.Facade.AddRest(awseks.New(id, st))
 	reg := registry.New(func() string {
 		ep, _ := regional.Endpoint(a.Store, "ecr")
@@ -132,6 +137,8 @@ func (a *App) Run(ctx context.Context) error {
 type Endpoints struct {
 	API      Endpoint            `json:"api"`
 	Services map[string]Endpoint `json:"services"`
+	// Databases are keyed "<kind>/<id>" (rds-instance/mydb).
+	Databases map[string]Endpoint `json:"databases"`
 }
 
 type Endpoint struct {
@@ -140,10 +147,12 @@ type Endpoint struct {
 	Ready   bool   `json:"ready"`
 }
 
-func (a *App) endpoints() Endpoints {
+// Endpoints reports where everything is.
+func (a *App) Endpoints() Endpoints {
 	e := Endpoints{
-		API:      Endpoint{Host: "http://" + a.Server.Addr(), Network: "http://host.docker.internal:" + portOf(a.Server.Addr()), Ready: true},
-		Services: map[string]Endpoint{},
+		API:       Endpoint{Host: "http://" + a.Server.Addr(), Network: "http://host.docker.internal:" + portOf(a.Server.Addr()), Ready: true},
+		Services:  map[string]Endpoint{},
+		Databases: a.databaseEndpoints(),
 	}
 	for _, name := range a.Regional.Names() {
 		st, ok := regional.Endpoint(a.Store, name)
@@ -158,7 +167,7 @@ func (a *App) endpoints() Endpoints {
 
 func (a *App) serveEndpoints(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(a.endpoints())
+	json.NewEncoder(w).Encode(a.Endpoints())
 }
 
 func portOf(addr string) string {

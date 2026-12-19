@@ -1,0 +1,89 @@
+package databases
+
+import (
+	"context"
+	"testing"
+
+	"github.com/jlvoiseux/cotton_cloud/internal/model"
+	"github.com/jlvoiseux/cotton_cloud/internal/runtime"
+	"github.com/jlvoiseux/cotton_cloud/internal/store"
+)
+
+func TestDatabaseContainer(t *testing.T) {
+	st, _ := store.Open(":memory:")
+	defer st.Close()
+	ctx := context.Background()
+	docker := runtime.NewFakeDocker()
+	st.Create(model.KindVPC, "vpc-1", "", model.VPCSpec{}, nil)
+	o, _ := st.Create(model.KindCacheReplicationGroup, "cache", "", model.CacheReplicationGroupSpec{}, nil)
+	engine, err := Valkey("valkey", "8.0", "secret", 6379)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := &Reconciler{Instance: "t", Store: st, Docker: docker, Desired: func(*store.Object) (Desired, error) {
+		return Desired{VPCID: "vpc-1", Service: "cache", Engine: engine}, nil
+	}}
+
+	if out, err := r.Reconcile(ctx, o); err != nil || out.Phase != store.PhasePending {
+		t.Fatalf("before the VPC is active: %+v, %v", out, err)
+	}
+	st.UpdateStatus(model.KindVPC, "vpc-1", store.StatusUpdate{Phase: store.PhaseActive})
+	docker.EnsureNetwork(ctx, "t-vpc-1", nil)
+
+	// Not answering yet: pending.
+	docker.ExecExit = 1
+	if out, err := r.Reconcile(ctx, o); err != nil || out.Phase != store.PhasePending {
+		t.Fatalf("not ready: %+v, %v", out, err)
+	}
+	docker.ExecExit = 0
+	out, err := r.Reconcile(ctx, o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The fake prints nothing, so ReadyOutput (PONG) is not seen.
+	if out.Phase != store.PhasePending {
+		t.Fatalf("ready output not checked: %+v", out)
+	}
+	engine.ReadyOutput = ""
+	if out, err = r.Reconcile(ctx, o); err != nil || out.Phase != "" {
+		t.Fatalf("ready: %+v, %v", out, err)
+	}
+	status := out.Status.(model.DBStatus)
+	if status.Address != "cache.cache.cotton.internal" || status.Port != 6379 || status.HostPort == 0 {
+		t.Errorf("status = %+v", status)
+	}
+	c := docker.Containers["t-cache-cache"]
+	if c == nil || c.Spec.Network != "t-vpc-1" || c.Spec.Aliases[0] != status.Address || c.Spec.Mounts[0] != "t-cache-cache-data:/data" {
+		t.Fatalf("container = %+v", c)
+	}
+	if got := c.Spec.Cmd; got[len(got)-2] != "--requirepass" || got[len(got)-1] != "secret" {
+		t.Errorf("cmd = %v", got)
+	}
+
+	if err := r.Finalize(ctx, o); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := docker.Containers["t-cache-cache"]; ok {
+		t.Error("container left after finalize")
+	}
+}
+
+func TestEngineVersions(t *testing.T) {
+	for _, v := range []string{"14", "16.4", "17"} {
+		if e, err := Postgres(v, "u", "p", "", 5432); err != nil || e.Image != "postgres:"+v[:2]+"-alpine" {
+			t.Errorf("postgres %s: %v, %v", v, e.Image, err)
+		}
+	}
+	if _, err := Postgres("12", "u", "p", "", 5432); err == nil {
+		t.Error("postgres 12 accepted")
+	}
+	if e, _ := Valkey("redis", "7.1", "", 6379); e.Image != "valkey/valkey:7.2-alpine" {
+		t.Errorf("redis 7.1 runs on %s", e.Image)
+	}
+	if _, err := Valkey("redis", "5.0.6", "", 6379); err == nil {
+		t.Error("redis 5 accepted")
+	}
+	if _, err := MongoDB("5.0.0", "u", "p", 27017); err != nil {
+		t.Error(err)
+	}
+}
