@@ -13,10 +13,10 @@ import (
 	"sort"
 	"time"
 
-	"github.com/jlvoiseux/cotton_cloud/internal/apierr"
-	"github.com/jlvoiseux/cotton_cloud/internal/model"
-	"github.com/jlvoiseux/cotton_cloud/internal/server"
-	"github.com/jlvoiseux/cotton_cloud/internal/store"
+	"github.com/jlvoiseux/cotton-cloud/internal/apierr"
+	"github.com/jlvoiseux/cotton-cloud/internal/model"
+	"github.com/jlvoiseux/cotton-cloud/internal/server"
+	"github.com/jlvoiseux/cotton-cloud/internal/store"
 )
 
 // Stopped reports whether the environment of an object with these tags is

@@ -8,7 +8,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/jlvoiseux/cotton_cloud/internal/app"
+	"github.com/jlvoiseux/cotton-cloud/internal/app"
 )
 
 // resolver prints the shell commands that point macOS at the responder for

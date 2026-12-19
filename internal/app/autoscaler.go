@@ -5,10 +5,10 @@ import (
 	"log/slog"
 	"time"
 
-	"github.com/jlvoiseux/cotton_cloud/internal/autoscaler"
-	"github.com/jlvoiseux/cotton_cloud/internal/eks"
-	"github.com/jlvoiseux/cotton_cloud/internal/model"
-	"github.com/jlvoiseux/cotton_cloud/internal/store"
+	"github.com/jlvoiseux/cotton-cloud/internal/autoscaler"
+	"github.com/jlvoiseux/cotton-cloud/internal/eks"
+	"github.com/jlvoiseux/cotton-cloud/internal/model"
+	"github.com/jlvoiseux/cotton-cloud/internal/store"
 )
 
 // runAutoscalerSync runs the cluster autoscaler in every cluster with an

@@ -10,9 +10,9 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
-	"github.com/jlvoiseux/cotton_cloud/internal/model"
-	"github.com/jlvoiseux/cotton_cloud/internal/runtime"
-	"github.com/jlvoiseux/cotton_cloud/internal/store"
+	"github.com/jlvoiseux/cotton-cloud/internal/model"
+	"github.com/jlvoiseux/cotton-cloud/internal/runtime"
+	"github.com/jlvoiseux/cotton-cloud/internal/store"
 )
 
 func openStore(t *testing.T) *store.Store {

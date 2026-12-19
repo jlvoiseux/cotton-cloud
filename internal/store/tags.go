@@ -6,7 +6,7 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/jlvoiseux/cotton_cloud/internal/apierr"
+	"github.com/jlvoiseux/cotton-cloud/internal/apierr"
 )
 
 // UpdateTags sets and removes tags in one transaction, so concurrent tag

@@ -20,8 +20,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/jlvoiseux/cotton_cloud/internal/store"
-	"github.com/jlvoiseux/cotton_cloud/internal/usage"
+	"github.com/jlvoiseux/cotton-cloud/internal/store"
+	"github.com/jlvoiseux/cotton-cloud/internal/usage"
 )
 
 //go:embed templates/*.html

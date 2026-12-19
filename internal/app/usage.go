@@ -9,11 +9,11 @@ import (
 	sdkaws "github.com/aws/aws-sdk-go-v2/aws"
 	sdks3 "github.com/aws/aws-sdk-go-v2/service/s3"
 
-	"github.com/jlvoiseux/cotton_cloud/internal/model"
-	"github.com/jlvoiseux/cotton_cloud/internal/regional"
-	"github.com/jlvoiseux/cotton_cloud/internal/sdkclient"
-	"github.com/jlvoiseux/cotton_cloud/internal/server"
-	"github.com/jlvoiseux/cotton_cloud/internal/usage"
+	"github.com/jlvoiseux/cotton-cloud/internal/model"
+	"github.com/jlvoiseux/cotton-cloud/internal/regional"
+	"github.com/jlvoiseux/cotton-cloud/internal/sdkclient"
+	"github.com/jlvoiseux/cotton-cloud/internal/server"
+	"github.com/jlvoiseux/cotton-cloud/internal/usage"
 )
 
 func (a *App) newUsage() {

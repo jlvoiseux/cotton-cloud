@@ -11,12 +11,12 @@ import (
 	"regexp"
 	"time"
 
-	"github.com/jlvoiseux/cotton_cloud/internal/apierr"
-	"github.com/jlvoiseux/cotton_cloud/internal/aws"
-	"github.com/jlvoiseux/cotton_cloud/internal/aws/rds"
-	"github.com/jlvoiseux/cotton_cloud/internal/databases"
-	"github.com/jlvoiseux/cotton_cloud/internal/model"
-	"github.com/jlvoiseux/cotton_cloud/internal/store"
+	"github.com/jlvoiseux/cotton-cloud/internal/apierr"
+	"github.com/jlvoiseux/cotton-cloud/internal/aws"
+	"github.com/jlvoiseux/cotton-cloud/internal/aws/rds"
+	"github.com/jlvoiseux/cotton-cloud/internal/databases"
+	"github.com/jlvoiseux/cotton-cloud/internal/model"
+	"github.com/jlvoiseux/cotton-cloud/internal/store"
 )
 
 // AutomatedSnapshots takes a daily snapshot of every running database

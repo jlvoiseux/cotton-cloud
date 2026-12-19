@@ -7,7 +7,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/jlvoiseux/cotton_cloud/internal/apierr"
+	"github.com/jlvoiseux/cotton-cloud/internal/apierr"
 )
 
 type vpcSpec struct {

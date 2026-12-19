@@ -9,9 +9,9 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/jlvoiseux/cotton_cloud/internal/apierr"
-	"github.com/jlvoiseux/cotton_cloud/internal/aws"
-	"github.com/jlvoiseux/cotton_cloud/internal/store"
+	"github.com/jlvoiseux/cotton-cloud/internal/apierr"
+	"github.com/jlvoiseux/cotton-cloud/internal/aws"
+	"github.com/jlvoiseux/cotton-cloud/internal/store"
 )
 
 // KindBucketConfig is a bucket sub-resource the store does not hold,

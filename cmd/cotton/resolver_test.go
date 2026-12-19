@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/jlvoiseux/cotton_cloud/internal/app"
+	"github.com/jlvoiseux/cotton-cloud/internal/app"
 )
 
 func TestResolverScript(t *testing.T) {

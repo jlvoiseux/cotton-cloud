@@ -4,7 +4,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/jlvoiseux/cotton_cloud/internal/store"
+	"github.com/jlvoiseux/cotton-cloud/internal/store"
 )
 
 // Kinds of the Route 53 records. A zone's record sets are its children.

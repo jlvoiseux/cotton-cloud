@@ -7,9 +7,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/jlvoiseux/cotton_cloud/internal/model"
-	"github.com/jlvoiseux/cotton_cloud/internal/runtime"
-	"github.com/jlvoiseux/cotton_cloud/internal/store"
+	"github.com/jlvoiseux/cotton-cloud/internal/model"
+	"github.com/jlvoiseux/cotton-cloud/internal/runtime"
+	"github.com/jlvoiseux/cotton-cloud/internal/store"
 )
 
 func TestSnapshotAndRestore(t *testing.T) {

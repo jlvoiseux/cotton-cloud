@@ -11,11 +11,11 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/eks/types"
 	"github.com/aws/smithy-go"
 
-	"github.com/jlvoiseux/cotton_cloud/internal/aws"
-	"github.com/jlvoiseux/cotton_cloud/internal/aws/eks"
-	"github.com/jlvoiseux/cotton_cloud/internal/awstest"
-	"github.com/jlvoiseux/cotton_cloud/internal/model"
-	"github.com/jlvoiseux/cotton_cloud/internal/store"
+	"github.com/jlvoiseux/cotton-cloud/internal/aws"
+	"github.com/jlvoiseux/cotton-cloud/internal/aws/eks"
+	"github.com/jlvoiseux/cotton-cloud/internal/awstest"
+	"github.com/jlvoiseux/cotton-cloud/internal/model"
+	"github.com/jlvoiseux/cotton-cloud/internal/store"
 )
 
 type fixture struct {

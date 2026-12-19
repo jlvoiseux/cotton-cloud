@@ -3,9 +3,9 @@ package console
 import (
 	"net/http"
 
-	"github.com/jlvoiseux/cotton_cloud/internal/model"
-	"github.com/jlvoiseux/cotton_cloud/internal/regional"
-	"github.com/jlvoiseux/cotton_cloud/internal/store"
+	"github.com/jlvoiseux/cotton-cloud/internal/model"
+	"github.com/jlvoiseux/cotton-cloud/internal/regional"
+	"github.com/jlvoiseux/cotton-cloud/internal/store"
 )
 
 func (c *Console) monitoringRoutes() {

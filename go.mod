@@ -1,4 +1,4 @@
-module github.com/jlvoiseux/cotton_cloud
+module github.com/jlvoiseux/cotton-cloud
 
 go 1.26.3
 

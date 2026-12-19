@@ -15,7 +15,7 @@ import (
 	"path/filepath"
 	"sort"
 
-	"github.com/jlvoiseux/cotton_cloud/internal/regional"
+	"github.com/jlvoiseux/cotton-cloud/internal/regional"
 )
 
 // Images are pinned; each was checked on arm64.

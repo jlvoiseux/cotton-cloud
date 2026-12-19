@@ -5,10 +5,10 @@ import (
 	"encoding/xml"
 	"net/netip"
 
-	"github.com/jlvoiseux/cotton_cloud/internal/apierr"
-	"github.com/jlvoiseux/cotton_cloud/internal/aws"
-	"github.com/jlvoiseux/cotton_cloud/internal/model"
-	"github.com/jlvoiseux/cotton_cloud/internal/store"
+	"github.com/jlvoiseux/cotton-cloud/internal/apierr"
+	"github.com/jlvoiseux/cotton-cloud/internal/aws"
+	"github.com/jlvoiseux/cotton-cloud/internal/model"
+	"github.com/jlvoiseux/cotton-cloud/internal/store"
 )
 
 type subnetItem struct {

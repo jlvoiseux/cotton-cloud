@@ -6,10 +6,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jlvoiseux/cotton_cloud/internal/model"
-	"github.com/jlvoiseux/cotton_cloud/internal/registry"
-	"github.com/jlvoiseux/cotton_cloud/internal/registry/registrytest"
-	"github.com/jlvoiseux/cotton_cloud/internal/store"
+	"github.com/jlvoiseux/cotton-cloud/internal/model"
+	"github.com/jlvoiseux/cotton-cloud/internal/registry"
+	"github.com/jlvoiseux/cotton-cloud/internal/registry/registrytest"
+	"github.com/jlvoiseux/cotton-cloud/internal/store"
 )
 
 const policy = `{"rules":[

@@ -8,11 +8,11 @@ import (
 
 	k3d "github.com/k3d-io/k3d/v5/pkg/types"
 
-	"github.com/jlvoiseux/cotton_cloud/internal/model"
-	"github.com/jlvoiseux/cotton_cloud/internal/reconcile"
-	"github.com/jlvoiseux/cotton_cloud/internal/regional"
-	"github.com/jlvoiseux/cotton_cloud/internal/runtime"
-	"github.com/jlvoiseux/cotton_cloud/internal/store"
+	"github.com/jlvoiseux/cotton-cloud/internal/model"
+	"github.com/jlvoiseux/cotton-cloud/internal/reconcile"
+	"github.com/jlvoiseux/cotton-cloud/internal/regional"
+	"github.com/jlvoiseux/cotton-cloud/internal/runtime"
+	"github.com/jlvoiseux/cotton-cloud/internal/store"
 )
 
 // resync is how often a VPC re-attaches regional services (they may have

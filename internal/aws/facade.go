@@ -11,8 +11,8 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/jlvoiseux/cotton_cloud/internal/aws/protocol"
-	"github.com/jlvoiseux/cotton_cloud/internal/metrics"
+	"github.com/jlvoiseux/cotton-cloud/internal/aws/protocol"
+	"github.com/jlvoiseux/cotton-cloud/internal/metrics"
 )
 
 // Action handles one operation of a query or JSON protocol service.

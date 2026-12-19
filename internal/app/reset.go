@@ -7,7 +7,7 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/jlvoiseux/cotton_cloud/internal/runtime"
+	"github.com/jlvoiseux/cotton-cloud/internal/runtime"
 )
 
 // Reset removes every cluster and container of the instance, for when state and runtime

@@ -4,9 +4,9 @@ import (
 	"context"
 	"encoding/xml"
 
-	"github.com/jlvoiseux/cotton_cloud/internal/aws"
-	"github.com/jlvoiseux/cotton_cloud/internal/model"
-	"github.com/jlvoiseux/cotton_cloud/internal/store"
+	"github.com/jlvoiseux/cotton-cloud/internal/aws"
+	"github.com/jlvoiseux/cotton-cloud/internal/model"
+	"github.com/jlvoiseux/cotton-cloud/internal/store"
 )
 
 // VPC peering: see model.KindVPCPeering for what an active peering does.

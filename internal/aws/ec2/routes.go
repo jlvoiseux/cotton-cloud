@@ -6,9 +6,9 @@ import (
 	"net/netip"
 	"slices"
 
-	"github.com/jlvoiseux/cotton_cloud/internal/apierr"
-	"github.com/jlvoiseux/cotton_cloud/internal/aws"
-	"github.com/jlvoiseux/cotton_cloud/internal/model"
+	"github.com/jlvoiseux/cotton-cloud/internal/apierr"
+	"github.com/jlvoiseux/cotton-cloud/internal/aws"
+	"github.com/jlvoiseux/cotton-cloud/internal/model"
 )
 
 type rtSpec struct {

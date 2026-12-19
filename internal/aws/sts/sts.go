@@ -13,7 +13,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/jlvoiseux/cotton_cloud/internal/aws"
+	"github.com/jlvoiseux/cotton-cloud/internal/aws"
 )
 
 // Session is a role session's credentials.

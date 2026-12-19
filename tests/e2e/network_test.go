@@ -6,7 +6,7 @@ import (
 	"context"
 	"testing"
 
-	"github.com/jlvoiseux/cotton_cloud/internal/model"
+	"github.com/jlvoiseux/cotton-cloud/internal/model"
 )
 
 // VPCs become isolated Docker networks with the regional

@@ -12,8 +12,8 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes/fake"
 
-	"github.com/jlvoiseux/cotton_cloud/internal/aws/route53"
-	"github.com/jlvoiseux/cotton_cloud/internal/store"
+	"github.com/jlvoiseux/cotton-cloud/internal/aws/route53"
+	"github.com/jlvoiseux/cotton-cloud/internal/store"
 )
 
 func record(t *testing.T, st *store.Store, zone string, rs route53.RecordSet) {

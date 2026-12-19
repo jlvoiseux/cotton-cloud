@@ -9,9 +9,9 @@ import (
 	"github.com/aws/aws-sdk-go-v2/credentials"
 	sdksts "github.com/aws/aws-sdk-go-v2/service/sts"
 
-	"github.com/jlvoiseux/cotton_cloud/internal/aws"
-	"github.com/jlvoiseux/cotton_cloud/internal/aws/sts"
-	"github.com/jlvoiseux/cotton_cloud/internal/awstest"
+	"github.com/jlvoiseux/cotton-cloud/internal/aws"
+	"github.com/jlvoiseux/cotton-cloud/internal/aws/sts"
+	"github.com/jlvoiseux/cotton-cloud/internal/awstest"
 )
 
 func TestAssumedRoleIdentity(t *testing.T) {

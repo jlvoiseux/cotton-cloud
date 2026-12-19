@@ -16,8 +16,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jlvoiseux/cotton_cloud/internal/app"
-	"github.com/jlvoiseux/cotton_cloud/internal/regional"
+	"github.com/jlvoiseux/cotton-cloud/internal/app"
+	"github.com/jlvoiseux/cotton-cloud/internal/regional"
 )
 
 // Instance is the name of the test instance; it is purged before and after.

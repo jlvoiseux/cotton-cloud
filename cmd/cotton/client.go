@@ -14,9 +14,9 @@ import (
 	"text/tabwriter"
 	"time"
 
-	"github.com/jlvoiseux/cotton_cloud/internal/app"
-	"github.com/jlvoiseux/cotton_cloud/internal/environments"
-	"github.com/jlvoiseux/cotton_cloud/internal/model"
+	"github.com/jlvoiseux/cotton-cloud/internal/app"
+	"github.com/jlvoiseux/cotton-cloud/internal/environments"
+	"github.com/jlvoiseux/cotton-cloud/internal/model"
 )
 
 // apiClient bounds calls to the internal API, which all answer at once.

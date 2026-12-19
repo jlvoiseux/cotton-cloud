@@ -4,7 +4,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/jlvoiseux/cotton_cloud/internal/apierr"
+	"github.com/jlvoiseux/cotton-cloud/internal/apierr"
 )
 
 // Params is a decoded request: query parameters parsed into nested maps and

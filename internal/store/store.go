@@ -16,7 +16,7 @@ import (
 
 	_ "modernc.org/sqlite"
 
-	"github.com/jlvoiseux/cotton_cloud/internal/apierr"
+	"github.com/jlvoiseux/cotton-cloud/internal/apierr"
 )
 
 // Phases shared by every kind. Services map them to their own status names

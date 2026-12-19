@@ -6,10 +6,10 @@ import (
 	"log/slog"
 	"time"
 
-	"github.com/jlvoiseux/cotton_cloud/internal/regional"
-	"github.com/jlvoiseux/cotton_cloud/internal/retention"
-	"github.com/jlvoiseux/cotton_cloud/internal/runtime"
-	"github.com/jlvoiseux/cotton_cloud/internal/s3proxy"
+	"github.com/jlvoiseux/cotton-cloud/internal/regional"
+	"github.com/jlvoiseux/cotton-cloud/internal/retention"
+	"github.com/jlvoiseux/cotton-cloud/internal/runtime"
+	"github.com/jlvoiseux/cotton-cloud/internal/s3proxy"
 )
 
 // ECR lifecycle policies are applied every ten minutes (AWS evaluates

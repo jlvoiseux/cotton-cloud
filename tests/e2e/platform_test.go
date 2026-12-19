@@ -15,9 +15,9 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
 
-	"github.com/jlvoiseux/cotton_cloud/internal/app"
-	"github.com/jlvoiseux/cotton_cloud/internal/model"
-	"github.com/jlvoiseux/cotton_cloud/internal/regional"
+	"github.com/jlvoiseux/cotton-cloud/internal/app"
+	"github.com/jlvoiseux/cotton-cloud/internal/model"
+	"github.com/jlvoiseux/cotton-cloud/internal/regional"
 )
 
 const gameServerImage = "us-docker.pkg.dev/agones-images/examples/simple-game-server:0.39"

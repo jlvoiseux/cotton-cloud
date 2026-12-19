@@ -6,7 +6,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/jlvoiseux/cotton_cloud/internal/apierr"
+	"github.com/jlvoiseux/cotton-cloud/internal/apierr"
 )
 
 // Lifecycle is an S3 lifecycle configuration. Expiration after a number

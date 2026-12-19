@@ -8,7 +8,7 @@ import (
 	sdkeks "github.com/aws/aws-sdk-go-v2/service/eks"
 	"github.com/aws/aws-sdk-go-v2/service/eks/types"
 
-	"github.com/jlvoiseux/cotton_cloud/internal/aws/eks"
+	"github.com/jlvoiseux/cotton-cloud/internal/aws/eks"
 )
 
 func TestPodIdentityAssociations(t *testing.T) {

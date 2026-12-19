@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/jlvoiseux/cotton_cloud/internal/aws/s3control"
+	"github.com/jlvoiseux/cotton-cloud/internal/aws/s3control"
 )
 
 // The S3 store runs, the bootstrap creates the state bucket,

@@ -15,9 +15,9 @@ import (
 	sdkrds "github.com/aws/aws-sdk-go-v2/service/rds"
 	sdks3 "github.com/aws/aws-sdk-go-v2/service/s3"
 
-	"github.com/jlvoiseux/cotton_cloud/internal/app"
-	"github.com/jlvoiseux/cotton_cloud/internal/model"
-	"github.com/jlvoiseux/cotton_cloud/internal/sdkclient"
+	"github.com/jlvoiseux/cotton-cloud/internal/app"
+	"github.com/jlvoiseux/cotton-cloud/internal/model"
+	"github.com/jlvoiseux/cotton-cloud/internal/sdkclient"
 )
 
 // A backup folder holds:

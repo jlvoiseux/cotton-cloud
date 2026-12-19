@@ -16,12 +16,12 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
-	"github.com/jlvoiseux/cotton_cloud/internal/aws"
-	awseks "github.com/jlvoiseux/cotton_cloud/internal/aws/eks"
-	"github.com/jlvoiseux/cotton_cloud/internal/aws/sts"
-	"github.com/jlvoiseux/cotton_cloud/internal/model"
-	"github.com/jlvoiseux/cotton_cloud/internal/runtime"
-	"github.com/jlvoiseux/cotton_cloud/internal/store"
+	"github.com/jlvoiseux/cotton-cloud/internal/aws"
+	awseks "github.com/jlvoiseux/cotton-cloud/internal/aws/eks"
+	"github.com/jlvoiseux/cotton-cloud/internal/aws/sts"
+	"github.com/jlvoiseux/cotton-cloud/internal/model"
+	"github.com/jlvoiseux/cotton-cloud/internal/runtime"
+	"github.com/jlvoiseux/cotton-cloud/internal/store"
 )
 
 // EKS Pod Identity, as EKS does it: a mutating webhook gives pods of a

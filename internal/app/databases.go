@@ -5,10 +5,10 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/jlvoiseux/cotton_cloud/internal/databases"
-	"github.com/jlvoiseux/cotton_cloud/internal/model"
-	"github.com/jlvoiseux/cotton_cloud/internal/reconcile"
-	"github.com/jlvoiseux/cotton_cloud/internal/store"
+	"github.com/jlvoiseux/cotton-cloud/internal/databases"
+	"github.com/jlvoiseux/cotton-cloud/internal/model"
+	"github.com/jlvoiseux/cotton-cloud/internal/reconcile"
+	"github.com/jlvoiseux/cotton-cloud/internal/store"
 )
 
 // registerDatabases registers the reconcilers of RDS instances, DocumentDB

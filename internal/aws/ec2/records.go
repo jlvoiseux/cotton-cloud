@@ -1,8 +1,8 @@
 package ec2
 
 import (
-	"github.com/jlvoiseux/cotton_cloud/internal/aws"
-	"github.com/jlvoiseux/cotton_cloud/internal/store"
+	"github.com/jlvoiseux/cotton-cloud/internal/aws"
+	"github.com/jlvoiseux/cotton-cloud/internal/store"
 )
 
 // Network records (Tier 2): security groups, internet and NAT gateways,

@@ -11,10 +11,10 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/ssm/types"
 	"github.com/aws/smithy-go"
 
-	"github.com/jlvoiseux/cotton_cloud/internal/aws"
-	"github.com/jlvoiseux/cotton_cloud/internal/aws/ssm"
-	"github.com/jlvoiseux/cotton_cloud/internal/awstest"
-	"github.com/jlvoiseux/cotton_cloud/internal/store"
+	"github.com/jlvoiseux/cotton-cloud/internal/aws"
+	"github.com/jlvoiseux/cotton-cloud/internal/aws/ssm"
+	"github.com/jlvoiseux/cotton-cloud/internal/awstest"
+	"github.com/jlvoiseux/cotton-cloud/internal/store"
 )
 
 func setup(t *testing.T) *sdkssm.Client {

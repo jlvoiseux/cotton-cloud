@@ -12,8 +12,8 @@ import (
 	sdks3 "github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 
-	"github.com/jlvoiseux/cotton_cloud/internal/s3proxy"
-	"github.com/jlvoiseux/cotton_cloud/internal/store"
+	"github.com/jlvoiseux/cotton-cloud/internal/s3proxy"
+	"github.com/jlvoiseux/cotton-cloud/internal/store"
 )
 
 type fakeObject struct {

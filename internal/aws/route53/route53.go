@@ -21,8 +21,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/jlvoiseux/cotton_cloud/internal/aws"
-	"github.com/jlvoiseux/cotton_cloud/internal/store"
+	"github.com/jlvoiseux/cotton-cloud/internal/aws"
+	"github.com/jlvoiseux/cotton-cloud/internal/store"
 )
 
 const namespace = "https://route53.amazonaws.com/doc/2013-04-01/"

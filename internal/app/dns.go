@@ -7,11 +7,11 @@ import (
 	"net/http"
 	"strconv"
 
-	"github.com/jlvoiseux/cotton_cloud/internal/aws/route53"
-	"github.com/jlvoiseux/cotton_cloud/internal/dns"
-	"github.com/jlvoiseux/cotton_cloud/internal/model"
-	"github.com/jlvoiseux/cotton_cloud/internal/server"
-	"github.com/jlvoiseux/cotton_cloud/internal/store"
+	"github.com/jlvoiseux/cotton-cloud/internal/aws/route53"
+	"github.com/jlvoiseux/cotton-cloud/internal/dns"
+	"github.com/jlvoiseux/cotton-cloud/internal/model"
+	"github.com/jlvoiseux/cotton-cloud/internal/server"
+	"github.com/jlvoiseux/cotton-cloud/internal/store"
 )
 
 // DNSInfo is what /_cotton/dns reports, for `cotton resolver`.

@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jlvoiseux/cotton_cloud/internal/apierr"
-	"github.com/jlvoiseux/cotton_cloud/internal/store"
+	"github.com/jlvoiseux/cotton-cloud/internal/apierr"
+	"github.com/jlvoiseux/cotton-cloud/internal/store"
 )
 
 func TestBucketConfigs(t *testing.T) {

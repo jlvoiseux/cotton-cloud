@@ -8,7 +8,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/jlvoiseux/cotton_cloud/internal/aws"
+	"github.com/jlvoiseux/cotton-cloud/internal/aws"
 )
 
 // A security group record keeps its rules one source each, as

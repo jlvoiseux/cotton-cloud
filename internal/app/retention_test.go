@@ -4,7 +4,7 @@ import (
 	"context"
 	"testing"
 
-	"github.com/jlvoiseux/cotton_cloud/internal/runtime"
+	"github.com/jlvoiseux/cotton-cloud/internal/runtime"
 )
 
 func TestRegistryGC(t *testing.T) {

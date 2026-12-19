@@ -11,7 +11,7 @@ import (
 	"strings"
 	"syscall"
 
-	"github.com/jlvoiseux/cotton_cloud/internal/app"
+	"github.com/jlvoiseux/cotton-cloud/internal/app"
 )
 
 const version = "0.2.0-dev"

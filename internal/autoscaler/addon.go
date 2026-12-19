@@ -9,7 +9,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
-	"github.com/jlvoiseux/cotton_cloud/internal/eks"
+	"github.com/jlvoiseux/cotton-cloud/internal/eks"
 )
 
 // image is the upstream cluster autoscaler, matching the clusters' minor

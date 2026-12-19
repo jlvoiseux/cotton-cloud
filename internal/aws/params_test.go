@@ -4,7 +4,7 @@ import (
 	"net/url"
 	"testing"
 
-	"github.com/jlvoiseux/cotton_cloud/internal/aws/protocol"
+	"github.com/jlvoiseux/cotton-cloud/internal/aws/protocol"
 )
 
 func parse(t *testing.T, query string) Params {

@@ -15,11 +15,11 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/sts"
 	"github.com/aws/smithy-go"
 
-	"github.com/jlvoiseux/cotton_cloud/internal/apierr"
-	"github.com/jlvoiseux/cotton_cloud/internal/aws"
-	stssvc "github.com/jlvoiseux/cotton_cloud/internal/aws/sts"
-	"github.com/jlvoiseux/cotton_cloud/internal/awstest"
-	"github.com/jlvoiseux/cotton_cloud/internal/store"
+	"github.com/jlvoiseux/cotton-cloud/internal/apierr"
+	"github.com/jlvoiseux/cotton-cloud/internal/aws"
+	stssvc "github.com/jlvoiseux/cotton-cloud/internal/aws/sts"
+	"github.com/jlvoiseux/cotton-cloud/internal/awstest"
+	"github.com/jlvoiseux/cotton-cloud/internal/store"
 )
 
 var testID = aws.Identity{AccountID: "123456789012", Region: "us-east-1", Partition: "aws"}

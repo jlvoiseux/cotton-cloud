@@ -11,8 +11,8 @@ import (
 	sdkaws "github.com/aws/aws-sdk-go-v2/aws"
 	sdks3 "github.com/aws/aws-sdk-go-v2/service/s3"
 
-	"github.com/jlvoiseux/cotton_cloud/internal/aws/s3control"
-	"github.com/jlvoiseux/cotton_cloud/internal/sdkclient"
+	"github.com/jlvoiseux/cotton-cloud/internal/aws/s3control"
+	"github.com/jlvoiseux/cotton-cloud/internal/sdkclient"
 )
 
 func (c *Console) s3Routes() {

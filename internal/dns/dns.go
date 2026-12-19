@@ -19,8 +19,8 @@ import (
 
 	mdns "github.com/miekg/dns"
 
-	"github.com/jlvoiseux/cotton_cloud/internal/aws/route53"
-	"github.com/jlvoiseux/cotton_cloud/internal/store"
+	"github.com/jlvoiseux/cotton-cloud/internal/aws/route53"
+	"github.com/jlvoiseux/cotton-cloud/internal/store"
 )
 
 // Responder serves the zones in the store.

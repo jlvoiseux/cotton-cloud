@@ -16,13 +16,13 @@ import (
 	sdkeks "github.com/aws/aws-sdk-go-v2/service/eks"
 	ekstypes "github.com/aws/aws-sdk-go-v2/service/eks/types"
 
-	"github.com/jlvoiseux/cotton_cloud/internal/aws"
-	awseks "github.com/jlvoiseux/cotton_cloud/internal/aws/eks"
-	"github.com/jlvoiseux/cotton_cloud/internal/environments"
-	"github.com/jlvoiseux/cotton_cloud/internal/model"
-	"github.com/jlvoiseux/cotton_cloud/internal/runtime"
-	"github.com/jlvoiseux/cotton_cloud/internal/store"
-	"github.com/jlvoiseux/cotton_cloud/internal/usage"
+	"github.com/jlvoiseux/cotton-cloud/internal/aws"
+	awseks "github.com/jlvoiseux/cotton-cloud/internal/aws/eks"
+	"github.com/jlvoiseux/cotton-cloud/internal/environments"
+	"github.com/jlvoiseux/cotton-cloud/internal/model"
+	"github.com/jlvoiseux/cotton-cloud/internal/runtime"
+	"github.com/jlvoiseux/cotton-cloud/internal/store"
+	"github.com/jlvoiseux/cotton-cloud/internal/usage"
 )
 
 type fixture struct {

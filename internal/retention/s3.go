@@ -11,7 +11,7 @@ import (
 	sdks3 "github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 
-	"github.com/jlvoiseux/cotton_cloud/internal/s3proxy"
+	"github.com/jlvoiseux/cotton-cloud/internal/s3proxy"
 )
 
 // S3API is the part of the S3 client the expiry runner uses.

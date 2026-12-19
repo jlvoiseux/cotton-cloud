@@ -14,8 +14,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/jlvoiseux/cotton_cloud/internal/metrics"
-	"github.com/jlvoiseux/cotton_cloud/internal/store"
+	"github.com/jlvoiseux/cotton-cloud/internal/metrics"
+	"github.com/jlvoiseux/cotton-cloud/internal/store"
 )
 
 // DefaultPoll is the requeue delay reconcilers use while waiting on progress.

@@ -13,13 +13,13 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/ecr/types"
 	"github.com/aws/smithy-go"
 
-	"github.com/jlvoiseux/cotton_cloud/internal/aws"
-	"github.com/jlvoiseux/cotton_cloud/internal/aws/ecr"
-	"github.com/jlvoiseux/cotton_cloud/internal/awstest"
-	"github.com/jlvoiseux/cotton_cloud/internal/registry"
-	"github.com/jlvoiseux/cotton_cloud/internal/registry/registrytest"
-	"github.com/jlvoiseux/cotton_cloud/internal/retention"
-	"github.com/jlvoiseux/cotton_cloud/internal/store"
+	"github.com/jlvoiseux/cotton-cloud/internal/aws"
+	"github.com/jlvoiseux/cotton-cloud/internal/aws/ecr"
+	"github.com/jlvoiseux/cotton-cloud/internal/awstest"
+	"github.com/jlvoiseux/cotton-cloud/internal/registry"
+	"github.com/jlvoiseux/cotton-cloud/internal/registry/registrytest"
+	"github.com/jlvoiseux/cotton-cloud/internal/retention"
+	"github.com/jlvoiseux/cotton-cloud/internal/store"
 )
 
 func setup(t *testing.T) (*sdkecr.Client, *registrytest.Fake) {

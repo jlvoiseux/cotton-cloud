@@ -3,9 +3,9 @@ package app
 import (
 	"path/filepath"
 
-	"github.com/jlvoiseux/cotton_cloud/internal/model"
-	"github.com/jlvoiseux/cotton_cloud/internal/observability"
-	"github.com/jlvoiseux/cotton_cloud/internal/regional"
+	"github.com/jlvoiseux/cotton-cloud/internal/model"
+	"github.com/jlvoiseux/cotton-cloud/internal/observability"
+	"github.com/jlvoiseux/cotton-cloud/internal/regional"
 )
 
 // Images are pinned; every one was checked on arm64.

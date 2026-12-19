@@ -9,8 +9,8 @@ import (
 
 	"google.golang.org/grpc"
 
-	"github.com/jlvoiseux/cotton_cloud/internal/autoscaler/protos"
-	"github.com/jlvoiseux/cotton_cloud/internal/store"
+	"github.com/jlvoiseux/cotton-cloud/internal/autoscaler/protos"
+	"github.com/jlvoiseux/cotton-cloud/internal/store"
 )
 
 // KindEndpoint records a cluster's listener port, so it stays the same

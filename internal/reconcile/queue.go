@@ -4,7 +4,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/jlvoiseux/cotton_cloud/internal/store"
+	"github.com/jlvoiseux/cotton-cloud/internal/store"
 )
 
 // queue is a work queue of object keys. A key is queued at most once, and
