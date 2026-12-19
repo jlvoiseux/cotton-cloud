@@ -20,6 +20,7 @@ import (
 	"github.com/docker/docker/api/types/image"
 	"github.com/docker/docker/api/types/network"
 	"github.com/docker/docker/client"
+	"github.com/docker/docker/pkg/stdcopy"
 	"github.com/docker/go-connections/nat"
 	k3ddocker "github.com/k3d-io/k3d/v5/pkg/runtimes/docker"
 )
@@ -98,6 +99,9 @@ type Docker interface {
 	ListManaged(ctx context.Context, labels map[string]string) ([]string, error)
 	// ListNetworks lists the networks carrying all the given labels.
 	ListNetworks(ctx context.Context, labels map[string]string) ([]string, error)
+	// Exec runs a command in a running container and returns its exit code
+	// and combined output.
+	Exec(ctx context.Context, container string, cmd []string) (int, string, error)
 }
 
 type dockerClient struct {
@@ -343,4 +347,25 @@ func (d *dockerClient) ListNetworks(ctx context.Context, labels map[string]strin
 	}
 	sort.Strings(names)
 	return names, nil
+}
+
+func (d *dockerClient) Exec(ctx context.Context, name string, cmd []string) (int, string, error) {
+	created, err := d.c.ContainerExecCreate(ctx, name, container.ExecOptions{Cmd: cmd, AttachStdout: true, AttachStderr: true})
+	if err != nil {
+		return 0, "", fmt.Errorf("exec in %s: %w", name, err)
+	}
+	attached, err := d.c.ContainerExecAttach(ctx, created.ID, container.ExecAttachOptions{})
+	if err != nil {
+		return 0, "", fmt.Errorf("exec in %s: %w", name, err)
+	}
+	defer attached.Close()
+	var out strings.Builder
+	if _, err := stdcopy.StdCopy(&out, &out, attached.Reader); err != nil {
+		return 0, "", fmt.Errorf("exec in %s: %w", name, err)
+	}
+	info, err := d.c.ContainerExecInspect(ctx, created.ID)
+	if err != nil {
+		return 0, "", fmt.Errorf("exec in %s: %w", name, err)
+	}
+	return info.ExitCode, out.String(), nil
 }

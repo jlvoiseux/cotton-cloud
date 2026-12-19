@@ -105,6 +105,14 @@ func (p Params) rawList(key string) []any {
 		if inner, ok := v["item"].([]any); ok {
 			return inner
 		}
+		// RDS and ElastiCache name their members: "SubnetIds.SubnetIdentifier.N".
+		if len(v) == 1 {
+			for _, inner := range v {
+				if list, ok := inner.([]any); ok {
+					return list
+				}
+			}
+		}
 	}
 	return nil
 }
@@ -114,7 +122,7 @@ func (p Params) rawList(key string) []any {
 // a plain map. Key names are matched case-insensitively.
 func (p Params) Tags(key string) map[string]string {
 	tags := map[string]string{}
-	if m, ok := p[key].(map[string]any); ok && m["member"] == nil && m["item"] == nil {
+	if m, ok := p[key].(map[string]any); ok && len(p.rawList(key)) == 0 {
 		for k, v := range m {
 			if s, ok := v.(string); ok {
 				tags[k] = s

@@ -16,6 +16,10 @@ type FakeDocker struct {
 	nextPort   int
 	// Fail, when set, makes every call fail with it (Docker is down).
 	Fail error
+	// ExecExit is the exit code of every Exec (0: success).
+	ExecExit int
+	// Execs records the commands run, per container.
+	Execs map[string][][]string
 }
 
 type FakeContainer struct {
@@ -224,4 +228,21 @@ outer:
 	}
 	sort.Strings(names)
 	return names, nil
+}
+
+func (f *FakeDocker) Exec(ctx context.Context, name string, cmd []string) (int, string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.Fail != nil {
+		return 0, "", f.Fail
+	}
+	c, ok := f.Containers[name]
+	if !ok || !c.Running {
+		return 0, "", fmt.Errorf("container %s is not running", name)
+	}
+	if f.Execs == nil {
+		f.Execs = map[string][][]string{}
+	}
+	f.Execs[name] = append(f.Execs[name], cmd)
+	return f.ExecExit, "", nil
 }

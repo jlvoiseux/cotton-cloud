@@ -61,3 +61,18 @@ func TestScalars(t *testing.T) {
 		t.Error("Required accepted a missing key")
 	}
 }
+
+func TestNamedMemberLists(t *testing.T) {
+	p := Params(protocol.ParseQueryParams(url.Values{
+		"SubnetIds.SubnetIdentifier.1": {"subnet-a"},
+		"SubnetIds.SubnetIdentifier.2": {"subnet-b"},
+		"Tags.Tag.1.Key":               {"env"},
+		"Tags.Tag.1.Value":             {"dev"},
+	}))
+	if got := p.Strings("SubnetIds"); len(got) != 2 || got[1] != "subnet-b" {
+		t.Errorf("SubnetIds = %v", got)
+	}
+	if got := p.Tags("Tags"); got["env"] != "dev" || len(got) != 1 {
+		t.Errorf("Tags = %v", got)
+	}
+}

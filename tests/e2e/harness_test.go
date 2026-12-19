@@ -180,7 +180,12 @@ func (h *harness) tofuErr(dir string, args ...string) (string, error) {
 	cmd := exec.Command("tofu", args...)
 	cmd.Dir = dir
 	cmd.Env = h.env
+	start := time.Now()
 	out, err := cmd.CombinedOutput()
+	h.t.Logf("  took %s", time.Since(start).Round(time.Second))
+	if os.Getenv("E2E_TOFU_OUTPUT") != "" {
+		h.t.Log(string(out))
+	}
 	return string(out), err
 }
 
