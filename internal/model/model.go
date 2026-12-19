@@ -48,8 +48,6 @@ type IAMRoleSpec struct {
 	CreateDate               string `json:"createDate"`
 }
 
-// IAMPolicyAttachmentSpec attaches a managed policy (an ARN, never resolved)
-// to a role. Its id is "<role>|<policy ARN>", its parent the role.
 // IAMRolePolicySpec is an inline policy of a role, a record. Its id is
 // "<role>|<policy name>", its parent the role.
 type IAMRolePolicySpec struct {
@@ -58,6 +56,8 @@ type IAMRolePolicySpec struct {
 	Document string `json:"document"`
 }
 
+// IAMPolicyAttachmentSpec attaches a managed policy (an ARN, never resolved)
+// to a role. Its id is "<role>|<policy ARN>", its parent the role.
 type IAMPolicyAttachmentSpec struct {
 	Role      string `json:"role"`
 	PolicyARN string `json:"policyArn"`

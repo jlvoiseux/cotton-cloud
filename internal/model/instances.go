@@ -32,14 +32,9 @@ const (
 // Cloud container gets.
 const DefaultMemoryScale = 0.5
 
-// Tags that override a machine's size, on a node group or a database.
-const (
-	// TagMemory is a memory cap ("6Gi", "512Mi"), replacing the scaled
-	// AWS size.
-	TagMemory = "cotton.cloud/memory"
-	// TagCPU is a CPU quota in vCPUs ("4", "0.5").
-	TagCPU = "cotton.cloud/cpu"
-)
+// TagMemory, on a node group or a database, is a memory cap ("6Gi",
+// "512Mi") replacing the scaled AWS size.
+const TagMemory = "cotton.cloud/memory"
 
 // sizeVCPUs is the vCPU count of the general-purpose families by size.
 var sizeVCPUs = map[string]float64{
@@ -107,8 +102,8 @@ func DBClass(class string) (Resources, error) {
 }
 
 // Scaled is the local size of a machine of AWS size r: its memory scaled
-// and rounded to 64 MiB, at least 128 MiB, unless tags override it; its
-// vCPUs at most maxCPUs (the VM's) when that is known.
+// and rounded to 64 MiB, at least 128 MiB, unless TagMemory overrides it;
+// its vCPUs at most maxCPUs (the VM's) when that is known.
 func Scaled(r Resources, scale float64, tags map[string]string, maxCPUs float64) (Resources, error) {
 	if scale <= 0 {
 		scale = DefaultMemoryScale
@@ -116,24 +111,30 @@ func Scaled(r Resources, scale float64, tags map[string]string, maxCPUs float64)
 	mem := int64(float64(r.MemoryBytes) * scale)
 	mem = max(128*MiB, mem/(64*MiB)*(64*MiB))
 	out := Resources{MemoryBytes: mem, VCPUs: r.VCPUs}
-	if v, ok := tags[TagMemory]; ok {
-		b, err := ParseBytes(v)
-		if err != nil || b < 64*MiB {
-			return out, fmt.Errorf("tag %s: want a size such as 512Mi or 6Gi, got %q", TagMemory, v)
-		}
-		out.MemoryBytes = b
+	b, err := parseMemoryTag(tags)
+	if err != nil {
+		return out, err
 	}
-	if v, ok := tags[TagCPU]; ok {
-		c, err := strconv.ParseFloat(v, 64)
-		if err != nil || c <= 0 {
-			return out, fmt.Errorf("tag %s: want a number of vCPUs, got %q", TagCPU, v)
-		}
-		out.VCPUs = c
+	if b > 0 {
+		out.MemoryBytes = b
 	}
 	if maxCPUs > 0 && out.VCPUs > maxCPUs {
 		out.VCPUs = maxCPUs
 	}
 	return out, nil
+}
+
+// parseMemoryTag reads TagMemory: 0 when absent.
+func parseMemoryTag(tags map[string]string) (int64, error) {
+	v, ok := tags[TagMemory]
+	if !ok {
+		return 0, nil
+	}
+	b, err := ParseBytes(v)
+	if err != nil || b < 64*MiB {
+		return 0, fmt.Errorf("tag %s: want a size such as 512Mi or 6Gi, got %q", TagMemory, v)
+	}
+	return b, nil
 }
 
 // ParseBytes reads a Kubernetes-style size: 512Mi, 6Gi, 1.5G, 1024.

@@ -38,3 +38,19 @@ func TestNodeIndices(t *testing.T) {
 		t.Errorf("empty: %+v", s)
 	}
 }
+
+func TestNodeIndex(t *testing.T) {
+	for name, want := range map[string]int{
+		"cc-dev-game-0":   0,
+		"cc-dev-game-12":  12,
+		"cc-dev-game-01":  -1, // not a name the group gives
+		"cc-dev-game--1":  -1,
+		"cc-dev-games-0":  -1,
+		"cc-dev-game-0-x": -1,
+		"cc-dev-system-0": -1,
+	} {
+		if got := NodeIndex("cc", "dev", "game", name); got != want {
+			t.Errorf("NodeIndex(%s) = %d, want %d", name, got, want)
+		}
+	}
+}

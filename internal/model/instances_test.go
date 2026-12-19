@@ -28,7 +28,7 @@ func TestSizes(t *testing.T) {
 	if s, _ := Scaled(r, 0.5, nil, 0); s.MemoryBytes != 512*MiB {
 		t.Errorf("scaled micro = %v", s)
 	}
-	if s, err := Scaled(Resources{16 * GiB, 4}, 0.5, map[string]string{TagMemory: "10Gi", TagCPU: "6"}, 5); err != nil || s.MemoryBytes != 10*GiB || s.VCPUs != 5 {
+	if s, err := Scaled(Resources{16 * GiB, 6}, 0.5, map[string]string{TagMemory: "10Gi"}, 5); err != nil || s.MemoryBytes != 10*GiB || s.VCPUs != 5 {
 		t.Errorf("tagged = %v, %v", s, err)
 	}
 	if _, err := Scaled(Resources{}, 0.5, map[string]string{TagMemory: "lots"}, 0); err == nil {

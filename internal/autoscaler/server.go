@@ -15,7 +15,7 @@ package autoscaler
 import (
 	"context"
 	"fmt"
-	"strconv"
+	"slices"
 	"strings"
 
 	"google.golang.org/grpc/codes"
@@ -112,15 +112,7 @@ func nodeName(n *protos.ExternalGrpcNode) string {
 
 // index returns the node's index in g, or -1.
 func (s *Server) index(g group, name string) int {
-	prefix := strings.TrimSuffix(model.K3dNodeName(s.Instance, g.spec.Cluster, g.spec.Name, 0), "0")
-	if !strings.HasPrefix(name, prefix) {
-		return -1
-	}
-	i, err := strconv.Atoi(strings.TrimPrefix(name, prefix))
-	if err != nil {
-		return -1
-	}
-	return i
+	return model.NodeIndex(s.Instance, g.spec.Cluster, g.spec.Name, name)
 }
 
 func (s *Server) NodeGroupForNode(ctx context.Context, req *protos.NodeGroupForNodeRequest) (*protos.NodeGroupForNodeResponse, error) {
@@ -220,7 +212,7 @@ func (s *Server) NodeGroupDecreaseTargetSize(ctx context.Context, req *protos.No
 		// Only nodes that have not registered may go this way.
 		registered := 0
 		for _, i := range spec.NodeIndices() {
-			if g.o.Phase == store.PhaseActive && contains(g.status.Nodes, model.K3dNodeName(s.Instance, spec.Cluster, spec.Name, i)) {
+			if g.o.Phase == store.PhaseActive && slices.Contains(g.status.Nodes, model.K3dNodeName(s.Instance, spec.Cluster, spec.Name, i)) {
 				registered++
 			}
 		}
@@ -237,15 +229,6 @@ func (s *Server) NodeGroupDecreaseTargetSize(ctx context.Context, req *protos.No
 	return &protos.NodeGroupDecreaseTargetSizeResponse{}, nil
 }
 
-func contains(list []string, s string) bool {
-	for _, x := range list {
-		if x == s {
-			return true
-		}
-	}
-	return false
-}
-
 func (s *Server) NodeGroupNodes(ctx context.Context, req *protos.NodeGroupNodesRequest) (*protos.NodeGroupNodesResponse, error) {
 	g, err := s.group(req.GetId())
 	if err != nil {
@@ -255,7 +238,7 @@ func (s *Server) NodeGroupNodes(ctx context.Context, req *protos.NodeGroupNodesR
 	for _, i := range g.spec.NodeIndices() {
 		name := model.K3dNodeName(s.Instance, g.spec.Cluster, g.spec.Name, i)
 		state := protos.InstanceStatus_instanceCreating
-		if g.o.Phase == store.PhaseActive && contains(g.status.Nodes, name) {
+		if g.o.Phase == store.PhaseActive && slices.Contains(g.status.Nodes, name) {
 			state = protos.InstanceStatus_instanceRunning
 		}
 		res.Instances = append(res.Instances, &protos.Instance{Id: ProviderPrefix + name,
@@ -286,7 +269,7 @@ func (s *Server) NodeGroupTemplateNodeInfo(ctx context.Context, req *protos.Node
 	cpu := resource.NewMilliQuantity(int64(g.status.VCPUs*1000), resource.DecimalSI)
 	mem := resource.NewQuantity(g.status.MemoryBytes, resource.BinarySI)
 	allocMem := mem.DeepCopy()
-	allocMem.Sub(resource.MustParse("256Mi"))
+	allocMem.Sub(resource.MustParse(model.SystemReserved))
 	pods := resource.MustParse("110")
 	node := &corev1.Node{
 		ObjectMeta: metav1.ObjectMeta{Name: name, Labels: labels},

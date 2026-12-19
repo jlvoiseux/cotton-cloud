@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"strconv"
 	"strings"
 	"time"
 
@@ -136,9 +135,11 @@ func (s *service) createNodegroup(r *http.Request) (any, error) {
 			return nil, invalid(err.Error())
 		}
 	}
-	if _, err := model.Scaled(model.Resources{}, 0, req.Tags, 0); err != nil {
+	opts, err := model.ParseNodegroupTags(req.Tags)
+	if err != nil {
 		return nil, invalid(err.Error())
 	}
+	spec.UDP, spec.Ports = opts.UDP, opts.Ports
 	if spec.CapacityType == "" {
 		spec.CapacityType = "ON_DEMAND"
 	}
@@ -152,15 +153,9 @@ func (s *service) createNodegroup(r *http.Request) (any, error) {
 		return nil, err
 	}
 	for _, t := range spec.Taints {
-		if _, ok := model.KubeEffects[t.Effect]; !ok || t.Key == "" {
-			return nil, invalid(fmt.Sprintf("invalid taint %+v", t))
+		if err := validTaint(t); err != nil {
+			return nil, err
 		}
-	}
-	if spec.UDP, err = parseNodePorts(req.Tags); err != nil {
-		return nil, err
-	}
-	if spec.Ports, err = model.ParsePorts(req.Tags[model.TagPorts]); err != nil {
-		return nil, invalid(err.Error())
 	}
 	id := model.NodegroupID(clusterName, req.NodegroupName)
 	if err := s.checkHostPorts(id, spec); err != nil {
@@ -210,35 +205,12 @@ func applyUpdateConfig(spec *model.EKSNodegroupSpec, uc *nodegroupUpdateConfig) 
 	return nil
 }
 
-// parseNodePorts reads the UDP range from the node group's tags.
-func parseNodePorts(tags map[string]string) (*model.NodePorts, error) {
-	rng, ok := tags[model.TagUDPPorts]
-	if !ok {
-		if _, ok := tags[model.TagUDPHostPort]; ok {
-			return nil, invalid(model.TagUDPHostPort + " needs " + model.TagUDPPorts)
-		}
-		return nil, nil
+// validTaint checks a taint as EKS spells it.
+func validTaint(t model.Taint) error {
+	if _, ok := model.KubeEffects[t.Effect]; !ok || t.Key == "" {
+		return invalid(fmt.Sprintf("invalid taint %+v", t))
 	}
-	bad := invalid(fmt.Sprintf("tag %s: want a port range like 7000-7099, got %q", model.TagUDPPorts, rng))
-	lo, hi, ok := strings.Cut(rng, "-")
-	if !ok {
-		return nil, bad
-	}
-	start, err1 := strconv.Atoi(lo)
-	end, err2 := strconv.Atoi(hi)
-	if err1 != nil || err2 != nil || start < 1 || end > 65535 || end < start {
-		return nil, bad
-	}
-	p := &model.NodePorts{Start: start, Count: end - start + 1, HostStart: start}
-	if p.Count > model.MaxNodePorts {
-		return nil, invalid(fmt.Sprintf("tag %s: at most %d ports", model.TagUDPPorts, model.MaxNodePorts))
-	}
-	if h, ok := tags[model.TagUDPHostPort]; ok {
-		if p.HostStart, err1 = strconv.Atoi(h); err1 != nil || p.HostStart < 1 {
-			return nil, invalid(fmt.Sprintf("tag %s: want a port, got %q", model.TagUDPHostPort, h))
-		}
-	}
-	return p, nil
+	return nil
 }
 
 // checkHostPorts refuses a node group whose nodes, up to maxSize of them,
@@ -489,8 +461,8 @@ func (s *service) updateNodegroupConfig(r *http.Request) (any, error) {
 				}
 			}
 			for _, n := range t.AddOrUpdate {
-				if _, ok := model.KubeEffects[n.Effect]; !ok || n.Key == "" {
-					return invalid(fmt.Sprintf("invalid taint %+v", n))
+				if err := validTaint(n); err != nil {
+					return err
 				}
 				kept = append(kept, n)
 			}
