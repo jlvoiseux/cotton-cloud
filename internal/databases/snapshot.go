@@ -77,11 +77,11 @@ func TakeSnapshot(ctx context.Context, docker runtime.Docker, container string, 
 		return 0, fmt.Errorf("dump failed (%d): %s", code, strings.TrimSpace(out))
 	}
 	defer docker.Exec(ctx, container, []string{"rm", "-f", DumpPath})
-	if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
 		return 0, err
 	}
 	tmp := file + ".part"
-	f, err := os.Create(tmp)
+	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
 	if err != nil {
 		return 0, err
 	}

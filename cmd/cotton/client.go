@@ -17,6 +17,7 @@ import (
 	"github.com/jlvoiseux/cotton-cloud/internal/app"
 	"github.com/jlvoiseux/cotton-cloud/internal/environments"
 	"github.com/jlvoiseux/cotton-cloud/internal/model"
+	"github.com/jlvoiseux/cotton-cloud/internal/server"
 )
 
 // apiClient bounds calls to the internal API, which all answer at once.
@@ -27,6 +28,9 @@ var apiClient = &http.Client{Timeout: 30 * time.Second}
 func call(cfg app.Config, method, path string, body io.Reader, out any) error {
 	req, err := http.NewRequest(method, "http://"+cfg.Listen+path, body)
 	if err != nil {
+		return err
+	}
+	if err := authorize(cfg, req); err != nil {
 		return err
 	}
 	resp, err := apiClient.Do(req)
@@ -42,6 +46,17 @@ func call(cfg app.Config, method, path string, body io.Reader, out any) error {
 		return nil
 	}
 	return json.NewDecoder(resp.Body).Decode(out)
+}
+
+// authorize adds the operator token that cotton serve keeps in the data
+// directory, which the internal API's operator endpoints require.
+func authorize(cfg app.Config, req *http.Request) error {
+	token, err := server.ReadToken(cfg.DataDir)
+	if err != nil {
+		return fmt.Errorf("operator token (is cotton serve running with -data-dir %s?): %w", cfg.DataDir, err)
+	}
+	req.Header.Set(server.TokenHeader, token)
+	return nil
 }
 
 // fetchEndpoints asks a running instance where its services are.

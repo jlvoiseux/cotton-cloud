@@ -121,11 +121,11 @@ func (a *App) snapshotsHandler() http.Handler {
 		}
 		sr := &databases.SnapshotReconciler{Dir: a.snapshotsDir()}
 		file := sr.File(kind, id, snapshotBackup(spec))
-		if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
+		if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
-		f, err := os.Create(file)
+		f, err := os.OpenFile(file, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
 		if err == nil {
 			_, err = io.Copy(f, r.Body)
 			if cerr := f.Close(); err == nil {

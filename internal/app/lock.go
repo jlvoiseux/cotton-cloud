@@ -10,12 +10,16 @@ import (
 
 // lockDataDir takes the data directory's lock, held by cotton serve while it
 // runs: a second serve, or a reset, on the same directory is refused. The
-// kernel releases it if the process dies.
+// kernel releases it if the process dies. The directory holds passwords and
+// dumps in plain text, so only its owner may open it (0700).
 func lockDataDir(dataDir string) (unlock func(), err error) {
-	if err := os.MkdirAll(dataDir, 0o755); err != nil {
+	if err := os.MkdirAll(dataDir, 0o700); err != nil {
 		return nil, err
 	}
-	f, err := os.OpenFile(filepath.Join(dataDir, "lock"), os.O_CREATE|os.O_RDWR, 0o644)
+	if err := os.Chmod(dataDir, 0o700); err != nil {
+		return nil, err
+	}
+	f, err := os.OpenFile(filepath.Join(dataDir, "lock"), os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
 		return nil, err
 	}

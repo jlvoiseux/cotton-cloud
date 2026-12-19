@@ -17,6 +17,7 @@ import (
 	"k8s.io/client-go/kubernetes"
 
 	"github.com/jlvoiseux/cotton-cloud/internal/model"
+	"github.com/jlvoiseux/cotton-cloud/internal/server"
 )
 
 // The break-it exercises: Cotton Cloud killed in the middle of an apply, a
@@ -143,7 +144,13 @@ func TestBreakIt(t *testing.T) {
 // setEnvironment stops or starts an environment through the API.
 func (h *harness) setEnvironment(env, action string) {
 	h.t.Helper()
-	resp, err := http.Post("http://"+h.cfg.Listen+"/_cotton/environments/"+env+"/"+action, "", nil)
+	req, _ := http.NewRequest(http.MethodPost, "http://"+h.cfg.Listen+"/_cotton/environments/"+env+"/"+action, nil)
+	token, err := server.ReadToken(h.cfg.DataDir)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	req.Header.Set(server.TokenHeader, token)
+	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		h.t.Fatal(err)
 	}

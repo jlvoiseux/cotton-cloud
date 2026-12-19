@@ -39,6 +39,7 @@ type manifest struct {
 
 type clients struct {
 	api string
+	cfg app.Config
 	s3  *sdks3.Client
 	rds *sdkrds.Client
 }
@@ -54,6 +55,7 @@ func connect(cfg app.Config) (*clients, error) {
 	}
 	return &clients{
 		api: e.API.Host,
+		cfg: cfg,
 		s3:  sdkclient.S3(cfg.Region, s3.Host),
 		rds: sdkrds.NewFromConfig(sdkclient.Config(cfg.Region, e.API.Host)),
 	}, nil
@@ -145,7 +147,7 @@ func backup(args []string) error {
 		fmt.Printf("bucket %s: %d objects, %s\n", *b.Name, n, model.FormatBytes(size))
 	}
 	out, _ := json.MarshalIndent(m, "", "  ")
-	if err := os.WriteFile(filepath.Join(dir, "manifest.json"), out, 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "manifest.json"), out, 0o600); err != nil {
 		return err
 	}
 	fmt.Println("backup written to", dir)
@@ -156,7 +158,14 @@ func backup(args []string) error {
 func (c *clients) downloadSnapshot(ctx context.Context, key, dir string) error {
 	deadline := time.Now().Add(30 * time.Minute)
 	for {
-		resp, err := http.Get(c.api + "/_cotton/snapshots/" + key + "/dump")
+		req, err := http.NewRequest(http.MethodGet, c.api+"/_cotton/snapshots/"+key+"/dump", nil)
+		if err != nil {
+			return err
+		}
+		if err := authorize(c.cfg, req); err != nil {
+			return err
+		}
+		resp, err := http.DefaultClient.Do(req)
 		if err != nil {
 			return err
 		}
@@ -168,7 +177,7 @@ func (c *clients) downloadSnapshot(ctx context.Context, key, dir string) error {
 			if err := os.WriteFile(filepath.Join(dir, key+".json"), []byte(resp.Header.Get("X-Cotton-Snapshot")), 0o600); err != nil {
 				return err
 			}
-			f, err := os.Create(filepath.Join(dir, key+".dump"))
+			f, err := os.OpenFile(filepath.Join(dir, key+".dump"), os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
 			if err != nil {
 				return err
 			}
@@ -205,11 +214,11 @@ func (c *clients) downloadBucket(ctx context.Context, bucket, dir string) (int, 
 			if err != nil {
 				return n, total, err
 			}
-			if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 				obj.Body.Close()
 				return n, total, err
 			}
-			f, err := os.Create(path)
+			f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
 			if err == nil {
 				var w int64
 				w, err = io.Copy(f, obj.Body)
@@ -287,6 +296,10 @@ func restore(args []string) error {
 		}
 		req, _ := http.NewRequest(http.MethodPut, c.api+"/_cotton/snapshots/"+key, f)
 		req.Header.Set("X-Cotton-Snapshot", string(spec))
+		if err := authorize(c.cfg, req); err != nil {
+			f.Close()
+			return err
+		}
 		resp, err := http.DefaultClient.Do(req)
 		f.Close()
 		if err != nil {

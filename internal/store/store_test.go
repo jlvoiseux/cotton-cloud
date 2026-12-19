@@ -3,6 +3,7 @@ package store
 import (
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"sync"
 	"testing"
@@ -245,5 +246,27 @@ func TestUnchangedStatusWakesNoWatcher(t *testing.T) {
 	}
 	if err := s.UpdateStatus("vpc", "missing", u); err == nil {
 		t.Error("no error for a missing object")
+	}
+}
+
+// The database holds passwords in plain text: Open narrows an existing file
+// to 0600, and SQLite gives the WAL the same mode.
+func TestOpenOwnerOnly(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state.db")
+	if err := os.WriteFile(path, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if _, err := s.Create("vpc", "vpc-1", "", vpcSpec{CIDR: "10.0.0.0/16"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range []string{path, path + "-wal"} {
+		if fi, err := os.Stat(f); err != nil || fi.Mode().Perm() != 0o600 {
+			t.Errorf("%s: mode %v, %v", f, fi.Mode().Perm(), err)
+		}
 	}
 }

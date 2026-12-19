@@ -109,6 +109,10 @@ func New(cfg Config) (a *App, err error) {
 	if err != nil {
 		return nil, err
 	}
+	token, err := server.LoadOrCreateToken(cfg.DataDir)
+	if err != nil {
+		return nil, fmt.Errorf("operator token: %w", err)
+	}
 	st, err := store.Open(filepath.Join(cfg.DataDir, "state.db"))
 	if err != nil {
 		return nil, fmt.Errorf("open store: %w", err)
@@ -150,6 +154,12 @@ func New(cfg Config) (a *App, err error) {
 		}
 	}
 
+	// Clusters call the token webhook, the pod identity credentials and
+	// the metrics without credentials; the endpoints only the cotton CLI
+	// uses need the operator token, as every container can reach the API.
+	operator := func(pattern string, h http.Handler) {
+		a.Facade.HandleInternal(pattern, server.RequireToken(token, h))
+	}
 	a.Facade.AddQuery(sts.New(id))
 	a.Facade.AddQuery(ec2.New(id, st))
 	a.Facade.AddQuery(iam.New(id, st))
@@ -165,7 +175,7 @@ func New(cfg Config) (a *App, err error) {
 	a.Facade.AddJSON(ssm.New(id, st))
 	a.Facade.AddRest(route53.New(id, st))
 	a.DNS = &dns.Responder{Store: st, Addr: fmt.Sprintf("127.0.0.1:%d", cfg.DNSPort)}
-	a.Facade.HandleInternal("GET /_cotton/dns", a.dnsHandler())
+	operator("GET /_cotton/dns", a.dnsHandler())
 	a.Autoscalers = &autoscaler.Listeners{Instance: cfg.Instance, Store: st}
 	a.Facade.HandleInternal("POST /_cotton/eks/authenticate", eks.WebhookHandler(cfg.AccountID))
 	a.Facade.HandleInternal("GET /_cotton/eks/pod-identity/{cluster}/credentials", eks.PodIdentityCredentials(cfg.Instance, id, st, a.Clusters))
@@ -176,18 +186,18 @@ func New(cfg Config) (a *App, err error) {
 	a.webhookCA = ca
 	a.Webhooks = server.NewTLS(fmt.Sprintf("127.0.0.1:%d", cfg.WebhookPort), server.Local(eks.PodIdentityWebhook(st, a.podIdentity.Load)), tlsConfig)
 	a.Facade.SetS3Control(s3control.New(st))
-	a.Facade.HandleInternal("GET /_cotton/endpoints", http.HandlerFunc(a.serveEndpoints))
+	operator("GET /_cotton/endpoints", http.HandlerFunc(a.serveEndpoints))
 	a.Facade.HandleInternal("GET /_cotton/metrics", metrics.Handler())
 	envs := environments.Handler(st, a.Manager.Resync)
-	a.Facade.HandleInternal("GET /_cotton/environments", envs)
+	operator("GET /_cotton/environments", envs)
 	snapshots := a.snapshotsHandler()
-	a.Facade.HandleInternal("GET /_cotton/snapshots/{kind}/{id}/dump", snapshots)
-	a.Facade.HandleInternal("PUT /_cotton/snapshots/{kind}/{id}", snapshots)
+	operator("GET /_cotton/snapshots/{kind}/{id}/dump", snapshots)
+	operator("PUT /_cotton/snapshots/{kind}/{id}", snapshots)
 	usageAPI := a.usageHandler()
-	a.Facade.HandleInternal("GET /_cotton/usage", usageAPI)
-	a.Facade.HandleInternal("PUT /_cotton/budget/{line}", usageAPI)
-	a.Facade.HandleInternal("POST /_cotton/environments/{env}/stop", envs)
-	a.Facade.HandleInternal("POST /_cotton/environments/{env}/start", envs)
+	operator("GET /_cotton/usage", usageAPI)
+	operator("PUT /_cotton/budget/{line}", usageAPI)
+	operator("POST /_cotton/environments/{env}/stop", envs)
+	operator("POST /_cotton/environments/{env}/start", envs)
 	a.Server = server.New(cfg.Listen, server.Local(a.Facade))
 	a.S3Proxy = server.New(fmt.Sprintf("127.0.0.1:%d", cfg.S3Port), server.Local(s3proxy.New(func() string {
 		st, _ := regional.Endpoint(a.Store, "s3")

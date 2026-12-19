@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -87,6 +88,8 @@ func Open(path string) (*Store, error) {
 	dsn := "file:" + path + "?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(on)"
 	if path == ":memory:" {
 		dsn = "file::memory:"
+	} else if err := ownerOnly(path); err != nil {
+		return nil, err
 	}
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
@@ -99,6 +102,18 @@ func Open(path string) (*Store, error) {
 		return nil, fmt.Errorf("migrate store: %w", err)
 	}
 	return s, nil
+}
+
+// ownerOnly creates the database file readable by its owner only (0600),
+// or narrows an existing one: it holds passwords and parameters in plain
+// text. SQLite gives the WAL and shared-memory files the database's mode.
+func ownerOnly(path string) error {
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return err
+	}
+	f.Close()
+	return os.Chmod(path, 0o600)
 }
 
 func (s *Store) Close() error { return s.db.Close() }
