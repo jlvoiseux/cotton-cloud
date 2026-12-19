@@ -14,10 +14,8 @@ const KindVPCPeering = "vpc-peering-connection"
 type VPCPeeringSpec struct {
 	RequesterVPC string `json:"requesterVpc"`
 	AccepterVPC  string `json:"accepterVpc"`
-	PeerOwnerID  string `json:"peerOwnerId"`
-	PeerRegion   string `json:"peerRegion"`
-	// State is the API's status code: pending-acceptance, active,
-	// rejected (and deleted, once removed).
+	// State is the API's status code: pending-acceptance or active (and
+	// deleted, once removed). Both VPCs are this account's, in its region.
 	State string `json:"state"`
 	// Options, recorded: allowDnsResolutionFromRemoteVpc per side.
 	RequesterDNS bool `json:"requesterDns,omitempty"`

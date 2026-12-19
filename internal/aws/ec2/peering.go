@@ -16,7 +16,6 @@ func (s *service) peeringActions() map[string]aws.Action {
 	return map[string]aws.Action{
 		"CreateVpcPeeringConnection":        s.createVpcPeeringConnection,
 		"AcceptVpcPeeringConnection":        s.acceptVpcPeeringConnection,
-		"RejectVpcPeeringConnection":        s.rejectVpcPeeringConnection,
 		"DeleteVpcPeeringConnection":        s.deleteVpcPeeringConnection,
 		"DescribeVpcPeeringConnections":     s.describeVpcPeeringConnections,
 		"ModifyVpcPeeringConnectionOptions": s.modifyVpcPeeringConnectionOptions,
@@ -63,8 +62,9 @@ type describePeeringsResult struct {
 	Items   []peeringItem `xml:"item"`
 }
 
-func (s *service) vpcInfo(vpcID string, owner, region string, dns bool, active bool) peeringVpcInfo {
-	info := peeringVpcInfo{OwnerID: owner, VpcID: vpcID, Region: region}
+// vpcInfo describes one side: both are VPCs of this account and region.
+func (s *service) vpcInfo(vpcID string, dns bool, active bool) peeringVpcInfo {
+	info := peeringVpcInfo{OwnerID: s.id.AccountID, VpcID: vpcID, Region: s.id.Region}
 	if o, err := s.store.Get(model.KindVPC, vpcID); err == nil {
 		var spec model.VPCSpec
 		o.DecodeSpec(&spec)
@@ -85,8 +85,8 @@ func (s *service) peeringItem(o *store.Object) peeringItem {
 	active := spec.State == "active"
 	item := peeringItem{
 		VpcPeeringConnectionID: o.ID,
-		RequesterVpcInfo:       s.vpcInfo(spec.RequesterVPC, s.id.AccountID, s.id.Region, spec.RequesterDNS, active),
-		AccepterVpcInfo:        s.vpcInfo(spec.AccepterVPC, spec.PeerOwnerID, spec.PeerRegion, spec.AccepterDNS, active),
+		RequesterVpcInfo:       s.vpcInfo(spec.RequesterVPC, spec.RequesterDNS, active),
+		AccepterVpcInfo:        s.vpcInfo(spec.AccepterVPC, spec.AccepterDNS, active),
 		TagSet:                 toTagSet(o.Tags),
 	}
 	code := spec.State
@@ -96,11 +96,9 @@ func (s *service) peeringItem(o *store.Object) peeringItem {
 	item.Status.Code = code
 	switch code {
 	case "pending-acceptance":
-		item.Status.Message = "Pending Acceptance by " + spec.PeerOwnerID
+		item.Status.Message = "Pending Acceptance by " + s.id.AccountID
 	case "active":
 		item.Status.Message = "Active"
-	case "rejected":
-		item.Status.Message = "Rejected by " + spec.PeerOwnerID
 	case "deleting":
 		item.Status.Message = "Deleting"
 	}
@@ -116,17 +114,8 @@ func (s *service) createVpcPeeringConnection(ctx context.Context, p aws.Params) 
 	if err != nil {
 		return nil, err
 	}
-	owner := p.String("PeerOwnerId")
-	if owner == "" {
-		owner = s.id.AccountID
-	}
-	region := p.String("PeerRegion")
-	if region == "" {
-		region = s.id.Region
-	}
-	if owner != s.id.AccountID || region != s.id.Region {
-		return nil, &aws.Error{Code: "InvalidParameterValue", Status: 400,
-			Message: "Cotton Cloud peers VPCs of its own account and region only"}
+	if owner, region := p.String("PeerOwnerId"), p.String("PeerRegion"); (owner != "" && owner != s.id.AccountID) || (region != "" && region != s.id.Region) {
+		return nil, clientError("InvalidParameterValue", "Cotton Cloud peers VPCs of its own account and region only")
 	}
 	for _, id := range []string{requester, accepter} {
 		if _, err := s.liveVPC(id); err != nil {
@@ -134,10 +123,9 @@ func (s *service) createVpcPeeringConnection(ctx context.Context, p aws.Params) 
 		}
 	}
 	if requester == accepter {
-		return nil, &aws.Error{Code: "InvalidParameterValue", Status: 400, Message: "A VPC cannot be peered with itself"}
+		return nil, clientError("InvalidParameterValue", "A VPC cannot be peered with itself")
 	}
-	spec := model.VPCPeeringSpec{RequesterVPC: requester, AccepterVPC: accepter, PeerOwnerID: owner, PeerRegion: region,
-		State: "pending-acceptance"}
+	spec := model.VPCPeeringSpec{RequesterVPC: requester, AccepterVPC: accepter, State: "pending-acceptance"}
 	o, err := s.store.Create(model.KindVPCPeering, aws.NewID("pcx"), "", spec, p.EC2TagSpecifications("vpc-peering-connection"))
 	if err != nil {
 		return nil, err
@@ -165,8 +153,7 @@ func (s *service) setPeeringState(p aws.Params, from, to string) (*store.Object,
 		return nil, err
 	}
 	if spec.State != from {
-		return nil, &aws.Error{Code: "InvalidStateTransition", Status: 400,
-			Message: "Invalid state transition for pcx " + id + ": " + spec.State + " to " + to}
+		return nil, clientError("InvalidStateTransition", "Invalid state transition for pcx "+id+": "+spec.State+" to "+to)
 	}
 	spec.State = to
 	if err := s.store.UpdateSpec(model.KindVPCPeering, id, spec); err != nil {
@@ -181,13 +168,6 @@ func (s *service) acceptVpcPeeringConnection(ctx context.Context, p aws.Params) 
 		return nil, err
 	}
 	return &peeringResult{peeringItem: s.peeringItem(o)}, nil
-}
-
-func (s *service) rejectVpcPeeringConnection(ctx context.Context, p aws.Params) (any, error) {
-	if _, err := s.setPeeringState(p, "pending-acceptance", "rejected"); err != nil {
-		return nil, err
-	}
-	return ok(), nil
 }
 
 func (s *service) deleteVpcPeeringConnection(ctx context.Context, p aws.Params) (any, error) {
@@ -259,8 +239,7 @@ func (s *service) modifyVpcPeeringConnectionOptions(ctx context.Context, p aws.P
 		return nil, err
 	}
 	if spec.State != "active" {
-		return nil, &aws.Error{Code: "OperationNotPermitted", Status: 400,
-			Message: "Peering connection " + id + " is not active"}
+		return nil, clientError("OperationNotPermitted", "Peering connection "+id+" is not active")
 	}
 	res := &modifyPeeringOptionsResult{}
 	if p.Has("RequesterPeeringConnectionOptions") {

@@ -30,6 +30,9 @@ func TestPeering(t *testing.T) {
 	if _, err := c.CreateVpcPeeringConnection(ctx, &sdkec2.CreateVpcPeeringConnectionInput{VpcId: &tools, PeerVpcId: sdkaws.String("vpc-0nope")}); code(err) != "InvalidVpcID.NotFound" {
 		t.Errorf("missing peer: %v", err)
 	}
+	if _, err := c.CreateVpcPeeringConnection(ctx, &sdkec2.CreateVpcPeeringConnectionInput{VpcId: &tools, PeerVpcId: &dev, PeerOwnerId: sdkaws.String("210987654321")}); code(err) != "InvalidParameterValue" {
+		t.Errorf("another account: %v", err)
+	}
 	if _, err := c.ModifyVpcPeeringConnectionOptions(ctx, &sdkec2.ModifyVpcPeeringConnectionOptionsInput{VpcPeeringConnectionId: &pcx,
 		RequesterPeeringConnectionOptions: &types.PeeringConnectionOptionsRequest{AllowDnsResolutionFromRemoteVpc: sdkaws.Bool(true)}}); code(err) != "OperationNotPermitted" {
 		t.Errorf("options before acceptance: %v", err)
