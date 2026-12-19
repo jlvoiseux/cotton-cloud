@@ -2,7 +2,7 @@
 # encryption, and a lifecycle that aborts stale multipart uploads and,
 # when expire_days is set, expires objects.
 #
-# On Cotton Cloud lifecycle rules are applied (hourly); the access block
+# On Cotton Cloud lifecycle rules are applied (daily); the access block
 # and encryption are records.
 
 terraform {

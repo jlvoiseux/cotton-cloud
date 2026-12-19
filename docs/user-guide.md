@@ -253,12 +253,13 @@ deleted from the Usage page.
 
 ## Backups and snapshots
 
-Every running database gets an automated snapshot each day. Snapshots are dumps kept in the
+Every running RDS instance and DocumentDB cluster whose backup retention period is above zero
+gets an automated snapshot each day, kept for that many days. Snapshots are dumps kept in the
 store and listed by the usual `Describe*Snapshots` calls.
 
 ```sh
-cotton backup ~/Backups/cotton-2026-12-19    # snapshot every database, copy dumps and buckets
-cotton restore ~/Backups/cotton-2026-12-19   # put the objects back and import the snapshots
+cotton backup ~/Backups/cotton-latest    # snapshot every database, copy dumps and buckets
+cotton restore ~/Backups/cotton-latest   # put the objects back and import the snapshots
 ```
 
 A backup is a plain folder. `restore` recreates missing buckets and puts their objects back,
@@ -284,9 +285,10 @@ Resources tagged as managed by OpenTofu are badged.
 ## Monitoring
 
 With `-observability` (the default), Cotton Cloud runs Prometheus, Loki, Alertmanager and
-Grafana. Grafana is at <http://127.0.0.1:4569>, with dashboards for clusters, databases and the
-budget. Clusters with the `amazon-cloudwatch-observability` add-on ship their metrics and pod
-logs to it. Applications can send OTLP to the collector in their cluster.
+Grafana. Grafana is at <http://127.0.0.1:4569>, with dashboards for clusters, databases, S3 and
+ECR, and Cotton Cloud itself; a budget line over its target fires an alert. Clusters with the
+`amazon-cloudwatch-observability` add-on ship their metrics and pod logs to it. Applications can
+send OTLP to the collector in their cluster.
 
 The CloudWatch API itself (metrics, logs, alarms) is not emulated. Define dashboards and alerts
 as Grafana and Prometheus configuration.

@@ -134,7 +134,7 @@ func (h *harness) restart() {
 
 func listenAddr() string {
 	if v := os.Getenv("E2E_LISTEN"); v != "" {
-		return v // CI on Linux: 0.0.0.0:<port>, so containers reach the host
+		return v // on Linux, e.g. 0.0.0.0:<port>, so containers reach the host
 	}
 	return "127.0.0.1:0"
 }

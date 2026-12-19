@@ -5,7 +5,7 @@ import (
 	"github.com/jlvoiseux/cotton-cloud/internal/store"
 )
 
-// Network records (Tier 2): security groups, internet and NAT gateways,
+// Network records: security groups, internet and NAT gateways,
 // Elastic IPs and route tables are kept so the network module applies,
 // reads back and destroys as on AWS. Nothing realizes them: every VPC is
 // one flat Docker network with egress through Docker's own NAT, and

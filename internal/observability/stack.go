@@ -18,7 +18,7 @@ import (
 	"github.com/jlvoiseux/cotton-cloud/internal/regional"
 )
 
-// Images are pinned; each was checked on arm64.
+// Images are pinned; all publish arm64 builds.
 const (
 	ImagePrometheus   = "prom/prometheus:v3.5.0"
 	ImageLoki         = "grafana/loki:3.5.3"

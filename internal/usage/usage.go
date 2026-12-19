@@ -44,8 +44,7 @@ type Line struct {
 // Over reports whether the line is over its target.
 func (l Line) Over() bool { return l.Known && l.Target > 0 && l.Used > l.Target }
 
-// Lines in display order, with default targets from the resource budget
-// (big picture: ~36 GB peak RAM, ~400 GB of disk for the whole project).
+// Lines in display order, with their default targets.
 var lines = []struct {
 	Name, Description string
 	Default           int64

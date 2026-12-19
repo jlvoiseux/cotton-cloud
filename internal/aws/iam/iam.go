@@ -1,7 +1,7 @@
 // Package iam serves IAM roles and managed-policy attachments as records.
 //
-// Nothing is enforced (a non-goal): roles exist because EKS and node groups
-// require their ARNs, and the OpenTofu is written least-privilege anyway.
+// Nothing is enforced: roles exist because EKS and node groups require
+// their ARNs.
 // Managed policy ARNs are kept as strings, never resolved.
 package iam
 

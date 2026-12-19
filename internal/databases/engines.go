@@ -30,7 +30,7 @@ type Engine struct {
 	SetPassword func(old string) []string
 }
 
-// Images are pinned to major versions, checked on arm64.
+// Images are pinned to major versions; all publish arm64 builds.
 var postgresMajors = map[string]bool{"14": true, "15": true, "16": true, "17": true}
 
 // DefaultPostgresVersion is reported when CreateDBInstance names none.

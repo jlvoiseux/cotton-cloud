@@ -133,7 +133,6 @@ environment.
   upgrades are not implemented; master password changes are.
 - The CloudWatch API itself (metrics, logs, alarms) is not served: dashboards and alerts
   are Grafana and Prometheus configuration.
-- The per-cluster Headlamp add-on is not implemented.
 - Start an environment before applying to it: the Kubernetes and Helm providers cannot
   reach a stopped cluster. An add-on deleted while its environment is stopped stays in
   the cluster.

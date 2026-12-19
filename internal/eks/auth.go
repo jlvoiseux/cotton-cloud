@@ -18,7 +18,7 @@ import (
 // calls STS with it to learn the caller. Every Cotton Cloud cluster's API
 // server is started with a webhook token authenticator pointing here, which
 // accepts well-formed tokens and maps them to an admin identity: signatures
-// and IAM are not enforced (non-goals).
+// and IAM are not enforced.
 
 const tokenPrefix = "k8s-aws-v1."
 
