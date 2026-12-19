@@ -192,3 +192,24 @@ func TestNodegroupCapsAndRelabels(t *testing.T) {
 		t.Errorf("taints = %v", node.Spec.Taints)
 	}
 }
+
+func TestNodegroupFixedPortsOnNodeZero(t *testing.T) {
+	st, fc, r := nodegroupFixture(t, model.EKSNodegroupSpec{
+		Name: "p4", MaxSize: 2, DesiredSize: 2,
+		Ports: []model.FixedPort{{Host: 1666, Node: 31666, Protocol: "tcp"}},
+	})
+	r.Clusters = fc
+	ctx := context.Background()
+	fc.Create(ctx, runtime.ClusterSpec{Name: "t-dev"})
+	st.UpdateStatus(model.KindEKSCluster, "dev", store.StatusUpdate{Phase: store.PhaseActive})
+	if _, err := r.Reconcile(ctx, get(t, st, "dev/p4")); err != nil {
+		t.Fatal(err)
+	}
+	nodes := fc.Cluster("t-dev").Nodes
+	if p := nodes["t-dev-p4-0"].Spec.Ports; len(p) != 1 || p[0] != (runtime.PortRange{HostStart: 1666, ContainerStart: 31666, Count: 1, Protocol: "tcp"}) {
+		t.Errorf("node 0 ports = %+v", p)
+	}
+	if p := nodes["t-dev-p4-1"].Spec.Ports; len(p) != 0 {
+		t.Errorf("node 1 ports = %+v", p)
+	}
+}

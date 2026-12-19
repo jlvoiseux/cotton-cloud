@@ -161,3 +161,37 @@ func TestNodegroupValidation(t *testing.T) {
 		t.Errorf("missing: %v", err)
 	}
 }
+
+func TestNodegroupFixedPorts(t *testing.T) {
+	f := setup(t)
+	f.create(t, "dev")
+	ng, err := f.nodegroup("p4", 1, map[string]string{model.TagPorts: "1666:31666/tcp 7777/udp"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	o, _ := f.st.Get(model.KindEKSNodegroup, model.NodegroupID("dev", *ng.NodegroupName))
+	var spec model.EKSNodegroupSpec
+	o.DecodeSpec(&spec)
+	want := []model.FixedPort{{Host: 1666, Node: 31666, Protocol: "tcp"}, {Host: 7777, Node: 7777, Protocol: "udp"}}
+	if len(spec.Ports) != 2 || spec.Ports[0] != want[0] || spec.Ports[1] != want[1] {
+		t.Errorf("ports %+v", spec.Ports)
+	}
+	for tag, why := range map[string]string{
+		"1666:30000/tcp":   "same host port",
+		"7777/udp":         "same host port and protocol",
+		"80:30080":         "no protocol",
+		"80:30080/sctp":    "bad protocol",
+		"70000/tcp":        "out of range",
+		"80/tcp 80:81/tcp": "listed twice",
+	} {
+		if _, err := f.nodegroup("web", 1, map[string]string{model.TagPorts: tag}); code(err) != "InvalidParameterException" {
+			t.Errorf("%s (%s): %v", tag, why, err)
+		}
+	}
+	if _, err := f.nodegroup("web", 1, map[string]string{model.TagPorts: "1666/udp 80:30080/tcp"}); err != nil {
+		t.Errorf("other protocol, other port: %v", err)
+	}
+	if _, err := f.nodegroup("game", 2, map[string]string{model.TagUDPPorts: "7700-7799"}); code(err) != "InvalidParameterException" {
+		t.Errorf("UDP range over a fixed port: %v", err)
+	}
+}

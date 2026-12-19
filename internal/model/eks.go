@@ -1,6 +1,7 @@
 package model
 
 import (
+	"strconv"
 	"fmt"
 	"strings"
 
@@ -135,8 +136,10 @@ type EKSNodegroupSpec struct {
 	Labels         map[string]string `json:"labels"`
 	Taints         []Taint           `json:"taints"`
 	// UDP is the UDP port range published by every node, if any.
-	UDP       *NodePorts `json:"udp,omitempty"`
-	CreatedAt float64    `json:"createdAt"`
+	UDP *NodePorts `json:"udp,omitempty"`
+	// Ports are fixed ports node 0 publishes on 127.0.0.1 (TagPorts).
+	Ports     []FixedPort `json:"ports,omitempty"`
+	CreatedAt float64     `json:"createdAt"`
 }
 
 // Taint is a node taint as the EKS API spells it (effect NO_SCHEDULE,
@@ -179,7 +182,54 @@ const (
 	// TagUDPHostPort is the first host port, for node 0. Default: the start
 	// of the range.
 	TagUDPHostPort = "cotton.cloud/udp-host-port"
+	// TagPorts lists ports node 0 of the group publishes on the Mac's
+	// 127.0.0.1, separated by spaces: "HOST:NODE/PROTO" or "PORT/PROTO"
+	// (the same port on both sides), PROTO tcp or udp. The node port is
+	// a Service's nodePort (30000-32767) or a pod's hostPort: kube-proxy
+	// forwards a nodePort from node 0 to the pod wherever it runs.
+	// Example: "1666:31666/tcp 80:30080/tcp 443:30443/tcp".
+	TagPorts = "cotton.cloud/ports"
 )
+
+// FixedPort is one port node 0 publishes.
+type FixedPort struct {
+	Host     int    `json:"host"`
+	Node     int    `json:"node"`
+	Protocol string `json:"protocol"` // tcp or udp
+}
+
+func (p FixedPort) String() string {
+	return fmt.Sprintf("%d:%d/%s", p.Host, p.Node, p.Protocol)
+}
+
+// ParsePorts reads TagPorts.
+func ParsePorts(v string) ([]FixedPort, error) {
+	var out []FixedPort
+	seen := map[string]bool{}
+	for _, f := range strings.Fields(v) {
+		bad := fmt.Errorf("tag %s: want HOST:NODE/PROTO or PORT/PROTO, got %q", TagPorts, f)
+		ports, proto, ok := strings.Cut(f, "/")
+		if !ok || (proto != "tcp" && proto != "udp") {
+			return nil, bad
+		}
+		host, node, hasNode := strings.Cut(ports, ":")
+		if !hasNode {
+			node = host
+		}
+		h, err1 := strconv.Atoi(host)
+		n, err2 := strconv.Atoi(node)
+		if err1 != nil || err2 != nil || h < 1 || h > 65535 || n < 1 || n > 65535 {
+			return nil, bad
+		}
+		key := fmt.Sprintf("%d/%s", h, proto)
+		if seen[key] {
+			return nil, fmt.Errorf("tag %s: host port %s listed twice", TagPorts, key)
+		}
+		seen[key] = true
+		out = append(out, FixedPort{Host: h, Node: n, Protocol: proto})
+	}
+	return out, nil
+}
 
 // MaxNodePorts bounds a node group's port range: Docker publishes each
 // port separately.

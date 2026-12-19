@@ -36,7 +36,8 @@ type nodegroupView struct {
 	Object *store.Object
 	Spec   model.EKSNodegroupSpec
 	Status model.EKSNodegroupStatus
-	// HostPorts is the UDP range published on the Mac, "" without one.
+	// HostPorts is what the group publishes on the Mac: its UDP range and
+	// node 0's fixed ports, "" without any.
 	HostPorts string
 }
 
@@ -55,6 +56,12 @@ func (c *Console) clusterView(o *store.Object) (*clusterView, error) {
 		if p := nv.Spec.UDP; p != nil {
 			first, last := p.HostRange(nv.Spec.MaxSize)
 			nv.HostPorts = fmt.Sprintf("%d-%d → %d-%d", p.Start, p.Start+p.Count-1, first, last)
+		}
+		for _, p := range nv.Spec.Ports {
+			if nv.HostPorts != "" {
+				nv.HostPorts += ", "
+			}
+			nv.HostPorts += fmt.Sprintf("127.0.0.1:%d → %d/%s", p.Host, p.Node, p.Protocol)
 		}
 		v.Nodes += nv.Spec.DesiredSize
 		v.Nodegroups = append(v.Nodegroups, nv)

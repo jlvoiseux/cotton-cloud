@@ -159,6 +159,9 @@ func (s *service) createNodegroup(r *http.Request) (any, error) {
 	if spec.UDP, err = parseNodePorts(req.Tags); err != nil {
 		return nil, err
 	}
+	if spec.Ports, err = model.ParsePorts(req.Tags[model.TagPorts]); err != nil {
+		return nil, invalid(err.Error())
+	}
 	id := model.NodegroupID(clusterName, req.NodegroupName)
 	if err := s.checkHostPorts(id, spec); err != nil {
 		return nil, err
@@ -239,14 +242,18 @@ func parseNodePorts(tags map[string]string) (*model.NodePorts, error) {
 }
 
 // checkHostPorts refuses a node group whose nodes, up to maxSize of them,
-// could publish a host port another node group publishes.
+// could publish a host port another node group publishes, or that
+// publishes the same port twice.
 func (s *service) checkHostPorts(id string, spec model.EKSNodegroupSpec) error {
-	if spec.UDP == nil {
-		return nil
-	}
-	first, last := spec.UDP.HostRange(spec.MaxSize)
-	if last > 65535 {
-		return invalid(fmt.Sprintf("UDP host ports %d-%d for %d nodes go past 65535", first, last, spec.MaxSize))
+	if spec.UDP != nil {
+		if _, last := spec.UDP.HostRange(spec.MaxSize); last > 65535 {
+			return invalid(fmt.Sprintf("UDP host ports %d-%d for %d nodes go past 65535", spec.UDP.HostStart, last, spec.MaxSize))
+		}
+		for _, p := range spec.Ports {
+			if f, l := spec.UDP.HostRange(spec.MaxSize); p.Protocol == "udp" && p.Host >= f && p.Host <= l {
+				return invalid(fmt.Sprintf("tag %s: %s is in the group's own UDP host ports %d-%d", model.TagPorts, p, f, l))
+			}
+		}
 	}
 	others, err := s.store.List(model.KindEKSNodegroup)
 	if err != nil {
@@ -258,13 +265,43 @@ func (s *service) checkHostPorts(id string, spec model.EKSNodegroupSpec) error {
 		}
 		var other model.EKSNodegroupSpec
 		o.DecodeSpec(&other)
-		if other.UDP == nil {
-			continue
+		if err := portsOverlap(spec, other); err != nil {
+			return invalid(fmt.Sprintf("%v (node group %s)", err, o.ID))
 		}
-		f, l := other.UDP.HostRange(other.MaxSize)
+	}
+	return nil
+}
+
+// portsOverlap reports a host port both groups would publish.
+func portsOverlap(a, b model.EKSNodegroupSpec) error {
+	if a.UDP != nil && b.UDP != nil {
+		first, last := a.UDP.HostRange(a.MaxSize)
+		f, l := b.UDP.HostRange(b.MaxSize)
 		if first <= l && f <= last {
-			return invalid(fmt.Sprintf("UDP host ports %d-%d (for up to %d nodes) overlap node group %s's %d-%d; set the %s tag",
-				first, last, spec.MaxSize, o.ID, f, l, model.TagUDPHostPort))
+			return fmt.Errorf("UDP host ports %d-%d (for up to %d nodes) overlap %d-%d; set the %s tag",
+				first, last, a.MaxSize, f, l, model.TagUDPHostPort)
+		}
+	}
+	inUDP := func(g model.EKSNodegroupSpec, p model.FixedPort) bool {
+		if g.UDP == nil || p.Protocol != "udp" {
+			return false
+		}
+		f, l := g.UDP.HostRange(g.MaxSize)
+		return p.Host >= f && p.Host <= l
+	}
+	for _, p := range a.Ports {
+		if inUDP(b, p) {
+			return fmt.Errorf("tag %s: %s is in the UDP host ports of another group", model.TagPorts, p)
+		}
+		for _, q := range b.Ports {
+			if p.Host == q.Host && p.Protocol == q.Protocol {
+				return fmt.Errorf("tag %s: host port %d/%s is already published", model.TagPorts, p.Host, p.Protocol)
+			}
+		}
+	}
+	for _, q := range b.Ports {
+		if inUDP(a, q) {
+			return fmt.Errorf("UDP host ports overlap port %s of another group", q)
 		}
 	}
 	return nil

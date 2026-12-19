@@ -282,6 +282,11 @@ func (r *NodegroupReconciler) nodeSpec(id string, spec model.EKSNodegroupSpec, i
 		kubeLabels[model.KubeLabelHostPortOffset] = strconv.Itoa(host - p.Start)
 		ns.Ports = []runtime.PortRange{{HostStart: host, ContainerStart: p.Start, Count: p.Count, Protocol: "udp"}}
 	}
+	if i == 0 {
+		for _, p := range spec.Ports {
+			ns.Ports = append(ns.Ports, runtime.PortRange{HostStart: p.Host, ContainerStart: p.Node, Count: 1, Protocol: p.Protocol})
+		}
+	}
 	return ns
 }
 
