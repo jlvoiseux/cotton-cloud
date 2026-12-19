@@ -29,14 +29,23 @@ const (
 	RestorePath = "/tmp/cotton-restore"
 )
 
-// PostgresBackup dumps every database and role. A restore into a new
-// instance reports the roles and databases it already has, harmlessly.
-func PostgresBackup(user, password string) Backup {
-	env := "PGPASSWORD='" + strings.ReplaceAll(password, "'", `'\''`) + "' "
+// PostgresBackup dumps every database and role. A restore stops at the
+// first error, but for the master user and its database (dbName, or the
+// user's name): the new instance has them already, so their CREATE
+// statements are left out.
+func PostgresBackup(user, password, dbName string) Backup {
+	env := "PGPASSWORD=" + shellQuote(password) + " "
+	if dbName == "" {
+		dbName = user // the image's default database
+	}
+	skip := "awk -v r1=" + shellQuote("CREATE ROLE "+user+";") + " -v r2=" + shellQuote("CREATE ROLE "+quoteIdent(user)+";") +
+		" -v d1=" + shellQuote("CREATE DATABASE "+dbName+" ") + " -v d2=" + shellQuote("CREATE DATABASE "+quoteIdent(dbName)+" ") +
+		` '$0 != r1 && $0 != r2 && index($0, d1) != 1 && index($0, d2) != 1' ` + RestorePath
 	return Backup{
-		Dump:    []string{"sh", "-c", env + "pg_dumpall -U " + shellQuote(user) + " -f " + DumpPath},
-		Restore: []string{"sh", "-c", env + "psql -q -U " + shellQuote(user) + " -d postgres -f " + RestorePath + " >/dev/null"},
-		Ext:     "sql",
+		Dump: []string{"sh", "-c", env + "pg_dumpall -U " + shellQuote(user) + " -f " + DumpPath},
+		Restore: []string{"sh", "-c", "set -o pipefail; " + skip + " | " + env +
+			"psql -q -v ON_ERROR_STOP=1 -U " + shellQuote(user) + " -d postgres >/dev/null"},
+		Ext: "sql",
 	}
 }
 
@@ -135,9 +144,16 @@ func (r *SnapshotReconciler) File(kind, id string, b Backup) string {
 	return filepath.Join(r.Dir, kind, strings.ReplaceAll(id, ":", "_")+"."+b.Ext)
 }
 
+// maxSnapshotFailures is the number of failed dumps after which a snapshot
+// fails for good, rather than holding up its database's deletion.
+const maxSnapshotFailures = 5
+
 func (r *SnapshotReconciler) Reconcile(ctx context.Context, o *store.Object) (reconcile.Outcome, error) {
 	var status model.DBSnapshotStatus
 	o.DecodeStatus(&status)
+	if status.Failures >= maxSnapshotFailures {
+		return reconcile.Outcome{Phase: store.PhaseFailed, Status: status, Message: o.Message}, nil
+	}
 	if status.File != "" {
 		if _, err := os.Stat(status.File); err == nil {
 			return reconcile.Outcome{Status: status}, nil
@@ -163,15 +179,33 @@ func (r *SnapshotReconciler) Reconcile(ctx context.Context, o *store.Object) (re
 	}
 	var srcStatus model.DBStatus
 	src.DecodeStatus(&srcStatus)
-	running := src.Phase == store.PhaseActive || (src.Deleting && srcStatus.Container != "")
-	if !running || srcStatus.Container == "" {
+	final := src.Deleting && srcStatus.Container != ""
+	if (src.Phase != store.PhaseActive && !final) || srcStatus.Container == "" {
 		return reconcile.Outcome{Phase: store.PhasePending, RequeueAfter: reconcile.DefaultPoll}, nil
+	}
+	if final {
+		// The final snapshot of a database stopped with its environment:
+		// started for the dump, removed after.
+		if err := r.Docker.StartContainer(ctx, srcStatus.Container); err != nil {
+			return r.failed(status, err)
+		}
 	}
 	size, err := TakeSnapshot(ctx, r.Docker, srcStatus.Container, b, file)
 	if err != nil {
-		return reconcile.Outcome{}, err
+		return r.failed(status, err)
 	}
 	return reconcile.Outcome{Status: model.DBSnapshotStatus{File: file, SizeBytes: size}}, nil
+}
+
+// failed counts a failed dump; after maxSnapshotFailures the snapshot
+// fails for good.
+func (r *SnapshotReconciler) failed(status model.DBSnapshotStatus, err error) (reconcile.Outcome, error) {
+	status.Failures++
+	if status.Failures >= maxSnapshotFailures {
+		return reconcile.Outcome{Phase: store.PhaseFailed, Status: status,
+			Message: fmt.Sprintf("gave up after %d failed dumps: %v", status.Failures, err)}, nil
+	}
+	return reconcile.Outcome{Status: status}, err
 }
 
 // Finalize deletes the dump.
@@ -192,7 +226,8 @@ func AutomatedID(source string, t time.Time) string {
 }
 
 // waitForFinal reports whether a deleted database's final snapshot is
-// still to be taken.
+// still to be taken, or an error if it cannot be: the database stays
+// until the snapshot is deleted.
 func waitForFinal(st *store.Store, kind, final string) (bool, error) {
 	if final == "" {
 		return false, nil
@@ -201,8 +236,13 @@ func waitForFinal(st *store.Store, kind, final string) (bool, error) {
 	if err != nil {
 		return false, nil // deleted meanwhile
 	}
-	if o.Phase == store.PhaseActive {
+	var status model.DBSnapshotStatus
+	o.DecodeStatus(&status)
+	switch {
+	case o.Phase == store.PhaseActive:
 		return false, nil
+	case o.Phase == store.PhaseFailed || status.Failures >= maxSnapshotFailures:
+		return false, fmt.Errorf("the final snapshot %s failed (%s); delete it to delete the database without one", final, o.Message)
 	}
 	return true, nil
 }

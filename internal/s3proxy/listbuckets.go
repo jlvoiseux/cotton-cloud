@@ -25,17 +25,17 @@ type filerListing struct {
 	LastFileName          string `json:"LastFileName"`
 }
 
-// Bucket is a bucket in the store.
-type Bucket struct {
+// filerBucket is a bucket in the store.
+type filerBucket struct {
 	Name    string
 	Created time.Time
 }
 
 const filerDirBit = 1 << 31 // os.ModeDir as the filer encodes it
 
-// ListBuckets lists the buckets through the filer at filer (an http URL).
-func ListBuckets(ctx context.Context, filer string) ([]Bucket, error) {
-	var out []Bucket
+// listBuckets lists the buckets through the filer at filer (an http URL).
+func listBuckets(ctx context.Context, filer string) ([]filerBucket, error) {
+	var out []filerBucket
 	last := ""
 	for {
 		url := strings.TrimSuffix(filer, "/") + "/buckets/?limit=1000&lastFileName=" + last
@@ -65,7 +65,7 @@ func ListBuckets(ctx context.Context, filer string) ([]Bucket, error) {
 				continue
 			}
 			name := e.FullPath[strings.LastIndex(e.FullPath, "/")+1:]
-			out = append(out, Bucket{Name: name, Created: e.Crtime.UTC()})
+			out = append(out, filerBucket{Name: name, Created: e.Crtime.UTC()})
 		}
 		if !page.ShouldDisplayLoadMore || page.LastFileName == "" || page.LastFileName == last {
 			break
@@ -92,7 +92,7 @@ type listedBucket struct {
 
 // serveListBuckets answers ListBuckets (GET / without a bucket).
 func serveListBuckets(w http.ResponseWriter, r *http.Request, filer string) {
-	buckets, err := ListBuckets(r.Context(), filer)
+	buckets, err := listBuckets(r.Context(), filer)
 	if err != nil {
 		s3Error(w, http.StatusInternalServerError, "InternalError", err.Error(), "/")
 		return

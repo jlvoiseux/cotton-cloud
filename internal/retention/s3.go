@@ -17,7 +17,6 @@ import (
 // S3API is the part of the S3 client the expiry runner uses.
 type S3API interface {
 	ListObjectsV2(context.Context, *sdks3.ListObjectsV2Input, ...func(*sdks3.Options)) (*sdks3.ListObjectsV2Output, error)
-	GetObjectTagging(context.Context, *sdks3.GetObjectTaggingInput, ...func(*sdks3.Options)) (*sdks3.GetObjectTaggingOutput, error)
 	DeleteObjects(context.Context, *sdks3.DeleteObjectsInput, ...func(*sdks3.Options)) (*sdks3.DeleteObjectsOutput, error)
 	ListMultipartUploads(context.Context, *sdks3.ListMultipartUploadsInput, ...func(*sdks3.Options)) (*sdks3.ListMultipartUploadsOutput, error)
 	AbortMultipartUpload(context.Context, *sdks3.AbortMultipartUploadInput, ...func(*sdks3.Options)) (*sdks3.AbortMultipartUploadOutput, error)
@@ -26,7 +25,7 @@ type S3API interface {
 // S3 applies the buckets' lifecycle configurations: objects past their
 // Expiration are deleted, and multipart uploads older than
 // AbortIncompleteMultipartUpload are aborted. S3 does this about once a
-// day; Cotton Cloud's runner is called hourly.
+// day, and so does Cotton Cloud.
 type S3 struct {
 	Configs s3proxy.Configs
 	// Client returns a client for the store; false while it is down.
@@ -81,17 +80,23 @@ func (s *S3) Run(ctx context.Context) (S3Result, error) {
 	return res, firstErr
 }
 
+// rule is a lifecycle rule as a run applies it.
+type rule struct {
+	prefix string
+	s3proxy.LifecycleRule
+}
+
 func (s *S3) bucket(ctx context.Context, c S3API, bucket string, l s3proxy.Lifecycle, now time.Time) (expired, aborted []string, err error) {
-	var expiring, aborting []s3proxy.LifecycleRule
+	var expiring, aborting []rule
 	for _, r := range l.Rules {
 		if r.Status != "Enabled" {
 			continue
 		}
-		if r.Expiration != nil && !r.Expiration.ExpiredObjectDeleteMarker {
-			expiring = append(expiring, r)
+		if r.Expiration != nil {
+			expiring = append(expiring, rule{r.KeyPrefix(), r})
 		}
 		if r.AbortIncompleteMultipartUpload != nil {
-			aborting = append(aborting, r)
+			aborting = append(aborting, rule{r.KeyPrefix(), r})
 		}
 	}
 	if len(expiring) > 0 {
@@ -106,7 +111,7 @@ func (s *S3) bucket(ctx context.Context, c S3API, bucket string, l s3proxy.Lifec
 	return expired, aborted, err
 }
 
-func (s *S3) expire(ctx context.Context, c S3API, bucket string, rules []s3proxy.LifecycleRule, now time.Time) ([]string, error) {
+func (s *S3) expire(ctx context.Context, c S3API, bucket string, rules []rule, now time.Time) ([]string, error) {
 	var doomed []string
 	p := sdks3.NewListObjectsV2Paginator(c, &sdks3.ListObjectsV2Input{Bucket: aws.String(bucket)})
 	for p.HasMorePages() {
@@ -115,21 +120,9 @@ func (s *S3) expire(ctx context.Context, c S3API, bucket string, rules []s3proxy
 			return nil, err
 		}
 		for _, o := range page.Contents {
-			key, size, mod := aws.ToString(o.Key), aws.ToInt64(o.Size), aws.ToTime(o.LastModified)
-			var tags map[string]string
+			key, mod := aws.ToString(o.Key), aws.ToTime(o.LastModified)
 			for _, r := range rules {
-				sel := r.Selector()
-				if len(sel.Tags) > 0 && tags == nil {
-					out, err := c.GetObjectTagging(ctx, &sdks3.GetObjectTaggingInput{Bucket: aws.String(bucket), Key: o.Key})
-					if err != nil {
-						return nil, err
-					}
-					tags = map[string]string{}
-					for _, t := range out.TagSet {
-						tags[aws.ToString(t.Key)] = aws.ToString(t.Value)
-					}
-				}
-				if sel.Matches(key, size, tags) && r.Expires(mod, now) {
+				if strings.HasPrefix(key, r.prefix) && r.Expires(mod, now) {
 					doomed = append(doomed, key)
 					break
 				}
@@ -154,7 +147,7 @@ func (s *S3) expire(ctx context.Context, c S3API, bucket string, rules []s3proxy
 	return doomed, nil
 }
 
-func (s *S3) abort(ctx context.Context, c S3API, bucket string, rules []s3proxy.LifecycleRule, now time.Time) ([]string, error) {
+func (s *S3) abort(ctx context.Context, c S3API, bucket string, rules []rule, now time.Time) ([]string, error) {
 	var aborted []string
 	in := &sdks3.ListMultipartUploadsInput{Bucket: aws.String(bucket)}
 	for {
@@ -165,14 +158,8 @@ func (s *S3) abort(ctx context.Context, c S3API, bucket string, rules []s3proxy.
 		for _, u := range out.Uploads {
 			key := aws.ToString(u.Key)
 			for _, r := range rules {
-				sel := r.Selector()
-				// Tag filters do not apply to uploads (S3 rejects them
-				// with AbortIncompleteMultipartUpload).
-				if len(sel.Tags) > 0 || !strings.HasPrefix(key, sel.Prefix) {
-					continue
-				}
 				age := time.Duration(r.AbortIncompleteMultipartUpload.DaysAfterInitiation) * 24 * time.Hour
-				if now.Sub(aws.ToTime(u.Initiated)) < age {
+				if !strings.HasPrefix(key, r.prefix) || now.Sub(aws.ToTime(u.Initiated)) < age {
 					continue
 				}
 				if _, err := c.AbortMultipartUpload(ctx, &sdks3.AbortMultipartUploadInput{

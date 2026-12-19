@@ -6,13 +6,16 @@ package ssm
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
 
+	"github.com/jlvoiseux/cotton_cloud/internal/apierr"
 	"github.com/jlvoiseux/cotton_cloud/internal/aws"
 	"github.com/jlvoiseux/cotton_cloud/internal/store"
 )
@@ -25,16 +28,14 @@ const maxHistory = 100
 
 // Version is one version of a parameter.
 type Version struct {
-	Version          int64    `json:"version"`
-	Value            string   `json:"value"`
-	Type             string   `json:"type"`
-	Description      string   `json:"description,omitempty"`
-	KeyID            string   `json:"keyId,omitempty"`
-	AllowedPattern   string   `json:"allowedPattern,omitempty"`
-	DataType         string   `json:"dataType"`
-	Tier             string   `json:"tier"`
-	Labels           []string `json:"labels,omitempty"`
-	LastModifiedDate float64  `json:"lastModifiedDate"`
+	Version          int64   `json:"version"`
+	Value            string  `json:"value"`
+	Type             string  `json:"type"`
+	Description      string  `json:"description,omitempty"`
+	KeyID            string  `json:"keyId,omitempty"`
+	DataType         string  `json:"dataType"`
+	Tier             string  `json:"tier"`
+	LastModifiedDate float64 `json:"lastModifiedDate"`
 }
 
 // Spec is a parameter: its versions, latest last.
@@ -62,14 +63,11 @@ func New(id aws.Identity, st *store.Store) *aws.JSONService {
 		"GetParameter":           s.getParameter,
 		"GetParameters":          s.getParameters,
 		"GetParametersByPath":    s.getParametersByPath,
-		"GetParameterHistory":    s.getParameterHistory,
 		"DescribeParameters":     s.describeParameters,
 		"DeleteParameter":        s.deleteParameter,
-		"DeleteParameters":       s.deleteParameters,
 		"AddTagsToResource":      s.addTags,
 		"RemoveTagsFromResource": s.removeTags,
 		"ListTagsForResource":    s.listTags,
-		"LabelParameterVersion":  s.labelParameterVersion,
 	}}
 }
 
@@ -78,6 +76,13 @@ func ssmError(code, msg string) error {
 }
 
 func validation(msg string) error { return ssmError("ValidationException", msg) }
+
+// isAWSError tells an API error (a missing parameter) from a failure of
+// the store.
+func isAWSError(err error) bool {
+	var e *aws.Error
+	return errors.As(err, &e)
+}
 
 var nameRE = regexp.MustCompile(`^/?[a-zA-Z0-9_.\-/]+$`)
 
@@ -106,8 +111,11 @@ func (s *service) arn(name string) string {
 func (s *service) get(name string) (*store.Object, Spec, error) {
 	var spec Spec
 	o, err := s.store.Get(Kind, name)
-	if err != nil {
+	if apierr.IsNotFound(err) {
 		return nil, spec, ssmError("ParameterNotFound", "Parameter "+name+" not found.")
+	}
+	if err != nil {
+		return nil, spec, err
 	}
 	o.DecodeSpec(&spec)
 	return o, spec, nil
@@ -118,14 +126,16 @@ func (s *service) putParameter(ctx context.Context, p aws.Params) (any, error) {
 	if err != nil {
 		return nil, err
 	}
+	if err := p.Unsupported("ssm", "PutParameter", "AllowedPattern"); err != nil {
+		return nil, err
+	}
 	value := p.String("Value")
 	if value == "" {
 		return nil, validation("Parameter value is required")
 	}
 	v := Version{
 		Value: value, Type: p.String("Type"), Description: p.String("Description"),
-		KeyID: p.String("KeyId"), AllowedPattern: p.String("AllowedPattern"),
-		DataType: p.String("DataType"), Tier: p.String("Tier"),
+		KeyID: p.String("KeyId"), DataType: p.String("DataType"), Tier: p.String("Tier"),
 		LastModifiedDate: float64(time.Now().UnixMilli()) / 1000,
 	}
 	if v.Tier == "" || v.Tier == "Intelligent-Tiering" {
@@ -143,21 +153,12 @@ func (s *service) putParameter(ctx context.Context, p aws.Params) (any, error) {
 	if v.DataType == "" {
 		v.DataType = "text"
 	}
-	if v.AllowedPattern != "" {
-		re, err := regexp.Compile(v.AllowedPattern)
-		if err != nil {
-			return nil, validation("AllowedPattern: " + err.Error())
-		}
-		if !re.MatchString(value) {
-			return nil, ssmError("ParameterPatternMismatchException", "Parameter value does not match its AllowedPattern")
-		}
-	}
-	tags := map[string]string{}
-	for _, t := range p.List("Tags") {
-		tags[t.String("Key")] = t.String("Value")
-	}
+	tags := p.Tags("Tags")
 
 	o, spec, err := s.get(name)
+	if err != nil && !isAWSError(err) {
+		return nil, err
+	}
 	if err != nil {
 		switch v.Type {
 		case "String", "StringList", "SecureString":
@@ -194,9 +195,6 @@ func (s *service) putParameter(ctx context.Context, p aws.Params) (any, error) {
 			v.KeyID = "alias/aws/ssm"
 		}
 	}
-	if !p.Has("AllowedPattern") {
-		v.AllowedPattern = prev.AllowedPattern
-	}
 	v.Version = prev.Version + 1
 	spec.History = append(spec.History, v)
 	if len(spec.History) > maxHistory {
@@ -208,7 +206,7 @@ func (s *service) putParameter(ctx context.Context, p aws.Params) (any, error) {
 	return map[string]any{"Version": v.Version, "Tier": v.Tier}, nil
 }
 
-// selector splits name:version or name:label.
+// selector splits name:version.
 func selector(full string) (name, sel string) {
 	if i := strings.LastIndex(full, ":"); i > 0 {
 		return full[:i], full[i+1:]
@@ -228,11 +226,6 @@ func (s *service) resolve(full string) (Version, string, error) {
 	for _, v := range spec.History {
 		if fmt.Sprint(v.Version) == sel {
 			return v, name, nil
-		}
-		for _, l := range v.Labels {
-			if l == sel {
-				return v, name, nil
-			}
 		}
 	}
 	return Version{}, name, ssmError("ParameterVersionNotFound", fmt.Sprintf("Systems Manager could not find version %s of %s.", sel, name))
@@ -268,6 +261,9 @@ func (s *service) getParameters(ctx context.Context, p aws.Params) (any, error) 
 	for _, full := range p.Strings("Names") {
 		v, name, err := s.resolve(full)
 		if err != nil {
+			if !isAWSError(err) {
+				return nil, err
+			}
 			invalid = append(invalid, full)
 			continue
 		}
@@ -319,11 +315,15 @@ func (s *service) getParametersByPath(ctx context.Context, p aws.Params) (any, e
 		if !ok || (!recursive && strings.Contains(rest, "/")) {
 			continue
 		}
-		var spec Spec
-		o.DecodeSpec(&spec)
-		if !matchFilters(o, spec.latest(), p.List("ParameterFilters")) {
+		ok, err := matchFilters(o, p.List("ParameterFilters"))
+		if err != nil {
+			return nil, err
+		}
+		if !ok {
 			continue
 		}
+		var spec Spec
+		o.DecodeSpec(&spec)
 		out = append(out, s.parameter(o.ID, "", spec.latest(), p.Bool("WithDecryption", false)))
 	}
 	items, next := page(out, p, 10)
@@ -334,90 +334,35 @@ func (s *service) getParametersByPath(ctx context.Context, p aws.Params) (any, e
 	return res, nil
 }
 
-func (s *service) getParameterHistory(ctx context.Context, p aws.Params) (any, error) {
-	_, spec, err := s.get(p.String("Name"))
-	if err != nil {
-		return nil, err
-	}
-	var out []any
-	for _, v := range spec.History {
-		value := v.Value
-		if v.Type == "SecureString" && !p.Bool("WithDecryption", false) {
-			value = "kms-encrypted:" + v.KeyID
-		}
-		out = append(out, map[string]any{
-			"Name": p.String("Name"), "Type": v.Type, "Value": value, "Version": v.Version,
-			"Description": v.Description, "KeyId": v.KeyID, "AllowedPattern": v.AllowedPattern,
-			"LastModifiedDate": v.LastModifiedDate, "Labels": v.Labels, "Tier": v.Tier, "DataType": v.DataType,
-		})
-	}
-	items, next := page(out, p, 50)
-	res := map[string]any{"Parameters": items}
-	if next != "" {
-		res["NextToken"] = next
-	}
-	return res, nil
-}
-
-// matchFilters applies DescribeParameters' ParameterFilters: Name, Type,
-// Path, KeyId, Tier, DataType, Label and tag:<key>.
-func matchFilters(o *store.Object, v Version, filters []aws.Params) bool {
+// matchFilters applies ParameterFilters: Name (Equals, BeginsWith), Path
+// (OneLevel, Recursive) and tag:<key> (Equals; no values: has the tag).
+func matchFilters(o *store.Object, filters []aws.Params) (bool, error) {
 	for _, f := range filters {
 		key, option := f.String("Key"), f.String("Option")
 		values := f.Strings("Values")
-		var field string
+		ok := false
 		switch {
 		case key == "Name":
-			field = o.ID
-		case key == "Type":
-			field = v.Type
-		case key == "KeyId":
-			field = v.KeyID
-		case key == "Tier":
-			field = v.Tier
-		case key == "DataType":
-			field = v.DataType
+			for _, want := range values {
+				name, want := strings.TrimPrefix(o.ID, "/"), strings.TrimPrefix(want, "/")
+				ok = ok || name == want || (option == "BeginsWith" && strings.HasPrefix(name, want))
+			}
 		case key == "Path":
-			ok := false
 			for _, path := range values {
-				prefix := strings.TrimSuffix(path, "/") + "/"
-				rest, has := strings.CutPrefix(o.ID, prefix)
-				if has && (option == "Recursive" || !strings.Contains(rest, "/")) {
-					ok = true
-				}
+				rest, has := strings.CutPrefix(o.ID, strings.TrimSuffix(path, "/")+"/")
+				ok = ok || (has && (option == "Recursive" || !strings.Contains(rest, "/")))
 			}
-			if !ok {
-				return false
-			}
-			continue
 		case strings.HasPrefix(key, "tag:"):
 			t, has := o.Tags[strings.TrimPrefix(key, "tag:")]
-			if !has {
-				return false
-			}
-			field = t
-			if len(values) == 0 {
-				continue
-			}
+			ok = has && (len(values) == 0 || slices.Contains(values, t))
 		default:
-			continue
-		}
-		ok := false
-		for _, want := range values {
-			switch option {
-			case "BeginsWith":
-				ok = ok || strings.HasPrefix(field, want)
-			case "Contains":
-				ok = ok || strings.Contains(field, want)
-			default:
-				ok = ok || field == want || (key == "Name" && strings.TrimPrefix(field, "/") == strings.TrimPrefix(want, "/"))
-			}
+			return false, aws.NotImplemented("ssm", "the parameter filter "+key)
 		}
 		if !ok {
-			return false
+			return false, nil
 		}
 	}
-	return true
+	return true, nil
 }
 
 func (s *service) describeParameters(ctx context.Context, p aws.Params) (any, error) {
@@ -425,18 +370,21 @@ func (s *service) describeParameters(ctx context.Context, p aws.Params) (any, er
 	if err != nil {
 		return nil, err
 	}
-	filters := p.List("ParameterFilters")
-	for _, f := range p.List("Filters") { // the older spelling
-		filters = append(filters, aws.Params{"Key": f.String("Key"), "Option": "Equals", "Values": f["Values"]})
+	if p.Has("Filters") {
+		return nil, aws.NotImplemented("ssm", "DescribeParameters with Filters (use ParameterFilters)")
 	}
 	var out []any
 	for _, o := range objs {
+		ok, err := matchFilters(o, p.List("ParameterFilters"))
+		if err != nil {
+			return nil, err
+		}
+		if !ok {
+			continue
+		}
 		var spec Spec
 		o.DecodeSpec(&spec)
 		v := spec.latest()
-		if !matchFilters(o, v, filters) {
-			continue
-		}
 		m := map[string]any{
 			"Name": o.ID, "ARN": s.arn(o.ID), "Type": v.Type, "Version": v.Version, "Tier": v.Tier,
 			"LastModifiedDate": v.LastModifiedDate, "DataType": v.DataType, "Policies": []any{},
@@ -446,9 +394,6 @@ func (s *service) describeParameters(ctx context.Context, p aws.Params) (any, er
 		}
 		if v.KeyID != "" {
 			m["KeyId"] = v.KeyID
-		}
-		if v.AllowedPattern != "" {
-			m["AllowedPattern"] = v.AllowedPattern
 		}
 		out = append(out, m)
 	}
@@ -466,62 +411,6 @@ func (s *service) deleteParameter(ctx context.Context, p aws.Params) (any, error
 		return nil, err
 	}
 	return map[string]any{}, s.store.Remove(o.Kind, o.ID)
-}
-
-func (s *service) deleteParameters(ctx context.Context, p aws.Params) (any, error) {
-	deleted, invalid := []string{}, []string{}
-	for _, name := range p.Strings("Names") {
-		if o, _, err := s.get(name); err == nil && s.store.Remove(o.Kind, o.ID) == nil {
-			deleted = append(deleted, name)
-		} else {
-			invalid = append(invalid, name)
-		}
-	}
-	return map[string]any{"DeletedParameters": deleted, "InvalidParameters": invalid}, nil
-}
-
-func (s *service) labelParameterVersion(ctx context.Context, p aws.Params) (any, error) {
-	o, spec, err := s.get(p.String("Name"))
-	if err != nil {
-		return nil, err
-	}
-	labels := p.Strings("Labels")
-	target := spec.latest().Version
-	if p.Has("ParameterVersion") {
-		target = int64(p.Int("ParameterVersion", 0))
-	}
-	found := false
-	for i := range spec.History {
-		v := &spec.History[i]
-		// A label names one version: move it.
-		var kept []string
-		for _, l := range v.Labels {
-			if !contains(labels, l) {
-				kept = append(kept, l)
-			}
-		}
-		v.Labels = kept
-		if v.Version == target {
-			v.Labels = append(v.Labels, labels...)
-			found = true
-		}
-	}
-	if !found {
-		return nil, ssmError("ParameterVersionNotFound", fmt.Sprintf("version %d of %s not found", target, o.ID))
-	}
-	if err := s.store.UpdateSpec(o.Kind, o.ID, spec); err != nil {
-		return nil, err
-	}
-	return map[string]any{"InvalidLabels": []string{}, "ParameterVersion": target}, nil
-}
-
-func contains(list []string, s string) bool {
-	for _, x := range list {
-		if x == s {
-			return true
-		}
-	}
-	return false
 }
 
 // tagged finds the parameter a tag operation names.
@@ -546,14 +435,8 @@ func (s *service) addTags(ctx context.Context, p aws.Params) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	tags := map[string]string{}
-	for k, v := range o.Tags {
-		tags[k] = v
-	}
-	for _, t := range p.List("Tags") {
-		tags[t.String("Key")] = t.String("Value")
-	}
-	return map[string]any{}, s.store.SetTags(o.Kind, o.ID, tags)
+	_, err = s.store.UpdateTags(o.Kind, o.ID, p.Tags("Tags"), nil)
+	return map[string]any{}, err
 }
 
 func (s *service) removeTags(ctx context.Context, p aws.Params) (any, error) {
@@ -561,14 +444,8 @@ func (s *service) removeTags(ctx context.Context, p aws.Params) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	tags := map[string]string{}
-	for k, v := range o.Tags {
-		tags[k] = v
-	}
-	for _, k := range p.Strings("TagKeys") {
-		delete(tags, k)
-	}
-	return map[string]any{}, s.store.SetTags(o.Kind, o.ID, tags)
+	_, err = s.store.UpdateTags(o.Kind, o.ID, nil, p.Strings("TagKeys"))
+	return map[string]any{}, err
 }
 
 func (s *service) listTags(ctx context.Context, p aws.Params) (any, error) {
@@ -576,14 +453,5 @@ func (s *service) listTags(ctx context.Context, p aws.Params) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	keys := make([]string, 0, len(o.Tags))
-	for k := range o.Tags {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	list := []any{}
-	for _, k := range keys {
-		list = append(list, map[string]string{"Key": k, "Value": o.Tags[k]})
-	}
-	return map[string]any{"TagList": list}, nil
+	return map[string]any{"TagList": aws.SortedTags(o.Tags)}, nil
 }

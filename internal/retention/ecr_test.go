@@ -8,6 +8,7 @@ import (
 
 	"github.com/jlvoiseux/cotton_cloud/internal/model"
 	"github.com/jlvoiseux/cotton_cloud/internal/registry"
+	"github.com/jlvoiseux/cotton_cloud/internal/registry/registrytest"
 	"github.com/jlvoiseux/cotton_cloud/internal/store"
 )
 
@@ -24,15 +25,15 @@ func TestEvaluate(t *testing.T) {
 	now := time.Date(2026, 5, 1, 0, 0, 0, 0, time.UTC)
 	at := func(h int) time.Time { return now.Add(-time.Duration(h) * time.Hour) }
 	images := []Image{
-		{"r1", []string{"release-1"}, at(50)},
-		{"r2", []string{"release-2"}, at(40)},
-		{"r3", []string{"release-3", "latest"}, at(30)},
-		{"u-old", nil, at(30)},
-		{"u-new", nil, at(2)},
-		{"c1", []string{"ci-1"}, at(10)},
-		{"c2", []string{"ci-2"}, at(9)},
-		{"c3", []string{"ci-3"}, at(8)},
-		{"c4", []string{"ci-4"}, at(7)},
+		{"r1", []string{"release-1"}, at(50), time.Time{}},
+		{"r2", []string{"release-2"}, at(40), time.Time{}},
+		{"r3", []string{"release-3", "latest"}, at(30), time.Time{}},
+		{"u-old", nil, at(30), time.Time{}},
+		{"u-new", nil, at(2), time.Time{}},
+		{"c1", []string{"ci-1"}, at(10), time.Time{}},
+		{"c2", []string{"ci-2"}, at(9), time.Time{}},
+		{"c3", []string{"ci-3"}, at(8), time.Time{}},
+		{"c4", []string{"ci-4"}, at(7), time.Time{}},
 	}
 	got := Evaluate(p, images, now)
 	want := []string{"c1", "r1", "u-old"}
@@ -60,7 +61,7 @@ func TestECRRun(t *testing.T) {
 	ctx := context.Background()
 	st, _ := store.Open(":memory:")
 	defer st.Close()
-	fake := registry.NewFake()
+	fake := registrytest.NewFake()
 	srv := httptest.NewServer(fake)
 	defer srv.Close()
 	keep2 := `{"rules":[{"rulePriority":1,"selection":{"tagStatus":"any","countType":"imageCountMoreThan","countNumber":2},"action":{"type":"expire"}}]}`
@@ -93,5 +94,69 @@ func TestECRRun(t *testing.T) {
 	o.DecodeStatus(&status)
 	if len(status.Images) != 2 || status.Images["sha256:c"].PushedAt.IsZero() {
 		t.Errorf("status %+v", status)
+	}
+}
+
+// Images pushed between two passes tie on their push time: their build
+// time, then their tags, decide, the same way every time; one whose
+// order is unknown is not expired in the pass that finds it.
+func TestEvaluateTies(t *testing.T) {
+	p, _ := ParsePolicy(`{"rules":[{"rulePriority":1,"selection":{"tagStatus":"any","countType":"imageCountMoreThan","countNumber":1},"action":{"type":"expire"}}]}`)
+	now := time.Date(2026, 5, 1, 0, 0, 0, 0, time.UTC)
+	seen := now.Add(-time.Hour)
+	built := func(h int) time.Time { return now.Add(-time.Duration(h) * time.Hour) }
+	images := []Image{
+		{"sha256:b", []string{"v1"}, seen, built(5)},
+		{"sha256:a", []string{"v2"}, seen, built(3)},
+		{"sha256:c", []string{"v3"}, seen, time.Time{}},
+	}
+	for range 5 {
+		if got := Evaluate(p, images, now); len(got) != 2 || got[0] != "sha256:b" || got[1] != "sha256:c" {
+			t.Fatalf("expired %v", got)
+		}
+		images[0], images[2] = images[2], images[0]
+	}
+	// First seen now, without a build time: kept for this pass.
+	fresh := []Image{{"sha256:x", []string{"a"}, now, time.Time{}}, {"sha256:y", []string{"b"}, now, time.Time{}}}
+	if got := Evaluate(p, fresh, now); len(got) != 0 {
+		t.Errorf("expired %v in the pass that found them", got)
+	}
+	if got := Evaluate(p, fresh, now.Add(time.Minute)); len(got) != 1 || got[0] != "sha256:x" {
+		t.Errorf("next pass expired %v", got)
+	}
+}
+
+func TestGCBackoff(t *testing.T) {
+	ctx := context.Background()
+	st, _ := store.Open(":memory:")
+	defer st.Close()
+	clock := time.Date(2026, 5, 1, 0, 0, 0, 0, time.UTC)
+	calls, fail := 0, true
+	e := &ECR{Store: st, Now: func() time.Time { return clock }, GC: func(context.Context) error {
+		calls++
+		if fail {
+			return context.DeadlineExceeded
+		}
+		return nil
+	}}
+	if err := e.collect(ctx, clock); err != nil || calls != 0 {
+		t.Fatalf("collected with nothing pending: %d, %v", calls, err)
+	}
+	MarkGCPending(st)
+	if err := e.collect(ctx, clock); err == nil || calls != 1 {
+		t.Fatalf("first attempt: %d, %v", calls, err)
+	}
+	clock = clock.Add(90 * time.Minute) // under the doubled interval
+	e.collect(ctx, clock)
+	if calls != 1 {
+		t.Errorf("retried %d times within the backoff", calls-1)
+	}
+	clock = clock.Add(time.Hour)
+	fail = false
+	if err := e.collect(ctx, clock); err != nil || calls != 2 {
+		t.Fatalf("after the backoff: %d, %v", calls, err)
+	}
+	if _, err := st.Get(KindGCPending, "registry"); err == nil {
+		t.Error("pending mark kept after a collection")
 	}
 }

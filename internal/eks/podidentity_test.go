@@ -140,7 +140,7 @@ func TestPodIdentityCredentials(t *testing.T) {
 	if code != 200 || creds["AccountId"] != "123456789012" || creds["Token"] == "" {
 		t.Fatalf("%d %v", code, creds)
 	}
-	sess, ok := sts.Lookup(st, creds["AccessKeyId"])
+	sess, ok := sts.Lookup(creds["AccessKeyId"])
 	if !ok || sess.RoleARN != "arn:aws:iam::123456789012:role/horde" || sess.SessionName != "eks-dev-horde-0" {
 		t.Errorf("session %+v %v", sess, ok)
 	}

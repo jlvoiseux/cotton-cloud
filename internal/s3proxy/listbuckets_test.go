@@ -70,7 +70,7 @@ func TestListBucketsFromFiler(t *testing.T) {
 func TestListBucketsNoBucketsDir(t *testing.T) {
 	filer := httptest.NewServer(http.NotFoundHandler())
 	defer filer.Close()
-	got, err := ListBuckets(context.Background(), filer.URL)
+	got, err := listBuckets(context.Background(), filer.URL)
 	if err != nil || len(got) != 0 {
 		t.Fatalf("got %v, %v", got, err)
 	}

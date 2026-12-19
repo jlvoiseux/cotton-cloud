@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jlvoiseux/cotton_cloud/internal/apierr"
 	"github.com/jlvoiseux/cotton_cloud/internal/aws"
 	"github.com/jlvoiseux/cotton_cloud/internal/model"
 	"github.com/jlvoiseux/cotton_cloud/internal/store"
@@ -55,35 +56,17 @@ func New(id aws.Identity, st *store.Store) *aws.QueryService {
 	}
 }
 
-type tag struct {
-	Key   string `xml:"Key"`
-	Value string `xml:"Value"`
-}
-
-func toTags(m map[string]string) []tag {
-	keys := make([]string, 0, len(m))
-	for k := range m {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	out := []tag{}
-	for _, k := range keys {
-		out = append(out, tag{k, m[k]})
-	}
-	return out
-}
-
 type role struct {
-	Path                     string   `xml:"Path"`
-	RoleName                 string   `xml:"RoleName"`
-	RoleID                   string   `xml:"RoleId"`
-	Arn                      string   `xml:"Arn"`
-	CreateDate               string   `xml:"CreateDate"`
-	AssumeRolePolicyDocument string   `xml:"AssumeRolePolicyDocument"`
-	Description              string   `xml:"Description,omitempty"`
-	MaxSessionDuration       int      `xml:"MaxSessionDuration"`
-	Tags                     []tag    `xml:"Tags>member,omitempty"`
-	RoleLastUsed             struct{} `xml:"RoleLastUsed"`
+	Path                     string    `xml:"Path"`
+	RoleName                 string    `xml:"RoleName"`
+	RoleID                   string    `xml:"RoleId"`
+	Arn                      string    `xml:"Arn"`
+	CreateDate               string    `xml:"CreateDate"`
+	AssumeRolePolicyDocument string    `xml:"AssumeRolePolicyDocument"`
+	Description              string    `xml:"Description,omitempty"`
+	MaxSessionDuration       int       `xml:"MaxSessionDuration"`
+	Tags                     []aws.Tag `xml:"Tags>member,omitempty"`
+	RoleLastUsed             struct{}  `xml:"RoleLastUsed"`
 }
 
 type roleResult struct {
@@ -104,7 +87,7 @@ func (s *service) role(o *store.Object) role {
 		CreateDate:               spec.CreateDate,
 		Description:              spec.Description,
 		MaxSessionDuration:       spec.MaxSessionDuration,
-		Tags:                     toTags(o.Tags),
+		Tags:                     aws.SortedTags(o.Tags),
 	}
 }
 
@@ -141,11 +124,21 @@ func (s *service) createRole(ctx context.Context, p aws.Params) (any, error) {
 		CreateDate:               time.Now().UTC().Format(time.RFC3339),
 	}
 	o, err := s.store.Create(model.KindIAMRole, name, "", spec, p.Tags("Tags"))
-	if err != nil {
+	if apierr.IsAlreadyExists(err) {
 		return nil, &aws.Error{Code: "EntityAlreadyExists", Status: http.StatusConflict, Message: "Role with name " + name + " already exists."}
 	}
-	s.store.UpdateStatus(model.KindIAMRole, name, store.StatusUpdate{Phase: store.PhaseActive, ObservedGeneration: o.Generation})
+	if err != nil {
+		return nil, err
+	}
+	if err := s.activate(o); err != nil {
+		return nil, err
+	}
 	return &roleResult{Role: s.role(o)}, nil
+}
+
+// activate marks a new record converged: IAM objects have no reconciler.
+func (s *service) activate(o *store.Object) error {
+	return s.store.UpdateStatus(o.Kind, o.ID, store.StatusUpdate{Phase: store.PhaseActive, ObservedGeneration: o.Generation})
 }
 
 func (s *service) getRole(ctx context.Context, p aws.Params) (any, error) {
@@ -213,10 +206,8 @@ func (s *service) tagRole(ctx context.Context, p aws.Params) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	for k, v := range p.Tags("Tags") {
-		o.Tags[k] = v
-	}
-	return nil, s.store.SetTags(model.KindIAMRole, o.ID, o.Tags)
+	_, err = s.store.UpdateTags(o.Kind, o.ID, p.Tags("Tags"), nil)
+	return nil, err
 }
 
 func (s *service) untagRole(ctx context.Context, p aws.Params) (any, error) {
@@ -224,16 +215,14 @@ func (s *service) untagRole(ctx context.Context, p aws.Params) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	for _, k := range p.Strings("TagKeys") {
-		delete(o.Tags, k)
-	}
-	return nil, s.store.SetTags(model.KindIAMRole, o.ID, o.Tags)
+	_, err = s.store.UpdateTags(o.Kind, o.ID, nil, p.Strings("TagKeys"))
+	return nil, err
 }
 
 type listRoleTagsResult struct {
-	XMLName     xml.Name `xml:"Result"`
-	Tags        []tag    `xml:"Tags>member"`
-	IsTruncated bool     `xml:"IsTruncated"`
+	XMLName     xml.Name  `xml:"Result"`
+	Tags        []aws.Tag `xml:"Tags>member"`
+	IsTruncated bool      `xml:"IsTruncated"`
 }
 
 func (s *service) listRoleTags(ctx context.Context, p aws.Params) (any, error) {
@@ -241,7 +230,7 @@ func (s *service) listRoleTags(ctx context.Context, p aws.Params) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &listRoleTagsResult{Tags: toTags(o.Tags)}, nil
+	return &listRoleTagsResult{Tags: aws.SortedTags(o.Tags)}, nil
 }
 
 type listRolePoliciesResult struct {
@@ -285,8 +274,7 @@ func (s *service) putRolePolicy(ctx context.Context, p aws.Params) (any, error) 
 	if err != nil {
 		return nil, err
 	}
-	s.store.UpdateStatus(o.Kind, o.ID, store.StatusUpdate{Phase: store.PhaseActive, ObservedGeneration: o.Generation})
-	return nil, nil
+	return nil, s.activate(o)
 }
 
 func (s *service) rolePolicy(p aws.Params) (*store.Object, model.IAMRolePolicySpec, error) {
@@ -320,8 +308,7 @@ func (s *service) deleteRolePolicy(ctx context.Context, p aws.Params) (any, erro
 	return nil, s.store.Remove(o.Kind, o.ID)
 }
 
-// listRolePolicies lists inline policies: there are none (PutRolePolicy is
-// not implemented).
+// listRolePolicies lists a role's inline policies.
 func (s *service) listRolePolicies(ctx context.Context, p aws.Params) (any, error) {
 	name := p.String("RoleName")
 	if _, err := s.getRoleObject(name); err != nil {
@@ -363,16 +350,15 @@ func (s *service) listAttachedRolePolicies(ctx context.Context, p aws.Params) (a
 	if err != nil {
 		return nil, err
 	}
+	if prefix := p.String("PathPrefix"); prefix != "" && prefix != "/" {
+		return nil, aws.NotImplemented("iam", "ListAttachedRolePolicies with PathPrefix")
+	}
 	res := &listAttachedRolePoliciesResult{AttachedPolicies: []attachedPolicy{}}
-	prefix := p.String("PathPrefix")
 	for _, o := range objs {
 		var spec model.IAMPolicyAttachmentSpec
 		o.DecodeSpec(&spec)
 		// arn:aws:iam::aws:policy/<path><name>
 		resource := spec.PolicyARN[strings.Index(spec.PolicyARN, ":policy")+len(":policy"):]
-		if prefix != "" && !strings.HasPrefix(resource, prefix) {
-			continue
-		}
 		res.AttachedPolicies = append(res.AttachedPolicies, attachedPolicy{
 			PolicyName: resource[strings.LastIndex(resource, "/")+1:],
 			PolicyArn:  spec.PolicyARN,
@@ -401,8 +387,7 @@ func (s *service) attachRolePolicy(ctx context.Context, p aws.Params) (any, erro
 	if err != nil {
 		return nil, err
 	}
-	s.store.UpdateStatus(o.Kind, o.ID, store.StatusUpdate{Phase: store.PhaseActive, ObservedGeneration: o.Generation})
-	return nil, nil
+	return nil, s.activate(o)
 }
 
 func (s *service) detachRolePolicy(ctx context.Context, p aws.Params) (any, error) {

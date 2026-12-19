@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jlvoiseux/cotton_cloud/internal/apierr"
 	"github.com/jlvoiseux/cotton_cloud/internal/store"
 )
 
@@ -88,16 +89,14 @@ func TestBucketConfigs(t *testing.T) {
 
 func TestLifecycleRules(t *testing.T) {
 	l, err := ParseLifecycle([]byte(`<LifecycleConfiguration>
-<Rule><ID>a</ID><Status>Enabled</Status><Filter><And><Prefix>tmp/</Prefix><Tag><Key>k</Key><Value>v</Value></Tag><ObjectSizeGreaterThan>10</ObjectSizeGreaterThan></And></Filter><Expiration><Days>1</Days></Expiration></Rule>
-<Rule><ID>b</ID><Status>Enabled</Status><Prefix>old/</Prefix><Expiration><Date>2026-01-01T00:00:00Z</Date></Expiration></Rule>
+<Rule><ID>a</ID><Status>Enabled</Status><Filter><Prefix>tmp/</Prefix></Filter><Expiration><Days>1</Days></Expiration></Rule>
+<Rule><ID>b</ID><Status>Enabled</Status><Prefix>old/</Prefix><AbortIncompleteMultipartUpload><DaysAfterInitiation>1</DaysAfterInitiation></AbortIncompleteMultipartUpload></Rule>
 </LifecycleConfiguration>`))
 	if err != nil {
 		t.Fatal(err)
 	}
-	s := l.Rules[0].Selector()
-	if !s.Matches("tmp/x", 11, map[string]string{"k": "v"}) || s.Matches("tmp/x", 10, map[string]string{"k": "v"}) ||
-		s.Matches("tmp/x", 11, nil) || s.Matches("x", 11, map[string]string{"k": "v"}) {
-		t.Errorf("selector %+v", s)
+	if l.Rules[0].KeyPrefix() != "tmp/" || l.Rules[1].KeyPrefix() != "old/" {
+		t.Errorf("prefixes %q %q", l.Rules[0].KeyPrefix(), l.Rules[1].KeyPrefix())
 	}
 	mod := time.Date(2026, 3, 1, 15, 0, 0, 0, time.UTC)
 	if l.Rules[0].Expires(mod, mod.Add(23*time.Hour)) {
@@ -106,16 +105,24 @@ func TestLifecycleRules(t *testing.T) {
 	if !l.Rules[0].Expires(mod, time.Date(2026, 3, 3, 0, 0, 0, 0, time.UTC)) {
 		t.Error("not expired at the midnight after 1 day")
 	}
-	if !l.Rules[1].Expires(mod, mod) || l.Rules[1].Selector().Prefix != "old/" {
-		t.Error("date rule")
-	}
 	for _, bad := range []string{
 		`<LifecycleConfiguration></LifecycleConfiguration>`,
-		`<LifecycleConfiguration><Rule><Status>Enabled</Status><Expiration><Days>1</Days><Date>2026-01-01T00:00:00Z</Date></Expiration></Rule></LifecycleConfiguration>`,
+		`<LifecycleConfiguration><Rule><Status>Enabled</Status><Expiration><Days>0</Days></Expiration></Rule></LifecycleConfiguration>`,
 		`<LifecycleConfiguration><Rule><Status>Enabled</Status><AbortIncompleteMultipartUpload><DaysAfterInitiation>0</DaysAfterInitiation></AbortIncompleteMultipartUpload></Rule></LifecycleConfiguration>`,
 	} {
-		if _, err := ParseLifecycle([]byte(bad)); err == nil {
-			t.Errorf("accepted %s", bad)
+		if _, err := ParseLifecycle([]byte(bad)); err == nil || apierr.IsNotImplemented(err) {
+			t.Errorf("accepted %s: %v", bad, err)
+		}
+	}
+	for _, unsupported := range []string{
+		`<Filter><Tag><Key>k</Key><Value>v</Value></Tag></Filter><Expiration><Days>1</Days></Expiration>`,
+		`<Filter><And><Prefix>a</Prefix></And></Filter><Expiration><Days>1</Days></Expiration>`,
+		`<Filter><ObjectSizeGreaterThan>10</ObjectSizeGreaterThan></Filter><Expiration><Days>1</Days></Expiration>`,
+		`<Expiration><Date>2026-01-01T00:00:00Z</Date></Expiration>`,
+	} {
+		doc := `<LifecycleConfiguration><Rule><Status>Enabled</Status>` + unsupported + `</Rule></LifecycleConfiguration>`
+		if _, err := ParseLifecycle([]byte(doc)); !apierr.IsNotImplemented(err) {
+			t.Errorf("%s: %v", unsupported, err)
 		}
 	}
 }

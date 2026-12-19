@@ -122,7 +122,7 @@ func New(cfg Config) (*App, error) {
 	a.Manager.Register(model.KindEKSNodegroup, &eks.NodegroupReconciler{Instance: cfg.Instance, Store: st, Clusters: a.Clusters,
 		Docker: docker, MemoryScale: cfg.MemoryScale, VolumesDir: cfg.VolumesDir, MaxCPUs: a.vmCPUs})
 
-	a.Facade.AddQuery(sts.New(id, st))
+	a.Facade.AddQuery(sts.New(id))
 	a.Facade.AddQuery(ec2.New(id, st))
 	a.Facade.AddQuery(iam.New(id, st))
 	a.Facade.AddQuery(rds.New(id, st))

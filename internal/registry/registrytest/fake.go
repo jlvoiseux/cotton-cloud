@@ -1,21 +1,27 @@
-package registry
+// Package registrytest is an in-memory OCI registry for tests.
+package registrytest
 
 import (
 	"encoding/json"
 	"net/http"
 	"strings"
 	"sync"
+	"time"
 )
 
-// Fake is an in-memory OCI registry for tests: Push tags a manifest; the
-// tag list, manifest GET and manifest DELETE endpoints are served.
+// Fake is an in-memory OCI registry: Push tags a manifest; the tag list,
+// manifest GET and DELETE, and config blob GET endpoints are served.
 type Fake struct {
 	mu sync.Mutex
 	// repos maps repository to tag to digest.
 	repos map[string]map[string]string
+	// Created is the config's creation time of a digest; none by default.
+	Created map[string]time.Time
 }
 
-func NewFake() *Fake { return &Fake{repos: map[string]map[string]string{}} }
+func NewFake() *Fake {
+	return &Fake{repos: map[string]map[string]string{}, Created: map[string]time.Time{}}
+}
 
 func (f *Fake) Push(repo, tag, digest string) {
 	f.mu.Lock()
@@ -43,6 +49,15 @@ func (f *Fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		json.NewEncoder(w).Encode(map[string]any{"name": repo, "tags": list})
 		return
 	}
+	if i := strings.LastIndex(path, "/blobs/config-"); i >= 0 {
+		created := f.Created[path[i+len("/blobs/config-"):]]
+		if created.IsZero() {
+			w.Write([]byte(`{}`))
+			return
+		}
+		json.NewEncoder(w).Encode(map[string]any{"created": created})
+		return
+	}
 	i := strings.LastIndex(path, "/manifests/")
 	if i < 0 {
 		http.NotFound(w, r)
@@ -63,7 +78,7 @@ func (f *Fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case http.MethodGet:
 		w.Header().Set("Docker-Content-Digest", digest)
 		w.Header().Set("Content-Type", "application/vnd.oci.image.manifest.v1+json")
-		w.Write([]byte(`{"config":{"size":100},"layers":[{"size":1000},{"size":24}]}`))
+		w.Write([]byte(`{"config":{"size":100,"digest":"config-` + digest + `"},"layers":[{"size":1000},{"size":24}]}`))
 	case http.MethodDelete:
 		for tag, d := range f.repos[repo] {
 			if d == digest {

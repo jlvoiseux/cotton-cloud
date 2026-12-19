@@ -5,12 +5,15 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"github.com/jlvoiseux/cotton_cloud/internal/apierr"
 )
 
-// Lifecycle is an S3 lifecycle configuration. Expiration and the abort of
-// incomplete multipart uploads are applied; transitions are accepted and
-// ignored (there is one storage class), as are noncurrent-version rules
-// on unversioned buckets.
+// Lifecycle is an S3 lifecycle configuration. Expiration after a number
+// of days and the abort of incomplete multipart uploads are applied, to
+// the objects under a prefix; transitions are accepted and ignored (there
+// is one storage class), as are noncurrent-version rules on unversioned
+// buckets. Other filters and expirations are not implemented.
 type Lifecycle struct {
 	XMLName xml.Name        `xml:"LifecycleConfiguration"`
 	Rules   []LifecycleRule `xml:"Rule"`
@@ -21,16 +24,12 @@ type LifecycleRule struct {
 	Status string  `xml:"Status"`
 	Prefix *string `xml:"Prefix"` // the legacy spelling
 	Filter *struct {
-		Prefix                *string `xml:"Prefix"`
-		Tag                   *Tag    `xml:"Tag"`
-		ObjectSizeGreaterThan *int64  `xml:"ObjectSizeGreaterThan"`
-		ObjectSizeLessThan    *int64  `xml:"ObjectSizeLessThan"`
-		And                   *struct {
-			Prefix                *string `xml:"Prefix"`
-			Tags                  []Tag   `xml:"Tag"`
-			ObjectSizeGreaterThan *int64  `xml:"ObjectSizeGreaterThan"`
-			ObjectSizeLessThan    *int64  `xml:"ObjectSizeLessThan"`
-		} `xml:"And"`
+		Prefix *string `xml:"Prefix"`
+		// Not implemented: present only to be refused.
+		Tag                   *struct{} `xml:"Tag"`
+		ObjectSizeGreaterThan *string   `xml:"ObjectSizeGreaterThan"`
+		ObjectSizeLessThan    *string   `xml:"ObjectSizeLessThan"`
+		And                   *struct{} `xml:"And"`
 	} `xml:"Filter"`
 	Expiration *struct {
 		Days                      int    `xml:"Days"`
@@ -42,94 +41,39 @@ type LifecycleRule struct {
 	} `xml:"AbortIncompleteMultipartUpload"`
 }
 
-type Tag struct {
-	Key   string `xml:"Key"`
-	Value string `xml:"Value"`
-}
-
-// Selector is what a rule's filter selects.
-type Selector struct {
-	Prefix    string
-	Tags      []Tag
-	SizeAbove int64 // 0: no bound
-	SizeBelow int64 // 0: no bound
-}
-
-func (r LifecycleRule) Selector() Selector {
-	var s Selector
+// KeyPrefix is the prefix of the keys the rule applies to.
+func (r LifecycleRule) KeyPrefix() string {
+	if r.Filter != nil && r.Filter.Prefix != nil {
+		return *r.Filter.Prefix
+	}
 	if r.Prefix != nil {
-		s.Prefix = *r.Prefix
+		return *r.Prefix
 	}
-	f := r.Filter
-	if f == nil {
-		return s
-	}
-	set := func(prefix *string, gt, lt *int64) {
-		if prefix != nil {
-			s.Prefix = *prefix
-		}
-		if gt != nil {
-			s.SizeAbove = *gt
-		}
-		if lt != nil {
-			s.SizeBelow = *lt
-		}
-	}
-	set(f.Prefix, f.ObjectSizeGreaterThan, f.ObjectSizeLessThan)
-	if f.Tag != nil {
-		s.Tags = []Tag{*f.Tag}
-	}
-	if a := f.And; a != nil {
-		set(a.Prefix, a.ObjectSizeGreaterThan, a.ObjectSizeLessThan)
-		s.Tags = append(s.Tags, a.Tags...)
-	}
-	return s
-}
-
-// Matches reports whether an object is selected, given its tags (nil when
-// not fetched: only asked for when the selector has tags).
-func (s Selector) Matches(key string, size int64, tags map[string]string) bool {
-	if !strings.HasPrefix(key, s.Prefix) {
-		return false
-	}
-	if s.SizeAbove > 0 && size <= s.SizeAbove {
-		return false
-	}
-	if s.SizeBelow > 0 && size >= s.SizeBelow {
-		return false
-	}
-	for _, t := range s.Tags {
-		if tags[t.Key] != t.Value {
-			return false
-		}
-	}
-	return true
+	return ""
 }
 
 // Expires reports whether an object last modified at modified is expired
 // at now under the rule.
 func (r LifecycleRule) Expires(modified, now time.Time) bool {
 	e := r.Expiration
-	if e == nil || r.Status != "Enabled" {
+	if e == nil || r.Status != "Enabled" || e.Days <= 0 {
 		return false
 	}
-	if e.Days > 0 {
-		// S3 adds Days to the object's age and rounds up to the next
-		// midnight UTC.
-		due := modified.UTC().AddDate(0, 0, e.Days)
-		if mid := due.Truncate(24 * time.Hour); !mid.Equal(due) {
-			due = mid.Add(24 * time.Hour)
-		}
-		return !now.Before(due)
+	// S3 adds Days to the object's age and rounds up to the next midnight
+	// UTC.
+	due := modified.UTC().AddDate(0, 0, e.Days)
+	if mid := due.Truncate(24 * time.Hour); !mid.Equal(due) {
+		due = mid.Add(24 * time.Hour)
 	}
-	if e.Date != "" {
-		d, err := time.Parse(time.RFC3339, e.Date)
-		return err == nil && !now.Before(d)
-	}
-	return false
+	return !now.Before(due)
 }
 
-// ParseLifecycle reads and checks a configuration as S3 does.
+func notImplemented(what string) error {
+	return &apierr.NotImplementedError{Service: "s3", Operation: "PutBucketLifecycleConfiguration with " + what}
+}
+
+// ParseLifecycle reads and checks a configuration as S3 does. Features
+// Cotton Cloud does not apply are refused with an apierr.NotImplementedError.
 func ParseLifecycle(b []byte) (Lifecycle, error) {
 	var l Lifecycle
 	if err := xml.Unmarshal(b, &l); err != nil {
@@ -147,22 +91,22 @@ func ParseLifecycle(b []byte) (Lifecycle, error) {
 			return l, fmt.Errorf("rule ID %q is used twice", r.ID)
 		}
 		ids[r.ID] = true
+		if f := r.Filter; f != nil {
+			switch {
+			case f.Tag != nil, f.And != nil:
+				return l, notImplemented("a tag or And filter")
+			case f.ObjectSizeGreaterThan != nil, f.ObjectSizeLessThan != nil:
+				return l, notImplemented("an object size filter")
+			}
+		}
 		if e := r.Expiration; e != nil {
-			n := 0
-			if e.Days != 0 {
-				n++
-			}
-			if e.Date != "" {
-				n++
-				if _, err := time.Parse(time.RFC3339, e.Date); err != nil {
-					return l, fmt.Errorf("rule %q: Date must be an ISO 8601 midnight UTC", r.ID)
-				}
-			}
-			if e.ExpiredObjectDeleteMarker {
-				n++
-			}
-			if n != 1 || e.Days < 0 {
-				return l, fmt.Errorf("rule %q: Expiration takes one of Days (positive), Date or ExpiredObjectDeleteMarker", r.ID)
+			switch {
+			case strings.TrimSpace(e.Date) != "":
+				return l, notImplemented("an expiration Date")
+			case e.ExpiredObjectDeleteMarker:
+				return l, notImplemented("ExpiredObjectDeleteMarker")
+			case e.Days < 1:
+				return l, fmt.Errorf("rule %q: Expiration Days must be positive", r.ID)
 			}
 		}
 		if a := r.AbortIncompleteMultipartUpload; a != nil && a.DaysAfterInitiation < 1 {

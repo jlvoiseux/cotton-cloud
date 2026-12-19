@@ -48,6 +48,9 @@ type DBSnapshotSpec struct {
 type DBSnapshotStatus struct {
 	File      string `json:"file"`
 	SizeBytes int64  `json:"sizeBytes"`
+	// Failures counts the dumps that failed; the snapshot fails for good
+	// after a few.
+	Failures int `json:"failures,omitempty"`
 }
 
 // TagSeed seeds a new database once it is up, from a dump on the Mac (a
@@ -186,6 +189,9 @@ type DBStatus struct {
 	// Restored is the dump loaded into the database (a snapshot id or a
 	// seed file), so it is loaded once.
 	Restored string `json:"restored,omitempty"`
+	// RestoreStarted is the dump being loaded: found with Restored unset,
+	// the load was interrupted and the data is started over.
+	RestoreStarted string `json:"restoreStarted,omitempty"`
 	// PasswordHash is the SHA-256 of the master password the database was
 	// last set to.
 	PasswordHash string `json:"passwordHash,omitempty"`
