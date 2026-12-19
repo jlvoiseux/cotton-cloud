@@ -74,12 +74,12 @@ func SubnetGroupVPC(st *store.Store, ids []string) (vpc string, zones int, err e
 	for _, id := range ids {
 		o, err := st.Get(model.KindSubnet, id)
 		if err != nil {
-			return "", 0, Fault("InvalidSubnet", http.StatusBadRequest, "The subnet %s does not exist.", id)
+			return "", 0, Fault("InvalidSubnet", http.StatusBadRequest, "no subnet %s", id)
 		}
 		var sub model.SubnetSpec
 		o.DecodeSpec(&sub)
 		if vpc != "" && sub.VPCID != vpc {
-			return "", 0, Fault("InvalidSubnet", http.StatusBadRequest, "Subnets must all be in the same VPC.")
+			return "", 0, Fault("InvalidSubnet", http.StatusBadRequest, "the subnets must share one VPC")
 		}
 		vpc = sub.VPCID
 		seen[sub.AvailabilityZone] = true

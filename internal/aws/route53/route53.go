@@ -161,7 +161,7 @@ func (s *service) zone(id string) (*store.Object, ZoneSpec, error) {
 	var spec ZoneSpec
 	o, err := s.st.Get(KindZone, zoneID(id))
 	if err != nil || o.Deleting {
-		return nil, spec, errorf(404, "NoSuchHostedZone", "No hosted zone found with ID: %s", zoneID(id))
+		return nil, spec, errorf(404, "NoSuchHostedZone", "no hosted zone %s", zoneID(id))
 	}
 	o.DecodeSpec(&spec)
 	return o, spec, nil
@@ -240,7 +240,7 @@ func (s *service) createHostedZone(r *http.Request) (any, error) {
 	}
 	for _, z := range zones {
 		if z.CallerReference == req.CallerReference {
-			return nil, errorf(409, "HostedZoneAlreadyExists", "A hosted zone has already been created with the specified caller reference.")
+			return nil, errorf(409, "HostedZoneAlreadyExists", "a hosted zone was created with this caller reference already")
 		}
 	}
 	spec := ZoneSpec{Name: name, CallerReference: req.CallerReference}
@@ -429,7 +429,7 @@ func (s *service) deleteHostedZone(r *http.Request) (any, error) {
 	}
 	for _, rs := range recs {
 		if rs.Name != spec.Name || (rs.Type != "SOA" && rs.Type != "NS") {
-			return nil, errorf(400, "HostedZoneNotEmpty", "The specified hosted zone contains non-required resource record sets and so cannot be deleted.")
+			return nil, errorf(400, "HostedZoneNotEmpty", "delete the zone's records other than its NS and SOA first")
 		}
 	}
 	if err := s.removeZone(o.ID); err != nil {
@@ -531,7 +531,7 @@ func (s *service) changeRecordSets(r *http.Request) (any, error) {
 		}
 		if c.Action != "DELETE" {
 			if rs.AliasTarget == nil && (len(rs.ResourceRecords) == 0 || rs.TTL == nil) {
-				return nil, invalidBatch("Invalid request: Expected exactly one of [AliasTarget, all of [TTL, and ResourceRecords]], but found none in Change with [Action=%s, Name=%s, Type=%s]", c.Action, rs.Name, rs.Type)
+				return nil, invalidBatch("%s %s %s: give either an alias target, or a TTL and records", c.Action, rs.Name, rs.Type)
 			}
 			if rs.AliasTarget != nil && len(rs.ResourceRecords) > 0 {
 				return nil, invalidBatch("Alias and resource records are mutually exclusive for %s %s", rs.Name, rs.Type)
@@ -547,7 +547,7 @@ func (s *service) changeRecordSets(r *http.Request) (any, error) {
 		switch c.Action {
 		case "CREATE":
 			if exists {
-				return nil, invalidBatch("Tried to create resource record set [name='%s', type='%s'] but it already exists", rs.Name, rs.Type)
+				return nil, invalidBatch("%s %s exists already: use UPSERT to replace it", rs.Name, rs.Type)
 			}
 			fallthrough
 		case "UPSERT":
@@ -557,10 +557,10 @@ func (s *service) changeRecordSets(r *http.Request) (any, error) {
 			sets[key] = rs
 		case "DELETE":
 			if !exists || !sameValues(cur, rs) {
-				return nil, invalidBatch("Tried to delete resource record set [name='%s', type='%s'] but it was not found", rs.Name, rs.Type)
+				return nil, invalidBatch("no record %s %s to delete", rs.Name, rs.Type)
 			}
 			if rs.Name == spec.Name && (rs.Type == "SOA" || rs.Type == "NS") {
-				return nil, invalidBatch("A HostedZone must contain at least one NS record and one SOA record for the zone itself.")
+				return nil, invalidBatch("a zone keeps its own NS and SOA records")
 			}
 			delete(sets, key)
 		default:
@@ -639,7 +639,7 @@ func (s *service) listRecordSets(r *http.Request) (any, error) {
 	max := maxItems(r, 300)
 	name, typ, ident := q.Get("name"), q.Get("type"), q.Get("identifier")
 	if typ != "" && name == "" {
-		return nil, errorf(400, "InvalidInput", "The input is not valid: type is given without name")
+		return nil, errorf(400, "InvalidInput", "a record type is given without a name")
 	}
 	res := &listRecordSetsResponse{Xmlns: namespace, MaxItems: strconv.Itoa(max), ResourceRecordSets: []RecordSet{}}
 	start := ""

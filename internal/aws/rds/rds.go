@@ -124,11 +124,11 @@ func (s *service) objectOfARN(arn string) (*store.Object, error) {
 func notFoundFor(kind, id string) error {
 	switch kind {
 	case model.KindDBInstance:
-		return aws.Fault("DBInstanceNotFound", http.StatusNotFound, "DBInstance %s not found.", id)
+		return aws.Fault("DBInstanceNotFound", http.StatusNotFound, "no DB instance %s", id)
 	case model.KindDBCluster:
-		return aws.Fault("DBClusterNotFoundFault", http.StatusNotFound, "DBCluster %s not found.", id)
+		return aws.Fault("DBClusterNotFoundFault", http.StatusNotFound, "no DB cluster %s", id)
 	case model.KindDBSubnetGroup:
-		return aws.Fault("DBSubnetGroupNotFoundFault", http.StatusNotFound, "DB subnet group '%s' not found.", id)
+		return aws.Fault("DBSubnetGroupNotFoundFault", http.StatusNotFound, "no DB subnet group %s", id)
 	}
 	return snapKinds[kind].notFound(id)
 }

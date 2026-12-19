@@ -85,7 +85,7 @@ func (s *service) createNodegroup(r *http.Request) (any, error) {
 	for _, id := range req.Subnets {
 		o, err := s.store.Get(model.KindSubnet, id)
 		if err != nil {
-			return nil, invalid("The subnet ID '" + id + "' does not exist")
+			return nil, invalid("no subnet " + id)
 		}
 		var sub model.SubnetSpec
 		o.DecodeSpec(&sub)
@@ -168,7 +168,7 @@ func (s *service) createNodegroup(r *http.Request) (any, error) {
 	if _, err := s.store.Create(model.KindEKSNodegroup, id, clusterName, spec, req.Tags); err != nil {
 		var ae *apierr.AlreadyExistsError
 		if errors.As(err, &ae) {
-			return nil, inUse("NodeGroup already exists with name " + req.NodegroupName + " and cluster name " + clusterName)
+			return nil, inUse("cluster " + clusterName + " has a node group " + req.NodegroupName + " already")
 		}
 		return nil, err
 	}

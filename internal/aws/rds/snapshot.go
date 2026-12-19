@@ -159,17 +159,17 @@ var snapKinds = map[string]snapKind{
 }
 
 func (k snapKind) notFound(id string) error {
-	return aws.Fault(k.notFoundCode, http.StatusNotFound, "%s %s not found.", k.name, id)
+	return aws.Fault(k.notFoundCode, http.StatusNotFound, "no %s %s", k.name, id)
 }
 
 func (s *service) newSnapshot(kind, id string, spec model.DBSnapshotSpec, tags map[string]string) (*store.Object, error) {
 	if !identifier.MatchString(id) || len(id) > 255 {
-		return nil, aws.Invalid("Invalid snapshot identifier: %s", id)
+		return nil, aws.Invalid("bad snapshot identifier: %s", id)
 	}
 	o, err := s.store.Create(kind, strings.ToLower(id), spec.Source, spec, tags)
 	if err != nil {
 		if apierr.IsAlreadyExists(err) {
-			return nil, aws.Fault(snapKinds[kind].exists, http.StatusBadRequest, "Cannot create the snapshot because a snapshot with the identifier %s already exists.", id)
+			return nil, aws.Fault(snapKinds[kind].exists, http.StatusBadRequest, "snapshot %s exists already", id)
 		}
 		return nil, err
 	}

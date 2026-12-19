@@ -45,7 +45,7 @@ func (s *service) subnetGroupSpec(p aws.Params, name string) (model.SubnetGroupS
 	}
 	if zones < 2 {
 		return spec, aws.Fault("DBSubnetGroupDoesNotCoverEnoughAZs", http.StatusBadRequest,
-			"The DB subnet group doesn't meet Availability Zone (AZ) coverage requirement. Current AZ coverage: %d. Add subnets to cover at least 2 AZs.", zones)
+			"a DB subnet group needs subnets in 2 availability zones or more, not %d", zones)
 	}
 	spec.VPCID = vpc
 	return spec, nil
@@ -69,7 +69,7 @@ func (s *service) createSubnetGroup(ctx context.Context, p aws.Params) (any, err
 	o, err := s.store.Create(model.KindDBSubnetGroup, name, "", spec, p.Tags("Tags"))
 	if err != nil {
 		if apierr.IsAlreadyExists(err) {
-			return nil, aws.Fault("DBSubnetGroupAlreadyExists", http.StatusBadRequest, "The DB subnet group '%s' already exists.", name)
+			return nil, aws.Fault("DBSubnetGroupAlreadyExists", http.StatusBadRequest, "DB subnet group %s exists already", name)
 		}
 		return nil, err
 	}
@@ -129,7 +129,7 @@ func (s *service) deleteSubnetGroup(ctx context.Context, p aws.Params) (any, err
 		}
 		if len(users) > 0 {
 			return nil, aws.Fault("InvalidDBSubnetGroupStateFault", http.StatusBadRequest,
-				"Cannot delete the subnet group '%s' because at least one database instance: %s is still using it.", o.ID, users[0].ID)
+				"DB subnet group %s is in use by %s", o.ID, users[0].ID)
 		}
 	}
 	return nil, s.store.Remove(o.Kind, o.ID)

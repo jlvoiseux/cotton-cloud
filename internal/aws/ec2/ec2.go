@@ -123,7 +123,7 @@ type boolValue struct {
 func ok() any { return nil }
 
 func notFound(code, id string) error {
-	return clientError(code, "The "+strings.Split(code, ".")[0]+" '"+id+"' does not exist")
+	return clientError(code, "no such resource: "+id+" ("+strings.Split(code, ".")[0]+")")
 }
 
 // --- describing ---

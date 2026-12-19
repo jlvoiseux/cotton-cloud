@@ -131,7 +131,7 @@ func (s *service) newCluster(p aws.Params, restoreFrom string) (any, error) {
 		return nil, err
 	}
 	if !identifier.MatchString(id) || len(id) > 63 {
-		return nil, aws.Invalid("Invalid cluster identifier: %s", id)
+		return nil, aws.Invalid("bad cluster identifier: %s", id)
 	}
 	id = strings.ToLower(id)
 	spec := model.DBClusterSpec{
@@ -192,7 +192,7 @@ func (s *service) newCluster(p aws.Params, restoreFrom string) (any, error) {
 	o, err := s.store.Create(model.KindDBCluster, id, g.ID, spec, p.Tags("Tags"))
 	if err != nil {
 		if apierr.IsAlreadyExists(err) {
-			return nil, aws.Fault("DBClusterAlreadyExistsFault", http.StatusBadRequest, "DB Cluster already exists")
+			return nil, aws.Fault("DBClusterAlreadyExistsFault", http.StatusBadRequest, "a DB cluster with this identifier exists already")
 		}
 		return nil, err
 	}
@@ -276,7 +276,7 @@ func (s *service) deleteCluster(ctx context.Context, p aws.Params) (any, error) 
 	o.DecodeSpec(&spec)
 	if spec.DeletionProtection {
 		return nil, aws.Fault("InvalidParameterCombination", http.StatusBadRequest,
-			"Cannot delete protected Cluster, please disable deletion protection and try again.")
+			"cluster has deletion protection on: disable deletion protection to delete it")
 	}
 	members, err := s.store.ListChildren(model.KindDBInstance, o.ID)
 	if err != nil {
@@ -318,7 +318,7 @@ type globalClustersResult struct {
 // cluster.
 func (s *service) describeGlobalClusters(ctx context.Context, p aws.Params) (any, error) {
 	if id := p.String("GlobalClusterIdentifier"); id != "" {
-		return nil, aws.Fault("GlobalClusterNotFoundFault", http.StatusNotFound, "Global cluster %s not found.", id)
+		return nil, aws.Fault("GlobalClusterNotFoundFault", http.StatusNotFound, "no global cluster %s", id)
 	}
 	return globalClustersResult{GlobalClusters: []struct{}{}}, nil
 }

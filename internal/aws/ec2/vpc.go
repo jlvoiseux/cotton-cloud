@@ -130,7 +130,7 @@ func (s *service) deleteVpc(ctx context.Context, p aws.Params) (any, error) {
 		return nil, err
 	}
 	hasDependency := func(dep string) error {
-		return dependency("The vpc '" + id + "' has dependencies and cannot be deleted (" + dep + ").")
+		return dependency("VPC " + id + " is still in use by " + dep)
 	}
 	for _, kind := range []string{model.KindSubnet, kindSecurityGroup, kindRouteTable} {
 		deps, err := s.store.ListChildren(kind, id)

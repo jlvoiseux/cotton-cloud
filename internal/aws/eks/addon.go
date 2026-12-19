@@ -89,7 +89,7 @@ func (s *service) createAddon(r *http.Request) (any, error) {
 	if _, err := s.store.Create(model.KindEKSAddon, id, clusterName, spec, req.Tags); err != nil {
 		var ae *apierr.AlreadyExistsError
 		if errors.As(err, &ae) {
-			return nil, inUse("Addon already exists.")
+			return nil, inUse("the cluster has this add-on already")
 		}
 		return nil, err
 	}

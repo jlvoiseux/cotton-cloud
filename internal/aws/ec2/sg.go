@@ -311,7 +311,7 @@ func (s *service) parsePermissions(p aws.Params, egress bool) ([]sgRule, error) 
 		base := sgRule{Egress: egress}
 		base.setPorts(protocol, perm.Int("FromPort", -1), perm.Int("ToPort", -1))
 		if (base.Protocol == "tcp" || base.Protocol == "udp") && (base.FromPort < 0 || base.ToPort < base.FromPort || base.ToPort > 65535) {
-			return nil, clientError("InvalidParameterValue", "Invalid port range for protocol "+base.Protocol)
+			return nil, clientError("InvalidParameterValue", "bad port range for protocol "+base.Protocol)
 		}
 		n := len(out)
 		for _, r := range perm.List("IpRanges") {
@@ -345,7 +345,7 @@ func (s *service) parsePermissions(p aws.Params, egress bool) ([]sgRule, error) 
 		}
 	}
 	if len(out) == 0 {
-		return nil, clientError("MissingParameter", "The request must contain the parameter ipPermissions")
+		return nil, clientError("MissingParameter", "ipPermissions is missing")
 	}
 	return out, nil
 }
@@ -371,16 +371,16 @@ func (s *service) createSecurityGroup(ctx context.Context, p aws.Params) (any, e
 	}
 	vpcID, err := p.Required("VpcId")
 	if err != nil {
-		return nil, clientError("VPCIdNotSpecified", "No default VPC for this user")
+		return nil, clientError("VPCIdNotSpecified", "Cotton Cloud has no default VPC: give a VPC")
 	}
 	if _, err := s.liveVPC(vpcID); err != nil {
 		return nil, err
 	}
 	if strings.EqualFold(name, "default") {
-		return nil, clientError("InvalidGroup.Reserved", "The security group 'default' is reserved")
+		return nil, clientError("InvalidGroup.Reserved", "\"default\" is the name of every VPC's default group")
 	}
 	if strings.HasPrefix(name, "sg-") {
-		return nil, clientError("InvalidParameterValue", "Group names may not be in the format sg-*")
+		return nil, clientError("InvalidParameterValue", "a group name cannot start with sg-")
 	}
 	siblings, err := s.store.ListChildren(kindSecurityGroup, vpcID)
 	if err != nil {
@@ -390,7 +390,7 @@ func (s *service) createSecurityGroup(ctx context.Context, p aws.Params) (any, e
 		var other sgSpec
 		o.DecodeSpec(&other)
 		if other.Name == name {
-			return nil, clientError("InvalidGroup.Duplicate", "The security group '"+name+"' already exists for VPC '"+vpcID+"'")
+			return nil, clientError("InvalidGroup.Duplicate", "VPC "+vpcID+" has a group named "+name+" already")
 		}
 	}
 	id := aws.NewID("sg")
@@ -486,7 +486,7 @@ func (s *service) authorize(p aws.Params, egress bool, action string) (any, erro
 	for _, r := range rules {
 		for _, have := range g.spec.Rules {
 			if have.same(r) {
-				return nil, clientError("InvalidPermission.Duplicate", "the specified rule already exists ("+have.ID+")")
+				return nil, clientError("InvalidPermission.Duplicate", "the group has this rule already ("+have.ID+")")
 			}
 		}
 		r.ID = aws.NewID("sgr")
@@ -529,7 +529,7 @@ func (s *service) revoke(p aws.Params, egress bool) (any, error) {
 	for _, r := range rules {
 		i := slices.IndexFunc(g.spec.Rules, r.same)
 		if i < 0 {
-			return nil, clientError("InvalidPermission.NotFound", "The specified rule does not exist in this security group.")
+			return nil, clientError("InvalidPermission.NotFound", "the group has no such rule")
 		}
 		g.spec.Rules = slices.Delete(g.spec.Rules, i, i+1)
 	}

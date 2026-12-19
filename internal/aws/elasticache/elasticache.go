@@ -104,7 +104,7 @@ func (s *service) subnetGroupSpec(p aws.Params, name string) (model.SubnetGroupS
 }
 
 func subnetGroupNotFound(name string) error {
-	return aws.Fault("CacheSubnetGroupNotFoundFault", http.StatusBadRequest, "Cache subnet group %s not found.", name)
+	return aws.Fault("CacheSubnetGroupNotFoundFault", http.StatusBadRequest, "no cache subnet group %s", name)
 }
 
 type subnetGroupResult struct {
@@ -125,7 +125,7 @@ func (s *service) createSubnetGroup(ctx context.Context, p aws.Params) (any, err
 	o, err := s.store.Create(model.KindCacheSubnetGroup, name, "", spec, p.Tags("Tags"))
 	if err != nil {
 		if apierr.IsAlreadyExists(err) {
-			return nil, aws.Fault("CacheSubnetGroupAlreadyExists", http.StatusBadRequest, "Cache subnet group %s already exists.", name)
+			return nil, aws.Fault("CacheSubnetGroupAlreadyExists", http.StatusBadRequest, "cache subnet group %s exists already", name)
 		}
 		return nil, err
 	}
@@ -315,7 +315,7 @@ func (s *service) zone(spec model.CacheReplicationGroupSpec, i int) string {
 }
 
 func groupNotFound(id string) error {
-	return aws.Fault("ReplicationGroupNotFoundFault", http.StatusNotFound, "Replication group %s not found.", id)
+	return aws.Fault("ReplicationGroupNotFoundFault", http.StatusNotFound, "no replication group %s", id)
 }
 
 func (s *service) getGroup(id string) (*store.Object, error) {
@@ -350,7 +350,7 @@ func (s *service) createReplicationGroup(ctx context.Context, p aws.Params) (any
 	}
 	id = strings.ToLower(id)
 	if !identifier.MatchString(id) || len(id) > 40 {
-		return nil, aws.Invalid("Invalid replication group identifier: %s", id)
+		return nil, aws.Invalid("bad replication group identifier: %s", id)
 	}
 	spec := model.CacheReplicationGroupSpec{
 		ARN:                     s.id.ARN("elasticache", "replicationgroup:"+id),
@@ -399,7 +399,7 @@ func (s *service) createReplicationGroup(ctx context.Context, p aws.Params) (any
 		return nil, aws.Invalid("NumCacheClusters must be between 1 and 6")
 	}
 	if spec.AutomaticFailover && spec.NumCacheClusters < 2 {
-		return nil, aws.Invalid("When automatic failover is enabled, NumCacheClusters must be at least 2.")
+		return nil, aws.Invalid("automatic failover needs NumCacheClusters of 2 or more")
 	}
 	if spec.SnapshotWindow == "" {
 		spec.SnapshotWindow = "05:00-06:00"
@@ -427,7 +427,7 @@ func (s *service) createReplicationGroup(ctx context.Context, p aws.Params) (any
 	o, err := s.store.Create(model.KindCacheReplicationGroup, id, g.ID, spec, p.Tags("Tags"))
 	if err != nil {
 		if apierr.IsAlreadyExists(err) {
-			return nil, aws.Fault("ReplicationGroupAlreadyExists", http.StatusBadRequest, "Replication group %s already exists.", id)
+			return nil, aws.Fault("ReplicationGroupAlreadyExists", http.StatusBadRequest, "replication group %s exists already", id)
 		}
 		return nil, err
 	}
@@ -618,7 +618,7 @@ func (s *service) describeCacheClusters(ctx context.Context, p aws.Params) (any,
 		}
 	}
 	if want != "" && len(out.CacheClusters) == 0 {
-		return nil, aws.Fault("CacheClusterNotFound", http.StatusNotFound, "CacheCluster %s not found.", want)
+		return nil, aws.Fault("CacheClusterNotFound", http.StatusNotFound, "no cache cluster %s", want)
 	}
 	return out, nil
 }

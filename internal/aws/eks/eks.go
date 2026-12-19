@@ -211,7 +211,7 @@ func (s *service) createCluster(r *http.Request) (any, error) {
 	if _, err := s.store.Create(model.KindEKSCluster, req.Name, "", spec, req.Tags); err != nil {
 		var ae *apierr.AlreadyExistsError
 		if errors.As(err, &ae) {
-			return nil, inUse("Cluster already exists with name: " + req.Name)
+			return nil, inUse("cluster " + req.Name + " exists already")
 		}
 		return nil, err
 	}
@@ -282,25 +282,25 @@ func portFree(p int) bool {
 // EKS requires, and returns the VPC.
 func (s *service) vpcOfSubnets(ids []string) (string, error) {
 	if len(ids) < 2 {
-		return "", invalid("Subnets specified must be in at least two different AZs")
+		return "", invalid("a cluster needs subnets in 2 availability zones or more")
 	}
 	vpcID := ""
 	zones := map[string]bool{}
 	for _, id := range ids {
 		o, err := s.store.Get(model.KindSubnet, id)
 		if err != nil {
-			return "", invalid("The subnet ID '" + id + "' does not exist")
+			return "", invalid("no subnet " + id)
 		}
 		var sub model.SubnetSpec
 		o.DecodeSpec(&sub)
 		if vpcID != "" && sub.VPCID != vpcID {
-			return "", invalid("Subnets must all belong to the same VPC")
+			return "", invalid("a cluster's subnets must share one VPC")
 		}
 		vpcID = sub.VPCID
 		zones[sub.AvailabilityZone] = true
 	}
 	if len(zones) < 2 {
-		return "", invalid("Subnets specified must be in at least two different AZs")
+		return "", invalid("a cluster needs subnets in 2 availability zones or more")
 	}
 	return vpcID, nil
 }

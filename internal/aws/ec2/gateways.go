@@ -111,7 +111,7 @@ func (s *service) attachInternetGateway(ctx context.Context, p aws.Params) (any,
 	if other, err := s.vpcInternetGateway(vpcID); err != nil {
 		return nil, err
 	} else if other != "" {
-		return nil, clientError("InvalidParameterValue", "Network "+vpcID+" already has an internet gateway attached")
+		return nil, clientError("InvalidParameterValue", "VPC "+vpcID+" has an internet gateway already")
 	}
 	return ok(), s.updateRecord(kindInternetGateway, id, igwSpec{VPCID: vpcID})
 }
@@ -158,7 +158,7 @@ func (s *service) deleteInternetGateway(ctx context.Context, p aws.Params) (any,
 		return nil, err
 	}
 	if spec.VPCID != "" {
-		return nil, dependency("The internetGateway '" + id + "' has dependencies and cannot be deleted.")
+		return nil, dependency("internet gateway " + id + " is still in use")
 	}
 	return ok(), s.store.Remove(kindInternetGateway, id)
 }
@@ -195,7 +195,7 @@ func (s *service) newPublicIP() (string, error) {
 			}
 		}
 	}
-	return "", clientError("AddressLimitExceeded", "The maximum number of addresses has been reached.")
+	return "", clientError("AddressLimitExceeded", "Cotton Cloud's limit of Elastic IPs is reached")
 }
 
 type addressItem struct {
@@ -275,7 +275,7 @@ func (s *service) describeAddresses(ctx context.Context, p aws.Params) (any, err
 	}
 	items, err := describe(p, all, notFoundIDs(p.Strings("AllocationId"), "allocation-id", "InvalidAllocationID.NotFound"),
 		byID{p.Strings("PublicIp"), "public-ip", func(ip string) error {
-			return clientError("InvalidAddress.NotFound", "Address '"+ip+"' not found.")
+			return clientError("InvalidAddress.NotFound", "no Elastic IP "+ip)
 		}})
 	return &describeAddressesResult{Items: items}, err
 }
@@ -338,7 +338,7 @@ func (s *service) disassociateAddress(ctx context.Context, p aws.Params) (any, e
 	}
 	for _, o := range objs {
 		if id, _ := natAssocID(o.ID); id == assoc {
-			return nil, clientError("OperationNotPermitted", "The address of NAT gateway "+o.ID+" is released with the gateway")
+			return nil, clientError("OperationNotPermitted", "NAT gateway "+o.ID+"'s address goes away with the gateway")
 		}
 	}
 	return nil, notFound("InvalidAssociationID.NotFound", assoc)

@@ -122,7 +122,7 @@ func (s *service) createVpcPeeringConnection(ctx context.Context, p aws.Params) 
 		}
 	}
 	if requester == accepter {
-		return nil, clientError("InvalidParameterValue", "A VPC cannot be peered with itself")
+		return nil, clientError("InvalidParameterValue", "requester and accepter are the same VPC")
 	}
 	spec := model.VPCPeeringSpec{RequesterVPC: requester, AccepterVPC: accepter, State: "pending-acceptance"}
 	o, err := s.store.Create(model.KindVPCPeering, aws.NewID("pcx"), "", spec, p.EC2TagSpecifications("vpc-peering-connection"))
@@ -152,7 +152,7 @@ func (s *service) setPeeringState(p aws.Params, from, to string) (*store.Object,
 		return nil, err
 	}
 	if spec.State != from {
-		return nil, clientError("InvalidStateTransition", "Invalid state transition for pcx "+id+": "+spec.State+" to "+to)
+		return nil, clientError("InvalidStateTransition", "peering "+id+" cannot go from "+spec.State+" to "+to)
 	}
 	spec.State = to
 	if err := s.store.UpdateSpec(model.KindVPCPeering, id, spec); err != nil {

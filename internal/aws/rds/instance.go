@@ -178,7 +178,7 @@ const maxPasswordHistory = 5
 // database has applied it.
 func changePassword(password *string, history *[]string, next string) error {
 	if len(next) < 8 || len(next) > 128 || strings.ContainsAny(next, `/"@ `) {
-		return aws.Invalid("The parameter MasterUserPassword is not a valid password: it must hold 8 to 128 printable characters other than /, \", @ and space.")
+		return aws.Invalid("MasterUserPassword needs 8 to 128 printable characters other than /, \", @ and space")
 	}
 	if next == *password {
 		return nil
@@ -207,7 +207,7 @@ func (s *service) newInstance(p aws.Params, restoreFrom string) (any, error) {
 		return nil, err
 	}
 	if !identifier.MatchString(id) || len(id) > 63 {
-		return nil, aws.Invalid("Invalid database identifier: %s", id)
+		return nil, aws.Invalid("bad database identifier: %s", id)
 	}
 	id = strings.ToLower(id)
 	engine, err := p.Required("Engine")
@@ -283,7 +283,7 @@ func (s *service) newInstance(p aws.Params, restoreFrom string) (any, error) {
 	o, err := s.store.Create(model.KindDBInstance, id, parent, spec, p.Tags("Tags"))
 	if err != nil {
 		if apierr.IsAlreadyExists(err) {
-			return nil, aws.Fault("DBInstanceAlreadyExists", http.StatusBadRequest, "DB instance already exists")
+			return nil, aws.Fault("DBInstanceAlreadyExists", http.StatusBadRequest, "a DB instance with this identifier exists already")
 		}
 		return nil, err
 	}
@@ -298,7 +298,7 @@ func (s *service) postgresInstance(p aws.Params, spec *model.DBInstanceSpec) err
 		return aws.Invalid("MasterUsername and MasterUserPassword are required")
 	}
 	if spec.AllocatedStorage == 0 {
-		return aws.Invalid("The parameter AllocatedStorage must be provided and must not be null.")
+		return aws.Invalid("AllocatedStorage is missing")
 	}
 	if p.Has("DBClusterIdentifier") {
 		return aws.NotImplemented("rds", "Aurora")
@@ -413,7 +413,7 @@ func (s *service) modifyInstance(ctx context.Context, p aws.Params) (any, error)
 	}
 	if p.Has("MasterUserPassword") {
 		if spec.Cluster != "" {
-			return nil, aws.Invalid("The master password of a DocumentDB instance is its cluster's: use ModifyDBCluster")
+			return nil, aws.Invalid("a DocumentDB instance's master password is its cluster's: use ModifyDBCluster")
 		}
 		if err := changePassword(&spec.MasterPassword, &spec.PasswordHistory, p.String("MasterUserPassword")); err != nil {
 			return nil, err
@@ -461,7 +461,7 @@ func (s *service) deleteInstance(ctx context.Context, p aws.Params) (any, error)
 	o.DecodeSpec(&spec)
 	if spec.DeletionProtection {
 		return nil, aws.Fault("InvalidParameterCombination", http.StatusBadRequest,
-			"Cannot delete protected DB Instance, please disable deletion protection and try again.")
+			"instance has deletion protection on: disable deletion protection to delete it")
 	}
 	if spec.Cluster == "" { // DocumentDB instances are snapshotted with their cluster
 		final, err := s.takeFinal(p, o, func(id string) model.DBSnapshotSpec {

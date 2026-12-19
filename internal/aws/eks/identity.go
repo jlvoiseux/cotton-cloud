@@ -82,7 +82,7 @@ func (s *service) createPodIdentity(r *http.Request) (any, error) {
 		var spec model.EKSPodIdentitySpec
 		o.DecodeSpec(&spec)
 		if spec.Namespace == req.Namespace && spec.ServiceAccount == req.ServiceAccount {
-			return nil, inUse("Association already exists: " + spec.ID)
+			return nil, inUse("this service account has an association already: " + spec.ID)
 		}
 	}
 	id := "a-" + strings.ToLower(randomHex(9))[:17]
@@ -252,7 +252,7 @@ func (s *service) createAccessEntry(r *http.Request) (any, error) {
 	if err != nil {
 		var ae *apierr.AlreadyExistsError
 		if errors.As(err, &ae) {
-			return nil, inUse("The specified access entry resource is already in use on this cluster.")
+			return nil, inUse("the cluster has an access entry for this principal already")
 		}
 		return nil, err
 	}

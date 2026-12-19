@@ -94,7 +94,7 @@ func (s *service) role(o *store.Object) role {
 func (s *service) getRoleObject(name string) (*store.Object, error) {
 	o, err := s.store.Get(model.KindIAMRole, name)
 	if err != nil {
-		return nil, &aws.Error{Code: "NoSuchEntity", Status: http.StatusNotFound, Message: "The role with name " + name + " cannot be found."}
+		return nil, &aws.Error{Code: "NoSuchEntity", Status: http.StatusNotFound, Message: "no role " + name}
 	}
 	return o, nil
 }
@@ -125,7 +125,7 @@ func (s *service) createRole(ctx context.Context, p aws.Params) (any, error) {
 	}
 	o, err := s.store.Create(model.KindIAMRole, name, "", spec, p.Tags("Tags"))
 	if apierr.IsAlreadyExists(err) {
-		return nil, &aws.Error{Code: "EntityAlreadyExists", Status: http.StatusConflict, Message: "Role with name " + name + " already exists."}
+		return nil, &aws.Error{Code: "EntityAlreadyExists", Status: http.StatusConflict, Message: "role " + name + " exists already"}
 	}
 	if err != nil {
 		return nil, err
@@ -159,14 +159,14 @@ func (s *service) deleteRole(ctx context.Context, p aws.Params) (any, error) {
 		return nil, err
 	}
 	if len(attached) > 0 {
-		return nil, &aws.Error{Code: "DeleteConflict", Status: http.StatusConflict, Message: "Cannot delete entity, must detach all policies first."}
+		return nil, &aws.Error{Code: "DeleteConflict", Status: http.StatusConflict, Message: "detach the role's managed policies before deleting it"}
 	}
 	inline, err := s.store.ListChildren(model.KindIAMRolePolicy, name)
 	if err != nil {
 		return nil, err
 	}
 	if len(inline) > 0 {
-		return nil, &aws.Error{Code: "DeleteConflict", Status: http.StatusConflict, Message: "Cannot delete entity, must delete policies first."}
+		return nil, &aws.Error{Code: "DeleteConflict", Status: http.StatusConflict, Message: "delete the role's inline policies before deleting it"}
 	}
 	return nil, s.store.Remove(model.KindIAMRole, name)
 }
@@ -286,7 +286,7 @@ func (s *service) rolePolicy(p aws.Params) (*store.Object, model.IAMRolePolicySp
 	o, err := s.store.Get(model.KindIAMRolePolicy, role+"|"+name)
 	if err != nil {
 		return nil, spec, &aws.Error{Code: "NoSuchEntity", Status: http.StatusNotFound,
-			Message: "The role policy with name " + name + " cannot be found."}
+			Message: "no role policy " + name}
 	}
 	o.DecodeSpec(&spec)
 	return o, spec, nil
@@ -395,7 +395,7 @@ func (s *service) detachRolePolicy(ctx context.Context, p aws.Params) (any, erro
 	arn := p.String("PolicyArn")
 	id := attachmentID(name, arn)
 	if _, err := s.store.Get(model.KindIAMPolicyAttachment, id); err != nil {
-		return nil, &aws.Error{Code: "NoSuchEntity", Status: http.StatusNotFound, Message: "Policy " + arn + " was not found."}
+		return nil, &aws.Error{Code: "NoSuchEntity", Status: http.StatusNotFound, Message: "no policy " + arn}
 	}
 	return nil, s.store.Remove(model.KindIAMPolicyAttachment, id)
 }

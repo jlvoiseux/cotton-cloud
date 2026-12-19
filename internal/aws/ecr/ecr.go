@@ -76,7 +76,7 @@ func (s *service) get(p aws.Params) (*store.Object, model.ECRRepositorySpec, err
 	o, err := s.store.Get(model.KindECRRepository, name)
 	if err != nil {
 		return nil, spec, ecrError("RepositoryNotFoundException",
-			fmt.Sprintf("The repository with name '%s' does not exist in the registry with id '%s'", name, s.id.AccountID))
+			fmt.Sprintf("no repository %s in registry %s", name, s.id.AccountID))
 	}
 	o.DecodeSpec(&spec)
 	return o, spec, nil
@@ -111,7 +111,7 @@ func (s *service) createRepository(ctx context.Context, p aws.Params) (any, erro
 		return nil, err
 	}
 	if len(name) < 2 || len(name) > 256 || !repoName.MatchString(name) {
-		return nil, invalid("Invalid parameter at 'repositoryName' failed to satisfy constraint: 'must satisfy regular expression " + repoName.String() + "'")
+		return nil, invalid("repositoryName must match " + repoName.String())
 	}
 	spec := model.ECRRepositorySpec{
 		ARN:                s.id.ARN("ecr", "repository/"+name),
@@ -134,7 +134,7 @@ func (s *service) createRepository(ctx context.Context, p aws.Params) (any, erro
 	if err != nil {
 		if apierr.IsAlreadyExists(err) {
 			return nil, ecrError("RepositoryAlreadyExistsException",
-				fmt.Sprintf("The repository with name '%s' already exists in the registry with id '%s'", name, s.id.AccountID))
+				fmt.Sprintf("registry %[2]s has a repository %[1]s already", name, s.id.AccountID))
 		}
 		return nil, err
 	}
@@ -189,7 +189,7 @@ func (s *service) deleteRepository(ctx context.Context, p aws.Params) (any, erro
 		return nil, s.registryError(err)
 	case len(images) > 0 && !force:
 		return nil, ecrError("RepositoryNotEmptyException",
-			fmt.Sprintf("The repository with name '%s' in registry with id '%s' cannot be deleted because it still contains images", o.ID, s.id.AccountID))
+			fmt.Sprintf("repository %s in registry %s holds images: delete them first, or force", o.ID, s.id.AccountID))
 	}
 	for _, img := range images {
 		if err := s.registry.Delete(ctx, o.ID, img.Digest); err != nil {
@@ -263,7 +263,7 @@ func (s *service) byARN(p aws.Params) (*store.Object, error) {
 	}
 	name, ok := strings.CutPrefix(arn, s.id.ARN("ecr", "repository/"))
 	if !ok {
-		return nil, invalid("Invalid parameter at 'resourceArn': " + arn)
+		return nil, invalid("not a repository ARN: " + arn)
 	}
 	o, _, err := s.get(aws.Params{"repositoryName": name})
 	return o, err
@@ -317,7 +317,7 @@ func (s *service) putLifecyclePolicy(ctx context.Context, p aws.Params) (any, er
 		return nil, err
 	}
 	if _, err := retention.ParsePolicy(text); err != nil {
-		return nil, ecrError("InvalidParameterException", "Invalid parameter at 'LifecyclePolicyText' failed to satisfy constraint: "+err.Error())
+		return nil, ecrError("InvalidParameterException", "lifecycle policy: "+err.Error())
 	}
 	o, _, err := s.update(p, func(spec *model.ECRRepositorySpec) { spec.LifecyclePolicy = text })
 	if err != nil {
@@ -333,7 +333,7 @@ func (s *service) getLifecyclePolicy(ctx context.Context, p aws.Params) (any, er
 	}
 	if spec.LifecyclePolicy == "" {
 		return nil, ecrError("LifecyclePolicyNotFoundException",
-			fmt.Sprintf("Lifecycle policy does not exist for the repository with name '%s' in the registry with id '%s'", o.ID, s.id.AccountID))
+			fmt.Sprintf("repository %s in registry %s has no lifecycle policy", o.ID, s.id.AccountID))
 	}
 	return map[string]any{"registryId": s.id.AccountID, "repositoryName": o.ID, "lifecyclePolicyText": spec.LifecyclePolicy}, nil
 }
@@ -390,7 +390,7 @@ func selected(p aws.Params, byDigest map[string][]registry.Image, digests []stri
 			}
 		}
 		if found == "" {
-			failures = append(failures, map[string]any{"imageId": id, "failureCode": "ImageNotFound", "failureReason": "Requested image not found"})
+			failures = append(failures, map[string]any{"imageId": id, "failureCode": "ImageNotFound", "failureReason": "no such image"})
 			continue
 		}
 		out = append(out, found)
@@ -420,7 +420,7 @@ func (s *service) describeImages(ctx context.Context, p aws.Params) (any, error)
 	}
 	sel, failures := selected(p, byDigest, digests)
 	if len(failures) > 0 {
-		return nil, ecrError("ImageNotFoundException", "The image requested does not exist in the specified repository.")
+		return nil, ecrError("ImageNotFoundException", "the repository has no such image")
 	}
 	var known retention.ECRStatus
 	o.DecodeStatus(&known)

@@ -97,7 +97,7 @@ func normalize(name string) (string, error) {
 	}
 	lower := strings.ToLower(strings.TrimPrefix(name, "/"))
 	if strings.HasPrefix(lower, "aws") || strings.HasPrefix(lower, "ssm") {
-		return "", validation("Parameter name: can't be prefixed with \"aws\" or \"ssm\" (case-insensitive).")
+		return "", validation("parameter names cannot start with aws or ssm, in any case")
 	}
 	return name, nil
 }
@@ -112,7 +112,7 @@ func (s *service) get(name string) (*store.Object, Spec, error) {
 	var spec Spec
 	o, err := s.store.Get(Kind, name)
 	if apierr.IsNotFound(err) {
-		return nil, spec, ssmError("ParameterNotFound", "Parameter "+name+" not found.")
+		return nil, spec, ssmError("ParameterNotFound", "no parameter "+name)
 	}
 	if err != nil {
 		return nil, spec, err
@@ -177,10 +177,10 @@ func (s *service) putParameter(ctx context.Context, p aws.Params) (any, error) {
 		return map[string]any{"Version": 1, "Tier": v.Tier}, nil
 	}
 	if !p.Bool("Overwrite", false) {
-		return nil, ssmError("ParameterAlreadyExists", "The parameter already exists. To overwrite this value, set the overwrite option in the request to true.")
+		return nil, ssmError("ParameterAlreadyExists", "parameter exists already: put it with Overwrite to replace it")
 	}
 	if len(tags) > 0 {
-		return nil, validation("Tags and Overwrite can't be used together. To create a parameter with tags, please remove overwrite flag. To update tags for an existing parameter, please use AddTagsToResource or RemoveTagsFromResource.")
+		return nil, validation("Tags only apply when a parameter is created, not with Overwrite: tag an existing parameter with AddTagsToResource")
 	}
 	prev := spec.latest()
 	if v.Type == "" {
@@ -228,7 +228,7 @@ func (s *service) resolve(full string) (Version, string, error) {
 			return v, name, nil
 		}
 	}
-	return Version{}, name, ssmError("ParameterVersionNotFound", fmt.Sprintf("Systems Manager could not find version %s of %s.", sel, name))
+	return Version{}, name, ssmError("ParameterVersionNotFound", fmt.Sprintf("no version %s of %s", sel, name))
 }
 
 func (s *service) parameter(name, selector string, v Version, decrypt bool) map[string]any {

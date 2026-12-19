@@ -34,13 +34,13 @@ var subResources = map[string]struct {
 	Default string
 	Root    string // the document's root element
 }{
-	"lifecycle": {"NoSuchLifecycleConfiguration", "The lifecycle configuration does not exist", "", "LifecycleConfiguration"},
-	"policy":    {"NoSuchBucketPolicy", "The bucket policy does not exist", "", ""},
-	"encryption": {"ServerSideEncryptionConfigurationNotFoundError", "The server side encryption configuration was not found",
+	"lifecycle": {"NoSuchLifecycleConfiguration", "the bucket has no lifecycle rules", "", "LifecycleConfiguration"},
+	"policy":    {"NoSuchBucketPolicy", "the bucket has no policy", "", ""},
+	"encryption": {"ServerSideEncryptionConfigurationNotFoundError", "the bucket has no encryption settings",
 		`<ServerSideEncryptionConfiguration xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><Rule><ApplyServerSideEncryptionByDefault><SSEAlgorithm>AES256</SSEAlgorithm></ApplyServerSideEncryptionByDefault><BucketKeyEnabled>false</BucketKeyEnabled></Rule></ServerSideEncryptionConfiguration>`,
 		"ServerSideEncryptionConfiguration"},
-	"publicAccessBlock": {"NoSuchPublicAccessBlockConfiguration", "The public access block configuration was not found", "", "PublicAccessBlockConfiguration"},
-	"ownershipControls": {"OwnershipControlsNotFoundError", "The bucket ownership controls were not found",
+	"publicAccessBlock": {"NoSuchPublicAccessBlockConfiguration", "the bucket has no public access block", "", "PublicAccessBlockConfiguration"},
+	"ownershipControls": {"OwnershipControlsNotFoundError", "the bucket has no ownership controls",
 		`<OwnershipControls xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><Rule><ObjectOwnership>BucketOwnerEnforced</ObjectOwnership></Rule></OwnershipControls>`,
 		"OwnershipControls"},
 }
@@ -139,7 +139,7 @@ func s3Error(w http.ResponseWriter, status int, code, message, resource string) 
 // once the bucket is known to exist (exists asks the store).
 func serveSubResource(w http.ResponseWriter, r *http.Request, configs Configs, bucket, sub string, exists func() bool) {
 	if !exists() {
-		s3Error(w, http.StatusNotFound, "NoSuchBucket", "The specified bucket does not exist", "/"+bucket)
+		s3Error(w, http.StatusNotFound, "NoSuchBucket", "no such bucket", "/"+bucket)
 		return
 	}
 	info := subResources[sub]
@@ -194,7 +194,7 @@ func serveSubResource(w http.ResponseWriter, r *http.Request, configs Configs, b
 		}
 		w.WriteHeader(http.StatusNoContent)
 	default:
-		s3Error(w, http.StatusMethodNotAllowed, "MethodNotAllowed", "The method is not allowed", "/"+bucket)
+		s3Error(w, http.StatusMethodNotAllowed, "MethodNotAllowed", "method not supported here", "/"+bucket)
 	}
 }
 

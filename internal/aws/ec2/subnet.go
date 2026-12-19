@@ -91,7 +91,7 @@ func (s *service) createSubnet(ctx context.Context, p aws.Params) (any, error) {
 	var vpcSpec model.VPCSpec
 	vpc.DecodeSpec(&vpcSpec)
 	if !within(cidr, vpcSpec.CIDR) {
-		return nil, clientError("InvalidSubnet.Range", "The CIDR '"+cidr+"' is invalid.")
+		return nil, clientError("InvalidSubnet.Range", "subnet CIDR "+cidr+" is not inside the VPC's, or not a CIDR block")
 	}
 	siblings, err := s.store.ListChildren(model.KindSubnet, vpcID)
 	if err != nil {
@@ -101,7 +101,7 @@ func (s *service) createSubnet(ctx context.Context, p aws.Params) (any, error) {
 		var other model.SubnetSpec
 		sib.DecodeSpec(&other)
 		if overlaps(cidr, other.CIDR) {
-			return nil, clientError("InvalidSubnet.Conflict", "The CIDR '"+cidr+"' conflicts with another subnet")
+			return nil, clientError("InvalidSubnet.Conflict", "subnet CIDR "+cidr+" overlaps another subnet")
 		}
 	}
 	az := p.String("AvailabilityZone")
@@ -109,7 +109,7 @@ func (s *service) createSubnet(ctx context.Context, p aws.Params) (any, error) {
 		az = s.id.Region + "a"
 	}
 	if s.zoneID(az) == "" {
-		return nil, clientError("InvalidParameterValue", "Value ("+az+") for parameter availabilityZone is invalid.")
+		return nil, clientError("InvalidParameterValue", "availability zone "+az+" is not in this region")
 	}
 	spec := model.SubnetSpec{VPCID: vpcID, CIDR: cidr, AvailabilityZone: az}
 	o, err := s.createRecord(model.KindSubnet, aws.NewID("subnet"), vpcID, spec, p.EC2TagSpecifications("subnet"))
@@ -167,7 +167,7 @@ func (s *service) deleteSubnet(ctx context.Context, p aws.Params) (any, error) {
 		return nil, err
 	}
 	if len(nats) > 0 {
-		return nil, dependency("The subnet '" + id + "' has dependencies and cannot be deleted (" + nats[0].ID + ").")
+		return nil, dependency("subnet " + id + " is still in use by " + nats[0].ID)
 	}
 	if err := s.dropSubnetAssociations(id); err != nil {
 		return nil, err

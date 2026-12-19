@@ -261,7 +261,7 @@ func (s *service) deleteRouteTable(ctx context.Context, p aws.Params) (any, erro
 		return nil, err
 	}
 	if t.mainAssoc != "" || len(t.spec.Associations) > 0 || !t.record {
-		return nil, dependency("The routeTable '" + id + "' has dependencies and cannot be deleted.")
+		return nil, dependency("route table " + id + " is still in use")
 	}
 	return ok(), s.store.Remove(kindRouteTable, id)
 }
@@ -273,11 +273,11 @@ func (s *service) routeTarget(p aws.Params, t table) (rtRoute, error) {
 		if p.Has("DestinationIpv6CidrBlock") || p.Has("DestinationPrefixListId") {
 			return r, &apierr.NotImplementedError{Service: "ec2", Operation: "IPv6 and prefix list routes"}
 		}
-		return r, clientError("MissingParameter", "The request must contain the parameter destinationCidrBlock")
+		return r, clientError("MissingParameter", "destinationCidrBlock is missing")
 	}
 	prefix, err := netip.ParsePrefix(r.Destination)
 	if err != nil || !prefix.Addr().Is4() {
-		return r, clientError("InvalidParameterValue", "Value ("+r.Destination+") for parameter destinationCidrBlock is invalid.")
+		return r, clientError("InvalidParameterValue", "destinationCidrBlock "+r.Destination+" is not a CIDR block")
 	}
 	r.Destination = prefix.Masked().String()
 	r.GatewayID, r.NATGatewayID, r.PeeringID = p.String("GatewayId"), p.String("NatGatewayId"), p.String("VpcPeeringConnectionId")
@@ -299,18 +299,18 @@ func (s *service) routeTarget(p aws.Params, t table) (rtRoute, error) {
 	case r.GatewayID != "":
 		_, spec, err := s.internetGateway(r.GatewayID)
 		if err != nil {
-			return r, clientError("InvalidGatewayID.NotFound", "The gateway ID '"+r.GatewayID+"' does not exist")
+			return r, clientError("InvalidGatewayID.NotFound", "no gateway "+r.GatewayID)
 		}
 		if spec.VPCID != t.spec.VPCID {
 			return r, clientError("InvalidParameterValue", "route table "+t.id+" and network gateway "+r.GatewayID+" belong to different networks")
 		}
 	case r.NATGatewayID != "":
 		if _, err := s.store.Get(kindNATGateway, r.NATGatewayID); err != nil {
-			return r, clientError("InvalidNatGatewayID.NotFound", "The natGateway ID '"+r.NATGatewayID+"' does not exist")
+			return r, clientError("InvalidNatGatewayID.NotFound", "no NAT gateway "+r.NATGatewayID)
 		}
 	case r.PeeringID != "":
 		if o, err := s.store.Get(model.KindVPCPeering, r.PeeringID); err != nil || o.Deleting {
-			return r, clientError("InvalidVpcPeeringConnectionID.NotFound", "The vpcPeeringConnection ID '"+r.PeeringID+"' does not exist")
+			return r, clientError("InvalidVpcPeeringConnectionID.NotFound", "no peering connection "+r.PeeringID)
 		}
 	}
 	return r, nil
@@ -326,7 +326,7 @@ func (s *service) createRoute(ctx context.Context, p aws.Params) (any, error) {
 		return nil, err
 	}
 	if slices.ContainsFunc(t.spec.Routes, func(x rtRoute) bool { return x.Destination == r.Destination }) {
-		return nil, clientError("RouteAlreadyExists", "The route identified by "+r.Destination+" already exists.")
+		return nil, clientError("RouteAlreadyExists", "route table has a route to "+r.Destination+" already")
 	}
 	t.spec.Routes = append(t.spec.Routes, r)
 	return ok(), s.saveTable(t)
