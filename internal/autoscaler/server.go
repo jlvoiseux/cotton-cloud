@@ -32,8 +32,8 @@ import (
 // TagEnabled marks a node group for the autoscaler, as on AWS.
 const TagEnabled = "k8s.io/cluster-autoscaler/enabled"
 
-// ProviderPrefix is k3s's node provider id prefix.
-const ProviderPrefix = "k3s://"
+// providerPrefix is k3s's node provider id prefix.
+const providerPrefix = "k3s://"
 
 // Enabled reports whether a node group is autoscaled.
 func Enabled(tags map[string]string) bool {
@@ -104,8 +104,8 @@ func (s *Server) NodeGroups(ctx context.Context, _ *protos.NodeGroupsRequest) (*
 }
 
 func nodeName(n *protos.ExternalGrpcNode) string {
-	if id := n.GetProviderID(); strings.HasPrefix(id, ProviderPrefix) {
-		return strings.TrimPrefix(id, ProviderPrefix)
+	if id := n.GetProviderID(); strings.HasPrefix(id, providerPrefix) {
+		return strings.TrimPrefix(id, providerPrefix)
 	}
 	return n.GetName()
 }
@@ -241,7 +241,7 @@ func (s *Server) NodeGroupNodes(ctx context.Context, req *protos.NodeGroupNodesR
 		if g.o.Phase == store.PhaseActive && slices.Contains(g.status.Nodes, name) {
 			state = protos.InstanceStatus_instanceRunning
 		}
-		res.Instances = append(res.Instances, &protos.Instance{Id: ProviderPrefix + name,
+		res.Instances = append(res.Instances, &protos.Instance{Id: providerPrefix + name,
 			Status: &protos.InstanceStatus{InstanceState: state}})
 	}
 	return res, nil
@@ -273,7 +273,7 @@ func (s *Server) NodeGroupTemplateNodeInfo(ctx context.Context, req *protos.Node
 	pods := resource.MustParse("110")
 	node := &corev1.Node{
 		ObjectMeta: metav1.ObjectMeta{Name: name, Labels: labels},
-		Spec:       corev1.NodeSpec{ProviderID: ProviderPrefix + name, Taints: g.status.Taints},
+		Spec:       corev1.NodeSpec{ProviderID: providerPrefix + name, Taints: g.status.Taints},
 		Status: corev1.NodeStatus{
 			Capacity:    corev1.ResourceList{corev1.ResourceCPU: *cpu, corev1.ResourceMemory: *mem, corev1.ResourcePods: pods},
 			Allocatable: corev1.ResourceList{corev1.ResourceCPU: *cpu, corev1.ResourceMemory: allocMem, corev1.ResourcePods: pods},

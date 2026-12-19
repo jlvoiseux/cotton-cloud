@@ -119,7 +119,7 @@ func TestEBSAddon(t *testing.T) {
 	got := map[string]string{}
 	for _, c := range classes.Items {
 		got[c.Name] = string(*c.ReclaimPolicy)
-		if c.Provisioner != EBSProvisioner {
+		if c.Provisioner != ebsProvisioner {
 			t.Errorf("%s provisioner %s", c.Name, c.Provisioner)
 		}
 	}

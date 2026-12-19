@@ -12,18 +12,18 @@ import (
 	"github.com/jlvoiseux/cotton_cloud/internal/eks"
 )
 
-// Image is the upstream cluster autoscaler, matching the clusters' minor
+// image is the upstream cluster autoscaler, matching the clusters' minor
 // version.
-const Image = "registry.k8s.io/autoscaling/cluster-autoscaler:v1.34.1"
+const image = "registry.k8s.io/autoscaling/cluster-autoscaler:v1.34.1"
 
 const (
 	namespace = "kube-system"
 	name      = "cotton-cluster-autoscaler"
 )
 
-// Args are lean settings for a farm on one Mac: quick scale-down so idle
+// args are lean settings for a farm on one Mac: quick scale-down so idle
 // nodes give their memory back.
-var Args = []string{
+var args = []string{
 	"--cloud-provider=externalgrpc",
 	"--cloud-config=/config/cloud-config",
 	"--scan-interval=10s",
@@ -85,8 +85,8 @@ func Objects(host string, port int) []any {
 					},
 					Containers: []corev1.Container{{
 						Name:    "cluster-autoscaler",
-						Image:   Image,
-						Command: append([]string{"./cluster-autoscaler"}, Args...),
+						Image:   image,
+						Command: append([]string{"./cluster-autoscaler"}, args...),
 						Ports:   []corev1.ContainerPort{{Name: "metrics", ContainerPort: 8085}},
 						Resources: corev1.ResourceRequirements{
 							Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("20m"), corev1.ResourceMemory: resource.MustParse("96Mi")},

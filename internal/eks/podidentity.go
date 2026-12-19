@@ -32,12 +32,12 @@ import (
 // Cloud's API, which checks the token with the cluster (TokenReview) and
 // issues an STS session for the role.
 const (
-	PodIdentityAddress  = "169.254.170.23"
+	podIdentityAddress  = "169.254.170.23"
 	PodIdentityAudience = "pods.eks.amazonaws.com"
 	podIdentityTokenDir = "/var/run/secrets/pods.eks.amazonaws.com/serviceaccount"
 	podIdentityToken    = "eks-pod-identity-token"
 	podIdentityVolume   = "eks-pod-identity-token"
-	ImagePodIdentity    = "nginx:1.29-alpine"
+	imagePodIdentity    = "nginx:1.29-alpine"
 	podIdentityName     = "eks-pod-identity-agent"
 	podIdentityWebhook  = "cotton-pod-identity-webhook"
 	// PodIdentitySessionTTL is how long a pod's credentials last; SDKs
@@ -75,7 +75,7 @@ http {
     location / { return 404; }
   }
 }
-`, PodIdentityAddress, cfg.APIURL, cluster)
+`, podIdentityAddress, cfg.APIURL, cluster)
 	cm := &corev1.ConfigMap{
 		TypeMeta:   TypeMeta("v1", "ConfigMap"),
 		ObjectMeta: metav1.ObjectMeta{Name: podIdentityName, Namespace: "kube-system", Labels: labels},
@@ -94,14 +94,14 @@ http {
 					PriorityClassName: "system-node-critical",
 					Tolerations:       tolerateAll,
 					InitContainers: []corev1.Container{{
-						Name: "link-local", Image: ImageHelper,
+						Name: "link-local", Image: imageHelper,
 						// The agent's address, on the node's loopback: pods
 						// reach it through the node, as on EKS.
-						Command:         []string{"sh", "-c", "ip addr add " + PodIdentityAddress + "/32 dev lo 2>/dev/null || true"},
+						Command:         []string{"sh", "-c", "ip addr add " + podIdentityAddress + "/32 dev lo 2>/dev/null || true"},
 						SecurityContext: &corev1.SecurityContext{Capabilities: &corev1.Capabilities{Add: []corev1.Capability{"NET_ADMIN"}}},
 					}},
 					Containers: []corev1.Container{{
-						Name: "agent", Image: ImagePodIdentity,
+						Name: "agent", Image: imagePodIdentity,
 						VolumeMounts: []corev1.VolumeMount{{Name: "config", MountPath: "/etc/nginx/nginx.conf", SubPath: "nginx.conf"}},
 						Resources: corev1.ResourceRequirements{
 							Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("5m"), corev1.ResourceMemory: resource.MustParse("8Mi")},
@@ -192,7 +192,7 @@ func podIdentityPatch(pod *corev1.Pod, cfg *PodIdentityConfig) []patchOp {
 		{Name: "AWS_STS_REGIONAL_ENDPOINTS", Value: "regional"},
 		{Name: "AWS_DEFAULT_REGION", Value: cfg.Region},
 		{Name: "AWS_REGION", Value: cfg.Region},
-		{Name: "AWS_CONTAINER_CREDENTIALS_FULL_URI", Value: "http://" + PodIdentityAddress + "/v1/credentials"},
+		{Name: "AWS_CONTAINER_CREDENTIALS_FULL_URI", Value: "http://" + podIdentityAddress + "/v1/credentials"},
 		{Name: "AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE", Value: podIdentityTokenDir + "/" + podIdentityToken},
 		{Name: "AWS_ENDPOINT_URL", Value: cfg.APIURL},
 	}

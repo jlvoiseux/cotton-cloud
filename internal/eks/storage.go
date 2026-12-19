@@ -19,9 +19,9 @@ import (
 // have no node affinity: a pod rescheduled to another node, after its node
 // was deleted or its group scaled to zero, finds its data.
 const (
-	EBSProvisioner         = "ebs.csi.aws.com"
-	ImageLocalPath         = "rancher/local-path-provisioner:v0.0.31"
-	ImageHelper            = "busybox:1.37"
+	ebsProvisioner         = "ebs.csi.aws.com"
+	imageLocalPath         = "rancher/local-path-provisioner:v0.0.31"
+	imageHelper            = "busybox:1.37"
 	ebsNamespace           = "kube-system"
 	ebsName                = "ebs-csi-controller"
 	ebsConfigMap           = "ebs-csi-config"
@@ -50,7 +50,7 @@ spec:
     - operator: Exists
   containers:
     - name: helper-pod
-      image: ` + ImageHelper + `
+      image: ` + imageHelper + `
       imagePullPolicy: IfNotPresent
 `
 
@@ -99,11 +99,11 @@ func ebsObjects() []any {
 					Tolerations:        tolerateAll,
 					Containers: []corev1.Container{{
 						Name:  "provisioner",
-						Image: ImageLocalPath,
+						Image: imageLocalPath,
 						Command: []string{"local-path-provisioner", "start", "--config", "/etc/config/config.json",
-							"--provisioner-name", EBSProvisioner, "--namespace", ebsNamespace,
+							"--provisioner-name", ebsProvisioner, "--namespace", ebsNamespace,
 							"--configmap-name", ebsConfigMap, "--service-account-name", ebsServiceAccount,
-							"--helper-image", ImageHelper},
+							"--helper-image", imageHelper},
 						Env: []corev1.EnvVar{
 							{Name: "POD_NAMESPACE", Value: ebsNamespace},
 							{Name: "CONFIG_MOUNT_PATH", Value: "/etc/config/"},
@@ -122,7 +122,7 @@ func ebsObjects() []any {
 	}
 	for i, c := range storageClasses {
 		sc := &storagev1.StorageClass{TypeMeta: TypeMeta("storage.k8s.io/v1", "StorageClass"), ObjectMeta: clusterMeta(c.Name),
-			Provisioner:       EBSProvisioner,
+			Provisioner:       ebsProvisioner,
 			ReclaimPolicy:     Ptr(c.Reclaim),
 			VolumeBindingMode: Ptr(storagev1.VolumeBindingWaitForFirstConsumer),
 		}
