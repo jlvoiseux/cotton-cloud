@@ -1,4 +1,4 @@
-# Milestone 5: node groups, scaling, and a UDP game server port reached from
+# Node groups, scaling, and a UDP game server port reached from
 # the Mac.
 terraform {
   required_providers {

@@ -1,4 +1,4 @@
-# Milestone 6: an ECR repository, and a cluster that pulls from it.
+# An ECR repository, and a cluster that pulls from it.
 terraform {
   required_providers {
     aws = {

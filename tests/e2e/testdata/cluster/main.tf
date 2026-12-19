@@ -1,4 +1,4 @@
-# Milestone 4: an EKS cluster, and the Kubernetes provider authenticating to
+# An EKS cluster, and the Kubernetes provider authenticating to
 # it with an EKS token.
 terraform {
   required_providers {

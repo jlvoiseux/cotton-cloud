@@ -1,5 +1,5 @@
 // Package regional runs the services every VPC shares, as AWS runs regional
-// services: the S3 store, and later the registry and observability stack.
+// services: the S3 store, the ECR registry and the observability stack.
 //
 // Each service is a store object of kind "regional-service", created at
 // startup and reconciled like everything else, so a container removed by

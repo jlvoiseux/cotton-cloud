@@ -23,7 +23,7 @@ type dbEndpoint struct {
 	Port    int    `json:"port"`
 }
 
-// Milestone 7: Postgres, Valkey and MongoDB on the VPC's network, reached
+// Postgres, Valkey and MongoDB on the VPC's network, reached
 // from a pod at their AWS endpoints and from the Mac at their published
 // ports.
 func TestDatabases(t *testing.T) {

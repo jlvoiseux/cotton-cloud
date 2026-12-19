@@ -17,7 +17,7 @@ import (
 	"github.com/jlvoiseux/cotton_cloud/internal/regional"
 )
 
-// Milestone 8: the regional stack scrapes Cotton Cloud and the database
+// The regional stack scrapes Cotton Cloud and the database
 // exporters, and the cluster add-on ships node metrics and pod logs, all
 // visible through Grafana.
 func TestObservability(t *testing.T) {

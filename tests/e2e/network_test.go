@@ -9,7 +9,7 @@ import (
 	"github.com/jlvoiseux/cotton_cloud/internal/model"
 )
 
-// Milestone 3: VPCs become isolated Docker networks with the regional
+// VPCs become isolated Docker networks with the regional
 // services attached; subnets and IAM are records; re-plan is clean;
 // destroy removes networks and records.
 func TestNetworkAndRecords(t *testing.T) {

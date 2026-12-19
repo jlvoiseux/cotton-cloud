@@ -36,6 +36,7 @@
   <div id="live" hx-get="{{.Path}}" hx-trigger="sse:change delay:200ms" hx-select="#live" hx-swap="outerHTML">
   {{template "content" .Page.Data}}
   </div>
+  <footer class="muted">Cotton Cloud emulates AWS APIs locally. It is not affiliated with Amazon Web Services; AWS service names are Amazon's trademarks.</footer>
 </main>
 </div>
 </body>

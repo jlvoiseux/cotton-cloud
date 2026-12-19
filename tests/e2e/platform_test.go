@@ -22,7 +22,7 @@ import (
 
 const gameServerImage = "us-docker.pkg.dev/agones-images/examples/simple-game-server:0.39"
 
-// Milestone 9, acceptance: the City of Stars platform stack. The bootstrap,
+// The City of Stars platform stack. The bootstrap,
 // the shared stack, dev and prod apply from platform/ with remote state on
 // Cotton Cloud's S3; Agones runs a game server that answers over UDP from
 // the Mac; Cotton Cloud restarts without losing anything; destroying every

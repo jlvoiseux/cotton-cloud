@@ -20,7 +20,7 @@ import (
 
 const sourceImage = "busybox:1.37"
 
-// Milestone 6: push an image from the Mac to an ECR repository created by
+// Push an image from the Mac to an ECR repository created by
 // Tofu, and run it in a cluster, which pulls it through its mirror.
 func TestECR(t *testing.T) {
 	h := start(t)

@@ -1,4 +1,4 @@
-# Milestone 8: a cluster with the observability add-on, and a database
+# A cluster with the observability add-on, and a database
 # whose exporter the regional Prometheus scrapes.
 terraform {
   required_providers {

@@ -1,10 +1,10 @@
-# Decisions made during the rework
+# Decisions
 
-Where the implementation departs from, or settles an open point of, the rework plan.
+Why Cotton Cloud works the way it does, and what it leaves out.
 
 ## S3: a pass-through proxy in front of the store, for the Mac only
 
-The plan serves S3 from the store directly. Once STS works, the AWS provider knows the
+S3 was first served from the store directly. Once STS works, the AWS provider knows the
 account ID and handles bucket tags through S3 Control: it passes the initial tags to
 `CreateBucket` and reads them back with `ListTagsForResource`. SeaweedFS keeps neither, so
 every bucket showed drift on re-plan.
@@ -195,7 +195,8 @@ them by name: no instance may be named after another one plus a dash (`cotton` a
 ## Console
 
 - One web app on its own port (4570), served by the binary: Go templates and htmx
-  (vendored, with its SSE extension), no build step, no authentication.
+  (vendored: htmx 2.0.11 and htmx-ext-sse 2.2.4, minified), no build step, no
+  authentication. The servers refuse cross-site writes and foreign Host names instead.
 - **Same path as Tofu.** Pages read the store; actions call the AWS API through the
   SDK, as the provider does (`UpdateNodegroupConfig` to scale, `PutObject` to upload),
   so the API's validation and the reconcilers apply unchanged. API errors come back as

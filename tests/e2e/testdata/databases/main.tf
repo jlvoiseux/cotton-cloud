@@ -1,4 +1,4 @@
-# Milestone 7: RDS for PostgreSQL, ElastiCache and DocumentDB in a VPC, and
+# RDS for PostgreSQL, ElastiCache and DocumentDB in a VPC, and
 # a cluster in the same VPC.
 terraform {
   required_providers {

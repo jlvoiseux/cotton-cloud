@@ -1,6 +1,6 @@
 # Cotton Cloud
 
-A local AWS for EKS, on one Mac. OpenTofu, the AWS CLI and the SDKs talk to Cotton
+A local emulator of the AWS APIs an EKS platform needs, on one Mac. OpenTofu, the AWS CLI and the SDKs talk to Cotton
 Cloud's AWS API; Cotton Cloud turns what they ask for into k3d clusters, Docker
 networks and containers, and keeps them converged.
 
@@ -85,4 +85,10 @@ environment.
 
 ## License
 
-BSD 3-Clause License
+BSD 3-Clause License. The console vendors [htmx](https://htmx.org) and its SSE
+extension (`internal/console/static`), under their own license.
+
+Cotton Cloud is not affiliated with, endorsed by or sponsored by Amazon Web Services.
+AWS, Amazon EKS, Amazon ECR, Amazon S3, Amazon RDS, Amazon DocumentDB, Amazon
+ElastiCache, Amazon CloudWatch and other AWS names are trademarks of Amazon.com, Inc. or
+its affiliates, used here only to say which APIs Cotton Cloud is compatible with.

@@ -1,4 +1,3 @@
-logs/
 /cotton
 .terraform/
 .terraform.lock.hcl

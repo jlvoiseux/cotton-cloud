@@ -13,7 +13,7 @@ import (
 	"github.com/jlvoiseux/cotton_cloud/internal/model"
 )
 
-// Milestone 5: node groups as k3d agents, scaling, and a UDP port on a game
+// Node groups as k3d agents, scaling, and a UDP port on a game
 // node reached from the Mac.
 func TestNodegroups(t *testing.T) {
 	h := start(t)

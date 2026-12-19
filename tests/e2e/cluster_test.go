@@ -11,7 +11,7 @@ import (
 	"github.com/jlvoiseux/cotton_cloud/internal/model"
 )
 
-// Milestone 4: an EKS cluster on its VPC's network, reached by the
+// An EKS cluster on its VPC's network, reached by the
 // Kubernetes provider with an EKS token through the webhook.
 func TestEKSCluster(t *testing.T) {
 	h := start(t)

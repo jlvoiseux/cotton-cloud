@@ -9,7 +9,7 @@ import (
 	"github.com/jlvoiseux/cotton_cloud/internal/aws/s3control"
 )
 
-// Milestone 2: the S3 store runs, the bootstrap creates the state bucket,
+// The S3 store runs, the bootstrap creates the state bucket,
 // and a stack keeps its state there with native locking.
 func TestRemoteStateOnCottonS3(t *testing.T) {
 	h := start(t)

@@ -1,6 +1,6 @@
-# Milestone 0: spikes
+# Spikes
 
-Run on the target machine (Apple silicon, Docker Desktop 29.1, Docker VM with 8 GB and
+Checks run before building, to choose the pieces. Run on the target machine (Apple silicon, Docker Desktop 29.1, Docker VM with 8 GB and
 12 CPUs, OpenTofu 1.11, AWS provider 6.x), December 2026.
 
 ## S3 backend: SeaweedFS
@@ -17,8 +17,9 @@ the S3 store. Garage was not needed.
 | Range read (`bytes=100-199`) | `ContentRange: bytes 100-199/41943040` |
 | Idle memory | ~150 MiB |
 
-Consequence: S3 is served by SeaweedFS directly (principle 4). Cotton Cloud only runs
-the container. The Tofu provider's `s3` endpoint points at the store, not at Cotton Cloud.
+Consequence: S3 is served by SeaweedFS, and Cotton Cloud only runs the container. (Later
+superseded: Cotton Cloud now proxies S3 for bucket tags, see
+[decisions.md](decisions.md).)
 
 ## k3d as a Go library
 
@@ -37,7 +38,7 @@ and `client.ClusterRun`, as the CLI does. It requires Go 1.26.
 server when there is none. Server-only flags (the webhook arguments) are copied too.
 They must not reach agents, so agents always get their own `Args`, which replaces the
 copied ones. The copied node's `Cmd` (read back from its container) also holds its
-args, so agents get their own `Cmd` (`agent`) as well: found in milestone 5, when a
+args, so agents get their own `Cmd` (`agent`) as well: found when adding node groups, when a
 second agent inherited the first one's taint and kubelet refused the duplicate.
 
 ## Webhook token authentication on k3s
@@ -83,4 +84,4 @@ All pulled for `linux/arm64`: `rancher/k3s:v1.33.6-k3s1`, `postgres:17-alpine`,
 Estimate for dev + prod (two servers, two or three agents each, one database of each
 kind per VPC, the regional services): 3 to 4 GiB before workloads. That fits the 8 GB
 Docker VM, but Agones and the build farm will need more. Raise the VM to 16 GB or more
-before the farm milestone. The Mac has 48 GB.
+before adding the build farm. The Mac has 48 GB.

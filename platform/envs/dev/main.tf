@@ -27,6 +27,7 @@ locals {
   # Agones's port range, published to the Mac by every game server node.
   game_ports     = { min = 7000, max = 7099 }
   game_host_port = 17000
+  gameservers    = { max = 2, desired = 1 }
 }
 
 provider "aws" {
@@ -76,8 +77,8 @@ module "nodegroups" {
     }
     gameservers = {
       min_size      = 1
-      max_size      = 2
-      desired_size  = 1
+      max_size      = local.gameservers.max
+      desired_size  = local.gameservers.desired
       labels        = { role = "gameservers" }
       taints        = [{ key = "dedicated", value = "gameservers", effect = "NO_SCHEDULE" }]
       udp_ports     = "${local.game_ports.min}-${local.game_ports.max}"

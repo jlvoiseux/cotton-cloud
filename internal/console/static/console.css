@@ -55,6 +55,7 @@ h2 { font-size: 16px; margin: 28px 0 10px; }
 h3 { font-size: 14px; margin: 0 0 8px; }
 section { margin-bottom: 8px; }
 .muted { color: var(--muted); }
+main > footer { margin-top: 40px; font-size: 12px; }
 .crumbs { color: var(--muted); margin: -8px 0 14px; }
 
 table { border-collapse: collapse; }

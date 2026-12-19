@@ -10,8 +10,8 @@ import (
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 )
 
-// Registry holds Cotton Cloud's metrics; a fresh one per process, so tests
-// that run several instances do not collide.
+// Registry holds Cotton Cloud's metrics, apart from the default registry
+// that libraries register into. It is shared by every App in a process.
 var Registry = prometheus.NewRegistry()
 
 var (

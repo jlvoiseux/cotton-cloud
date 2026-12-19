@@ -1,4 +1,4 @@
-# Milestone 3: two VPCs from the platform network module, and the IAM roles
+# Two VPCs from the platform network module, and the IAM roles
 # an EKS cluster needs.
 terraform {
   required_providers {
