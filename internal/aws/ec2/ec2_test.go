@@ -25,7 +25,7 @@ func setup(t *testing.T) (*sdkec2.Client, *store.Store) {
 	}
 	t.Cleanup(func() { st.Close() })
 	id := aws.Identity{AccountID: "123456789012", Region: "us-east-1", Partition: "aws"}
-	f := aws.NewFacade(id)
+	f := aws.NewFacade()
 	f.AddQuery(ec2.New(id, st))
 	srv := httptest.NewServer(f)
 	t.Cleanup(srv.Close)

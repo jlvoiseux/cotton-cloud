@@ -30,7 +30,7 @@ func TestReplicationGroup(t *testing.T) {
 	st, _ := store.Open(":memory:")
 	defer st.Close()
 	id := aws.Identity{AccountID: "123456789012", Region: "us-east-1", Partition: "aws"}
-	f := aws.NewFacade(id)
+	f := aws.NewFacade()
 	f.AddQuery(elasticache.New(id, st))
 	srv := httptest.NewServer(f)
 	defer srv.Close()

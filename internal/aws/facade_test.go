@@ -23,7 +23,7 @@ import (
 var testID = aws.Identity{AccountID: "123456789012", Region: "us-east-1", Partition: "aws"}
 
 func newFacade(t *testing.T) (*aws.Facade, *httptest.Server) {
-	f := aws.NewFacade(testID)
+	f := aws.NewFacade()
 	f.AddQuery(stssvc.New(testID))
 	srv := httptest.NewServer(f)
 	t.Cleanup(srv.Close)

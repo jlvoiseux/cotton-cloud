@@ -11,7 +11,6 @@ func TestErrorsMatchThroughWrapping(t *testing.T) {
 	errs := []error{
 		&NotFoundError{Kind: "vpc", ID: "vpc-1"},
 		&AlreadyExistsError{Kind: "vpc", ID: "vpc-1"},
-		&DependencyError{Kind: "vpc", ID: "vpc-1", DependentKind: "subnet", DependentID: "subnet-1"},
 		&InvalidParameterError{Field: "CidrBlock", Message: "required"},
 		&NotImplementedError{Service: "ec2", Operation: "RunInstances"},
 	}

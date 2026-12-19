@@ -31,7 +31,7 @@ func New(id aws.Identity, st *store.Store) *aws.QueryService {
 		Namespace: "https://iam.amazonaws.com/doc/2010-05-08/",
 		Codes: aws.ErrorCodes{
 			NotFound: "NoSuchEntity", NotFoundStatus: http.StatusNotFound,
-			AlreadyExists: "EntityAlreadyExists", Dependency: "DeleteConflict", InvalidParameter: "ValidationError",
+			AlreadyExists: "EntityAlreadyExists", InvalidParameter: "ValidationError",
 		},
 		Actions: map[string]aws.Action{
 			"CreateRole":                  s.createRole,

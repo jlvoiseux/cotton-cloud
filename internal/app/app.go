@@ -73,7 +73,7 @@ func New(cfg Config) (*App, error) {
 		Config:   cfg,
 		Store:    st,
 		Manager:  reconcile.NewManager(st, reconcile.Options{}),
-		Facade:   aws.NewFacade(id),
+		Facade:   aws.NewFacade(),
 		Docker:   docker,
 		Clusters: runtime.NewClusters(),
 		Regional: regionalServices(cfg),

@@ -23,7 +23,7 @@ import (
 
 var codes = aws.ErrorCodes{
 	NotFound: "RepositoryNotFoundException", NotFoundStatus: http.StatusBadRequest,
-	AlreadyExists: "RepositoryAlreadyExistsException", Dependency: "RepositoryNotEmptyException",
+	AlreadyExists:    "RepositoryAlreadyExistsException",
 	InvalidParameter: "InvalidParameterException",
 }
 

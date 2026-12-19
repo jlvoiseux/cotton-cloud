@@ -25,19 +25,6 @@ func (e *AlreadyExistsError) Error() string {
 	return fmt.Sprintf("%s %q already exists", e.Kind, e.ID)
 }
 
-// DependencyError reports a delete refused because another object still
-// depends on the target (a VPC with subnets, a cluster with node groups).
-type DependencyError struct {
-	Kind          string
-	ID            string
-	DependentKind string
-	DependentID   string
-}
-
-func (e *DependencyError) Error() string {
-	return fmt.Sprintf("cannot delete %s %q: %s %q depends on it", e.Kind, e.ID, e.DependentKind, e.DependentID)
-}
-
 // InvalidParameterError reports a request parameter that is missing or wrong.
 type InvalidParameterError struct {
 	Field   string

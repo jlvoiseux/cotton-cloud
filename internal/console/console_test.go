@@ -38,7 +38,7 @@ func setup(t *testing.T) *fixture {
 	st, _ := store.Open(":memory:")
 	t.Cleanup(func() { st.Close() })
 	id := aws.Identity{AccountID: "123456789012", Region: "us-east-1", Partition: "aws"}
-	facade := aws.NewFacade(id)
+	facade := aws.NewFacade()
 	facade.AddRest(awseks.New(id, st))
 	envs := environments.Handler(st, func() {})
 	facade.HandleInternal("GET /_cotton/environments", envs)

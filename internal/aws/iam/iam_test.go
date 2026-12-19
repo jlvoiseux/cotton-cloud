@@ -24,7 +24,7 @@ func setup(t *testing.T) *sdkiam.Client {
 	st, _ := store.Open(":memory:")
 	t.Cleanup(func() { st.Close() })
 	id := aws.Identity{AccountID: "123456789012", Region: "us-east-1", Partition: "aws"}
-	f := aws.NewFacade(id)
+	f := aws.NewFacade()
 	f.AddQuery(iam.New(id, st))
 	srv := httptest.NewServer(f)
 	t.Cleanup(srv.Close)

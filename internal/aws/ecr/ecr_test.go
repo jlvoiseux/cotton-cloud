@@ -27,7 +27,7 @@ func setup(t *testing.T) (*sdkecr.Client, *registry.Fake) {
 	regSrv := httptest.NewServer(fake)
 	t.Cleanup(regSrv.Close)
 	id := aws.Identity{AccountID: "123456789012", Region: "us-east-1", Partition: "aws"}
-	f := aws.NewFacade(id)
+	f := aws.NewFacade()
 	f.AddJSON(ecr.New(id, st, registry.New(func() string { return regSrv.URL }), func() string { return "127.0.0.1:4568" }))
 	srv := httptest.NewServer(f)
 	t.Cleanup(srv.Close)

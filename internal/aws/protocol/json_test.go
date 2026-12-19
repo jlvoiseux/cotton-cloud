@@ -10,12 +10,11 @@ import (
 
 func TestDecodeJSONRequestAllPrefixes(t *testing.T) {
 	tests := []struct {
-		target  string
-		service string
-		action  string
+		target string
+		action string
 	}{
-		{"AmazonEC2ContainerRegistry_V20150921.DescribeRepositories", "ecr", "DescribeRepositories"},
-		{"AmazonEC2ContainerRegistry_V20150921.CreateRepository", "ecr", "CreateRepository"},
+		{"AmazonEC2ContainerRegistry_V20150921.DescribeRepositories", "DescribeRepositories"},
+		{"AmazonEC2ContainerRegistry_V20150921.CreateRepository", "CreateRepository"},
 	}
 
 	for _, tc := range tests {
@@ -25,9 +24,6 @@ func TestDecodeJSONRequestAllPrefixes(t *testing.T) {
 			jr, err := DecodeJSONRequest(req)
 			if err != nil {
 				t.Fatalf("DecodeJSONRequest: %v", err)
-			}
-			if jr.Service != tc.service {
-				t.Errorf("Service = %q, want %q", jr.Service, tc.service)
 			}
 			if jr.Action != tc.action {
 				t.Errorf("Action = %q, want %q", jr.Action, tc.action)
@@ -52,7 +48,7 @@ func TestDecodeJSONRequestWithBody(t *testing.T) {
 
 func TestEncodeJSONResponse(t *testing.T) {
 	w := httptest.NewRecorder()
-	err := EncodeJSONResponse(w, "ecr", map[string]string{"status": "ok"})
+	err := EncodeJSONResponse(w, map[string]string{"status": "ok"})
 	if err != nil {
 		t.Fatalf("EncodeJSONResponse: %v", err)
 	}
@@ -63,7 +59,7 @@ func TestEncodeJSONResponse(t *testing.T) {
 
 func TestEncodeJSONError(t *testing.T) {
 	w := httptest.NewRecorder()
-	EncodeJSONError(w, "ecr", 404, "ResourceNotFoundException", "not found")
+	EncodeJSONError(w, 404, "ResourceNotFoundException", "not found")
 
 	if w.Code != 404 {
 		t.Errorf("status = %d, want 404", w.Code)

@@ -42,7 +42,6 @@ type RestService struct {
 }
 
 type Facade struct {
-	Identity Identity
 	// S3Endpoint is where S3 is served; S3 requests sent to the facade get
 	// an error pointing there.
 	S3Endpoint string
@@ -59,13 +58,12 @@ type Facade struct {
 // paths all start with /v20180820/.
 func (f *Facade) SetS3Control(h http.Handler) { f.s3control = h }
 
-func NewFacade(id Identity) *Facade {
+func NewFacade() *Facade {
 	return &Facade{
-		Identity: id,
-		query:    map[string]*QueryService{},
-		json:     map[string]*JSONService{},
-		rest:     map[string]*RestService{},
-		extra:    http.NewServeMux(),
+		query: map[string]*QueryService{},
+		json:  map[string]*JSONService{},
+		rest:  map[string]*RestService{},
+		extra: http.NewServeMux(),
 	}
 }
 
@@ -176,7 +174,7 @@ func (f *Facade) serveJSON(w http.ResponseWriter, r *http.Request, s *JSONServic
 	protocol.SetJSONRequestID(w, requestID)
 	jr, err := protocol.DecodeJSONRequest(r)
 	if err != nil {
-		protocol.EncodeJSONError(w, s.Name, http.StatusBadRequest, "SerializationException", err.Error())
+		protocol.EncodeJSONError(w, http.StatusBadRequest, "SerializationException", err.Error())
 		return "unknown"
 	}
 	op = jr.Action
@@ -185,21 +183,21 @@ func (f *Facade) serveJSON(w http.ResponseWriter, r *http.Request, s *JSONServic
 	if !ok {
 		log.Warn("not implemented")
 		e := NotImplemented(s.Name, jr.Action)
-		protocol.EncodeJSONError(w, s.Name, e.Status, e.Code, e.Message)
+		protocol.EncodeJSONError(w, e.Status, e.Code, e.Message)
 		return
 	}
 	result, err := action(r.Context(), Params(jr.Params))
 	if err != nil {
 		e := toAWSError(err, s.Codes)
 		log.Debug("request failed", "code", e.Code, "message", e.Message)
-		protocol.EncodeJSONError(w, s.Name, e.Status, e.Code, e.Message)
+		protocol.EncodeJSONError(w, e.Status, e.Code, e.Message)
 		return
 	}
 	log.Debug("request")
 	if result == nil {
 		result = struct{}{}
 	}
-	protocol.EncodeJSONResponse(w, s.Name, result)
+	protocol.EncodeJSONResponse(w, result)
 	return
 }
 
@@ -225,7 +223,7 @@ func (f *Facade) serveUnknownService(w http.ResponseWriter, r *http.Request, ser
 		_, op, _ := strings.Cut(r.Header.Get("X-Amz-Target"), ".")
 		e := NotImplemented(service, op)
 		slog.Warn("not implemented", "service", service, "action", op)
-		protocol.EncodeJSONError(w, service, e.Status, e.Code, e.Message)
+		protocol.EncodeJSONError(w, e.Status, e.Code, e.Message)
 	case strings.HasPrefix(r.Header.Get("Content-Type"), "application/x-www-form-urlencoded"):
 		if qr, err := protocol.DecodeQueryRequest(r); err == nil {
 			operation = qr.Action

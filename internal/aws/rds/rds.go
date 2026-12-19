@@ -34,7 +34,7 @@ func New(id aws.Identity, st *store.Store) *aws.QueryService {
 		Namespace: namespace,
 		Codes: aws.ErrorCodes{
 			NotFound: "DBInstanceNotFound", NotFoundStatus: http.StatusNotFound,
-			AlreadyExists: "DBInstanceAlreadyExists", Dependency: "InvalidDBSubnetGroupStateFault",
+			AlreadyExists: "DBInstanceAlreadyExists",
 			InvalidParameter: "InvalidParameterValue",
 		},
 		Actions: map[string]aws.Action{

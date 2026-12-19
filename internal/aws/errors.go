@@ -35,7 +35,6 @@ type ErrorCodes struct {
 	NotFound         string
 	NotFoundStatus   int
 	AlreadyExists    string
-	Dependency       string
 	InvalidParameter string
 }
 
@@ -43,7 +42,6 @@ var defaultCodes = ErrorCodes{
 	NotFound:         "ResourceNotFoundException",
 	NotFoundStatus:   http.StatusBadRequest,
 	AlreadyExists:    "ResourceAlreadyExistsException",
-	Dependency:       "ResourceInUseException",
 	InvalidParameter: "InvalidParameterValue",
 }
 
@@ -56,7 +54,6 @@ func toAWSError(err error, codes ErrorCodes) *Error {
 		awsErr  *Error
 		nf      *apierr.NotFoundError
 		ae      *apierr.AlreadyExistsError
-		dep     *apierr.DependencyError
 		inv     *apierr.InvalidParameterError
 		notImpl *apierr.NotImplementedError
 	)
@@ -73,8 +70,6 @@ func toAWSError(err error, codes ErrorCodes) *Error {
 		return &Error{Code: codes.NotFound, Message: err.Error(), Status: status}
 	case errors.As(err, &ae):
 		return &Error{Code: codes.AlreadyExists, Message: err.Error(), Status: http.StatusConflict}
-	case errors.As(err, &dep):
-		return &Error{Code: codes.Dependency, Message: err.Error(), Status: http.StatusBadRequest}
 	case errors.As(err, &inv):
 		return &Error{Code: codes.InvalidParameter, Message: err.Error(), Status: http.StatusBadRequest}
 	default:

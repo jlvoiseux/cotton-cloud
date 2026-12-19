@@ -22,7 +22,7 @@ import (
 
 var codes = aws.ErrorCodes{
 	NotFound: "ResourceNotFoundException", NotFoundStatus: http.StatusNotFound,
-	AlreadyExists: "ResourceInUseException", Dependency: "ResourceInUseException",
+	AlreadyExists:    "ResourceInUseException",
 	InvalidParameter: "InvalidParameterException",
 }
 

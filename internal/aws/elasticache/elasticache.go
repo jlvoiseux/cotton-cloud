@@ -34,7 +34,7 @@ func New(id aws.Identity, st *store.Store) *aws.QueryService {
 		Namespace: "http://elasticache.amazonaws.com/doc/2015-02-02/",
 		Codes: aws.ErrorCodes{
 			NotFound: "ReplicationGroupNotFoundFault", NotFoundStatus: http.StatusNotFound,
-			AlreadyExists: "ReplicationGroupAlreadyExists", Dependency: "CacheSubnetGroupInUse",
+			AlreadyExists:    "ReplicationGroupAlreadyExists",
 			InvalidParameter: "InvalidParameterValue",
 		},
 		Actions: map[string]aws.Action{

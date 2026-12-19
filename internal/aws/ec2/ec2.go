@@ -28,7 +28,7 @@ func New(id aws.Identity, st *store.Store) *aws.QueryService {
 	return &aws.QueryService{
 		Name:     "ec2",
 		EC2Style: true,
-		Codes:    aws.ErrorCodes{NotFound: "InvalidParameterValue", Dependency: "DependencyViolation", AlreadyExists: "InvalidParameterValue", InvalidParameter: "InvalidParameterValue"},
+		Codes:    aws.ErrorCodes{NotFound: "InvalidParameterValue", AlreadyExists: "InvalidParameterValue", InvalidParameter: "InvalidParameterValue"},
 		Actions: map[string]aws.Action{
 			"CreateVpc":                 s.createVpc,
 			"DescribeVpcs":              s.describeVpcs,

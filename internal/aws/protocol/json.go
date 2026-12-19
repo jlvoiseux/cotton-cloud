@@ -9,9 +9,8 @@ import (
 )
 
 type JSONRequest struct {
-	Service string
-	Action  string
-	Params  map[string]any
+	Action string
+	Params map[string]any
 }
 
 // X-Amz-Target prefix to service name, for the JSON-protocol services Cotton
@@ -20,8 +19,9 @@ var jsonTargetPrefixToService = map[string]string{
 	"AmazonEC2ContainerRegistry_V20150921": "ecr",
 }
 
-// Service to Content-Type version, where it differs from the 1.1 default.
-var serviceContentType = map[string]string{}
+// contentType is what every JSON-protocol service Cotton Cloud serves
+// speaks.
+const contentType = "application/x-amz-json-1.1"
 
 func DecodeJSONRequest(r *http.Request) (*JSONRequest, error) {
 	target := r.Header.Get("X-Amz-Target")
@@ -34,8 +34,7 @@ func DecodeJSONRequest(r *http.Request) (*JSONRequest, error) {
 		return nil, fmt.Errorf("invalid X-Amz-Target format: %s", target)
 	}
 
-	service, ok := jsonTargetPrefixToService[parts[0]]
-	if !ok {
+	if _, ok := jsonTargetPrefixToService[parts[0]]; !ok {
 		return nil, fmt.Errorf("unknown X-Amz-Target prefix: %s", parts[0])
 	}
 
@@ -56,39 +55,19 @@ func DecodeJSONRequest(r *http.Request) (*JSONRequest, error) {
 		params = make(map[string]any)
 	}
 
-	return &JSONRequest{
-		Service: service,
-		Action:  action,
-		Params:  params,
-	}, nil
+	return &JSONRequest{Action: action, Params: params}, nil
 }
 
-func EncodeJSONResponse(w http.ResponseWriter, service string, body any) error {
-	ct := "application/x-amz-json-1.1"
-	if override, ok := serviceContentType[service]; ok {
-		ct = override
-	}
-	w.Header().Set("Content-Type", ct)
-
+func EncodeJSONResponse(w http.ResponseWriter, body any) error {
+	w.Header().Set("Content-Type", contentType)
 	return json.NewEncoder(w).Encode(body)
 }
 
-func EncodeJSONError(w http.ResponseWriter, service string, statusCode int, errorType, message string) {
-	ct := "application/x-amz-json-1.1"
-	if override, ok := serviceContentType[service]; ok {
-		ct = override
-	}
-	w.Header().Set("Content-Type", ct)
+func EncodeJSONError(w http.ResponseWriter, statusCode int, errorType, message string) {
+	w.Header().Set("Content-Type", contentType)
 	w.WriteHeader(statusCode)
 	json.NewEncoder(w).Encode(map[string]string{
 		"__type":  errorType,
 		"message": message,
 	})
-}
-
-func ContentTypeForService(service string) string {
-	if ct, ok := serviceContentType[service]; ok {
-		return ct
-	}
-	return "application/x-amz-json-1.1"
 }
