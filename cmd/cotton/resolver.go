@@ -1,9 +1,7 @@
 package main
 
 import (
-	"encoding/json"
 	"fmt"
-	"io"
 	"net"
 	"net/http"
 	"regexp"
@@ -20,17 +18,8 @@ func resolver(args []string) error {
 	if err != nil {
 		return err
 	}
-	resp, err := http.Get("http://" + cfg.Listen + "/_cotton/dns")
-	if err != nil {
-		return fmt.Errorf("is cotton serve running on %s? %w", cfg.Listen, err)
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		b, _ := io.ReadAll(resp.Body)
-		return fmt.Errorf("%s: %s", resp.Status, b)
-	}
 	var info app.DNSInfo
-	if err := json.NewDecoder(resp.Body).Decode(&info); err != nil {
+	if err := call(cfg, http.MethodGet, "/_cotton/dns", nil, &info); err != nil {
 		return err
 	}
 	script, err := resolverScript(info)

@@ -12,13 +12,12 @@ import (
 	"strings"
 	"time"
 
-	sdkaws "github.com/aws/aws-sdk-go-v2/aws"
-	"github.com/aws/aws-sdk-go-v2/credentials"
 	sdkrds "github.com/aws/aws-sdk-go-v2/service/rds"
 	sdks3 "github.com/aws/aws-sdk-go-v2/service/s3"
 
 	"github.com/jlvoiseux/cotton_cloud/internal/app"
 	"github.com/jlvoiseux/cotton_cloud/internal/model"
+	"github.com/jlvoiseux/cotton_cloud/internal/sdkclient"
 )
 
 // A backup folder holds:
@@ -39,10 +38,9 @@ type manifest struct {
 }
 
 type clients struct {
-	api    string
-	s3     *sdks3.Client
-	rds    *sdkrds.Client
-	region string
+	api string
+	s3  *sdks3.Client
+	rds *sdkrds.Client
 }
 
 func connect(cfg app.Config) (*clients, error) {
@@ -54,14 +52,10 @@ func connect(cfg app.Config) (*clients, error) {
 	if !ok || !s3.Ready {
 		return nil, fmt.Errorf("S3 is not ready")
 	}
-	awsCfg := sdkaws.Config{Region: cfg.Region, Credentials: credentials.NewStaticCredentialsProvider("cotton", "cotton", "")}
 	return &clients{
-		api:    e.API.Host,
-		region: cfg.Region,
-		s3: sdks3.NewFromConfig(awsCfg, func(o *sdks3.Options) {
-			o.BaseEndpoint, o.UsePathStyle = sdkaws.String(s3.Host), true
-		}),
-		rds: sdkrds.NewFromConfig(awsCfg, func(o *sdkrds.Options) { o.BaseEndpoint = sdkaws.String(e.API.Host) }),
+		api: e.API.Host,
+		s3:  sdkclient.S3(cfg.Region, s3.Host),
+		rds: sdkrds.NewFromConfig(sdkclient.Config(cfg.Region, e.API.Host)),
 	}, nil
 }
 
