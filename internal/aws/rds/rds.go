@@ -7,13 +7,10 @@ package rds
 import (
 	"context"
 	"encoding/xml"
-	"errors"
-	"fmt"
 	"net/http"
 	"regexp"
 	"strings"
 
-	"github.com/jlvoiseux/cotton_cloud/internal/apierr"
 	"github.com/jlvoiseux/cotton_cloud/internal/aws"
 	"github.com/jlvoiseux/cotton_cloud/internal/model"
 	"github.com/jlvoiseux/cotton_cloud/internal/store"
@@ -56,26 +53,14 @@ func New(id aws.Identity, st *store.Store) *aws.QueryService {
 
 			"CreateDBSnapshot":                s.createDBSnapshot,
 			"DescribeDBSnapshots":             s.describeDBSnapshots,
-			"DeleteDBSnapshot":                s.deleteDBSnapshot,
+			"DeleteDBSnapshot":                s.deleteSnapshot(model.KindDBSnapshot),
 			"RestoreDBInstanceFromDBSnapshot": s.restoreDBInstanceFromDBSnapshot,
 			"CreateDBClusterSnapshot":         s.createDBClusterSnapshot,
 			"DescribeDBClusterSnapshots":      s.describeDBClusterSnapshots,
-			"DeleteDBClusterSnapshot":         s.deleteDBClusterSnapshot,
+			"DeleteDBClusterSnapshot":         s.deleteSnapshot(model.KindDBClusterSnapshot),
 			"RestoreDBClusterFromSnapshot":    s.restoreDBClusterFromSnapshot,
 		},
 	}
-}
-
-func fault(code string, status int, format string, args ...any) error {
-	return &aws.Error{Code: code, Message: fmt.Sprintf(format, args...), Status: status}
-}
-
-func invalid(format string, args ...any) error {
-	return fault("InvalidParameterValue", http.StatusBadRequest, format, args...)
-}
-
-func notImplemented(op string) error {
-	return &apierr.NotImplementedError{Service: "rds", Operation: op}
 }
 
 var identifier = regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9]*(-[a-zA-Z0-9]+)*$`)
@@ -111,67 +96,41 @@ type xmlSubnetGroup struct {
 	SupportedNetworkTypes    []string `xml:"SupportedNetworkTypes>member"`
 }
 
-// --- status ---
-
-// dbStatus maps the store phase to an RDS status.
-func dbStatus(o *store.Object) string {
-	switch {
-	case o.Deleting:
-		return "deleting"
-	case o.Phase == store.PhaseStopped:
-		// Not "stopped": Tofu's create and modify waiters only accept
-		// available, and a stopped environment is Cotton Cloud's notion.
-		return "available"
-	case o.ObservedGeneration == 0 && o.Phase != store.PhaseActive:
-		return "creating"
-	case o.Phase == store.PhaseFailed:
-		return "failed"
-	case o.Phase != store.PhaseActive || o.ObservedGeneration != o.Generation:
-		return "modifying"
-	default:
-		return "available"
-	}
-}
-
 // --- tags ---
+
+// arnKinds maps the resource types of RDS ARNs to kinds.
+var arnKinds = map[string]string{
+	"db":               model.KindDBInstance,
+	"cluster":          model.KindDBCluster,
+	"subgrp":           model.KindDBSubnetGroup,
+	"snapshot":         model.KindDBSnapshot,
+	"cluster-snapshot": model.KindDBClusterSnapshot,
+}
 
 // objectOfARN finds the object behind an RDS ARN.
 func (s *service) objectOfARN(arn string) (*store.Object, error) {
 	parts := strings.SplitN(arn, ":", 7)
 	if len(parts) != 7 || parts[2] != "rds" {
-		return nil, invalid("invalid resource name: %s", arn)
+		return nil, aws.Invalid("invalid resource name: %s", arn)
 	}
-	var kind string
-	switch parts[5] {
-	case "db":
-		kind = model.KindDBInstance
-	case "cluster":
-		kind = model.KindDBCluster
-	case "subgrp":
-		kind = model.KindDBSubnetGroup
-	case "snapshot":
-		kind = model.KindDBSnapshot
-	case "cluster-snapshot":
-		kind = model.KindDBClusterSnapshot
-	default:
-		return nil, notImplemented("tags on " + parts[5] + " resources")
+	kind, ok := arnKinds[parts[5]]
+	if !ok {
+		return nil, aws.NotImplemented("rds", "tags on "+parts[5]+" resources")
 	}
-	o, err := s.store.Get(kind, parts[6])
-	if err != nil {
-		return nil, notFoundFor(kind, parts[6])
-	}
-	return o, nil
+	return s.get(kind, parts[6])
 }
 
+// notFoundFor is the error for a missing object of a kind.
 func notFoundFor(kind, id string) error {
 	switch kind {
 	case model.KindDBInstance:
-		return fault("DBInstanceNotFound", http.StatusNotFound, "DBInstance %s not found.", id)
+		return aws.Fault("DBInstanceNotFound", http.StatusNotFound, "DBInstance %s not found.", id)
 	case model.KindDBCluster:
-		return fault("DBClusterNotFoundFault", http.StatusNotFound, "DBCluster %s not found.", id)
-	default:
-		return fault("DBSubnetGroupNotFoundFault", http.StatusNotFound, "DB subnet group '%s' not found.", id)
+		return aws.Fault("DBClusterNotFoundFault", http.StatusNotFound, "DBCluster %s not found.", id)
+	case model.KindDBSubnetGroup:
+		return aws.Fault("DBSubnetGroupNotFoundFault", http.StatusNotFound, "DB subnet group '%s' not found.", id)
 	}
+	return snapKinds[kind].notFound(id)
 }
 
 func (s *service) get(kind, id string) (*store.Object, error) {
@@ -180,6 +139,11 @@ func (s *service) get(kind, id string) (*store.Object, error) {
 		return nil, notFoundFor(kind, id)
 	}
 	return o, nil
+}
+
+// list returns the object of a kind named id, or every one when id is "".
+func (s *service) list(kind, id string) ([]*store.Object, error) {
+	return aws.GetOrList(s.store, kind, id, func(id string) error { return notFoundFor(kind, id) })
 }
 
 type tagListResult struct {
@@ -220,9 +184,4 @@ func filters(p aws.Params) []aws.Filter {
 		out = append(out, aws.Filter{Name: f.String("Name"), Values: f.Strings("Values")})
 	}
 	return out
-}
-
-func alreadyExists(err error) bool {
-	var ae *apierr.AlreadyExistsError
-	return errors.As(err, &ae)
 }

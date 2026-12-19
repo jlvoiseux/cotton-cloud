@@ -7,7 +7,6 @@ package elasticache
 import (
 	"context"
 	"encoding/xml"
-	"errors"
 	"fmt"
 	"net/http"
 	"regexp"
@@ -53,18 +52,6 @@ func New(id aws.Identity, st *store.Store) *aws.QueryService {
 	}
 }
 
-func fault(code string, status int, format string, args ...any) error {
-	return &aws.Error{Code: code, Message: fmt.Sprintf(format, args...), Status: status}
-}
-
-func invalid(format string, args ...any) error {
-	return fault("InvalidParameterValue", http.StatusBadRequest, format, args...)
-}
-
-func notImplemented(op string) error {
-	return &apierr.NotImplementedError{Service: "elasticache", Operation: op}
-}
-
 var identifier = regexp.MustCompile(`^[a-z][a-z0-9]*(-[a-z0-9]+)*$`)
 
 // --- subnet groups ---
@@ -96,11 +83,7 @@ func (s *service) subnetGroup(o *store.Object) xmlSubnetGroup {
 	}
 	for _, id := range spec.SubnetIDs {
 		sub := xmlSubnet{SubnetIdentifier: id, SupportedNetworkTypes: []string{"ipv4"}}
-		if so, err := s.store.Get(model.KindSubnet, id); err == nil {
-			var ss model.SubnetSpec
-			so.DecodeSpec(&ss)
-			sub.SubnetAvailabilityZone.Name = ss.AvailabilityZone
-		}
+		sub.SubnetAvailabilityZone.Name = aws.SubnetZone(s.store, id)
 		g.Subnets = append(g.Subnets, sub)
 	}
 	return g
@@ -113,25 +96,15 @@ func (s *service) subnetGroupSpec(p aws.Params, name string) (model.SubnetGroupS
 		SubnetIDs:   p.Strings("SubnetIds"),
 	}
 	if len(spec.SubnetIDs) == 0 {
-		return spec, invalid("SubnetIds is required")
+		return spec, aws.Invalid("SubnetIds is required")
 	}
-	for _, id := range spec.SubnetIDs {
-		o, err := s.store.Get(model.KindSubnet, id)
-		if err != nil {
-			return spec, fault("InvalidSubnet", http.StatusBadRequest, "The subnet ID %s does not exist", id)
-		}
-		var sub model.SubnetSpec
-		o.DecodeSpec(&sub)
-		if spec.VPCID != "" && sub.VPCID != spec.VPCID {
-			return spec, fault("InvalidSubnet", http.StatusBadRequest, "Subnets must all be in the same VPC.")
-		}
-		spec.VPCID = sub.VPCID
-	}
-	return spec, nil
+	vpc, _, err := aws.SubnetGroupVPC(s.store, spec.SubnetIDs)
+	spec.VPCID = vpc
+	return spec, err
 }
 
 func subnetGroupNotFound(name string) error {
-	return fault("CacheSubnetGroupNotFoundFault", http.StatusBadRequest, "Cache subnet group %s not found.", name)
+	return aws.Fault("CacheSubnetGroupNotFoundFault", http.StatusBadRequest, "Cache subnet group %s not found.", name)
 }
 
 type subnetGroupResult struct {
@@ -149,14 +122,13 @@ func (s *service) createSubnetGroup(ctx context.Context, p aws.Params) (any, err
 	if err != nil {
 		return nil, err
 	}
-	if _, err := s.store.Create(model.KindCacheSubnetGroup, name, "", spec, p.Tags("Tags")); err != nil {
-		var ae *apierr.AlreadyExistsError
-		if errors.As(err, &ae) {
-			return nil, fault("CacheSubnetGroupAlreadyExists", http.StatusBadRequest, "Cache subnet group %s already exists.", name)
+	o, err := s.store.Create(model.KindCacheSubnetGroup, name, "", spec, p.Tags("Tags"))
+	if err != nil {
+		if apierr.IsAlreadyExists(err) {
+			return nil, aws.Fault("CacheSubnetGroupAlreadyExists", http.StatusBadRequest, "Cache subnet group %s already exists.", name)
 		}
 		return nil, err
 	}
-	o, _ := s.store.Get(model.KindCacheSubnetGroup, name)
 	return subnetGroupResult{CacheSubnetGroup: s.subnetGroup(o)}, nil
 }
 
@@ -166,19 +138,9 @@ type subnetGroupsResult struct {
 }
 
 func (s *service) describeSubnetGroups(ctx context.Context, p aws.Params) (any, error) {
-	var objs []*store.Object
-	if name := p.String("CacheSubnetGroupName"); name != "" {
-		o, err := s.store.Get(model.KindCacheSubnetGroup, strings.ToLower(name))
-		if err != nil {
-			return nil, subnetGroupNotFound(name)
-		}
-		objs = []*store.Object{o}
-	} else {
-		all, err := s.store.List(model.KindCacheSubnetGroup)
-		if err != nil {
-			return nil, err
-		}
-		objs = all
+	objs, err := aws.GetOrList(s.store, model.KindCacheSubnetGroup, p.String("CacheSubnetGroupName"), subnetGroupNotFound)
+	if err != nil {
+		return nil, err
 	}
 	out := subnetGroupsResult{CacheSubnetGroups: []xmlSubnetGroup{}}
 	for _, o := range objs {
@@ -201,7 +163,7 @@ func (s *service) modifySubnetGroup(ctx context.Context, p aws.Params) (any, err
 			return nil, err
 		}
 		if next.VPCID != spec.VPCID {
-			return nil, notImplemented("ModifyCacheSubnetGroup to another VPC")
+			return nil, aws.NotImplemented("elasticache", "ModifyCacheSubnetGroup to another VPC")
 		}
 		spec.SubnetIDs = next.SubnetIDs
 	}
@@ -211,7 +173,7 @@ func (s *service) modifySubnetGroup(ctx context.Context, p aws.Params) (any, err
 	if err := s.store.UpdateSpec(o.Kind, o.ID, spec); err != nil {
 		return nil, err
 	}
-	o, _ = s.store.Get(o.Kind, o.ID)
+	o = s.store.Refresh(o)
 	return subnetGroupResult{CacheSubnetGroup: s.subnetGroup(o)}, nil
 }
 
@@ -226,30 +188,12 @@ func (s *service) deleteSubnetGroup(ctx context.Context, p aws.Params) (any, err
 		return nil, err
 	}
 	if len(users) > 0 {
-		return nil, fault("CacheSubnetGroupInUse", http.StatusBadRequest, "Cache subnet group %s is currently in use by a cache cluster.", name)
+		return nil, aws.Fault("CacheSubnetGroupInUse", http.StatusBadRequest, "Cache subnet group %s is currently in use by a cache cluster.", name)
 	}
 	return nil, s.store.Remove(o.Kind, o.ID)
 }
 
 // --- replication groups ---
-
-func cacheStatus(o *store.Object) string {
-	switch {
-	case o.Deleting:
-		return "deleting"
-	case o.Phase == store.PhaseStopped:
-		// ElastiCache cannot stop: report what Tofu expects.
-		return "available"
-	case o.ObservedGeneration == 0 && o.Phase != store.PhaseActive:
-		return "creating"
-	case o.Phase == store.PhaseFailed:
-		return "create-failed"
-	case o.Phase != store.PhaseActive || o.ObservedGeneration != o.Generation:
-		return "modifying"
-	default:
-		return "available"
-	}
-}
 
 func enabled(b bool) string {
 	if b {
@@ -324,7 +268,7 @@ func (s *service) replicationGroup(o *store.Object) xmlReplicationGroup {
 	x := xmlReplicationGroup{
 		ReplicationGroupId:         o.ID,
 		Description:                spec.Description,
-		Status:                     cacheStatus(o),
+		Status:                     aws.DatabaseStatus(o, "create-failed"),
 		MemberClusters:             members,
 		AutomaticFailover:          enabled(spec.AutomaticFailover),
 		MultiAZ:                    enabled(spec.MultiAZ),
@@ -370,10 +314,14 @@ func (s *service) zone(spec model.CacheReplicationGroupSpec, i int) string {
 	return s.id.Region + string(rune('a'+i%3))
 }
 
+func groupNotFound(id string) error {
+	return aws.Fault("ReplicationGroupNotFoundFault", http.StatusNotFound, "Replication group %s not found.", id)
+}
+
 func (s *service) getGroup(id string) (*store.Object, error) {
 	o, err := s.store.Get(model.KindCacheReplicationGroup, strings.ToLower(id))
 	if err != nil {
-		return nil, fault("ReplicationGroupNotFoundFault", http.StatusNotFound, "Replication group %s not found.", id)
+		return nil, groupNotFound(id)
 	}
 	return o, nil
 }
@@ -384,14 +332,17 @@ type replicationGroupResult struct {
 }
 
 func (s *service) createReplicationGroup(ctx context.Context, p aws.Params) (any, error) {
-	for _, n := range []string{"NumNodeGroups", "NodeGroupConfiguration", "GlobalReplicationGroupId", "SnapshotArns",
-		"SnapshotName", "UserGroupIds", "LogDeliveryConfigurations", "DataTieringEnabled", "ServerlessCacheSnapshotName"} {
-		if p.Has(n) && p.String(n) != "false" && !(n == "NumNodeGroups" && p.String(n) == "1") {
-			return nil, notImplemented("CreateReplicationGroup with " + n)
+	if p.String("NumNodeGroups") != "1" {
+		if err := p.Unsupported("elasticache", "CreateReplicationGroup", "NumNodeGroups"); err != nil {
+			return nil, err
 		}
 	}
+	if err := p.Unsupported("elasticache", "CreateReplicationGroup", "NodeGroupConfiguration", "GlobalReplicationGroupId", "SnapshotArns",
+		"SnapshotName", "UserGroupIds", "LogDeliveryConfigurations", "DataTieringEnabled", "ServerlessCacheSnapshotName"); err != nil {
+		return nil, err
+	}
 	if p.String("ClusterMode") == "enabled" || p.String("ClusterMode") == "compatible" {
-		return nil, notImplemented("CreateReplicationGroup with cluster mode")
+		return nil, aws.NotImplemented("elasticache", "CreateReplicationGroup with cluster mode")
 	}
 	id, err := p.Required("ReplicationGroupId")
 	if err != nil {
@@ -399,7 +350,7 @@ func (s *service) createReplicationGroup(ctx context.Context, p aws.Params) (any
 	}
 	id = strings.ToLower(id)
 	if !identifier.MatchString(id) || len(id) > 40 {
-		return nil, invalid("Invalid replication group identifier: %s", id)
+		return nil, aws.Invalid("Invalid replication group identifier: %s", id)
 	}
 	spec := model.CacheReplicationGroupSpec{
 		ARN:                     s.id.ARN("elasticache", "replicationgroup:"+id),
@@ -427,7 +378,7 @@ func (s *service) createReplicationGroup(ctx context.Context, p aws.Params) (any
 		spec.Engine = "redis"
 	}
 	if spec.TransitEncryption {
-		return nil, notImplemented("CreateReplicationGroup with TransitEncryptionEnabled")
+		return nil, aws.NotImplemented("elasticache", "CreateReplicationGroup with TransitEncryptionEnabled")
 	}
 	if spec.EngineVersion == "" {
 		spec.EngineVersion = databases.DefaultRedisVersion
@@ -436,19 +387,19 @@ func (s *service) createReplicationGroup(ctx context.Context, p aws.Params) (any
 		}
 	}
 	if _, err := databases.Valkey(spec.Engine, spec.EngineVersion, spec.AuthToken, spec.Port, 0, ""); err != nil {
-		return nil, invalid("%s", err)
+		return nil, aws.Invalid("%s", err)
 	}
 	if spec.NodeType == "" {
 		spec.NodeType = "cache.t4g.micro"
 	}
 	if _, err := model.DBClass(spec.NodeType); err != nil {
-		return nil, invalid("%s", err)
+		return nil, aws.Invalid("%s", err)
 	}
 	if spec.NumCacheClusters < 1 || spec.NumCacheClusters > 6 {
-		return nil, invalid("NumCacheClusters must be between 1 and 6")
+		return nil, aws.Invalid("NumCacheClusters must be between 1 and 6")
 	}
 	if spec.AutomaticFailover && spec.NumCacheClusters < 2 {
-		return nil, invalid("When automatic failover is enabled, NumCacheClusters must be at least 2.")
+		return nil, aws.Invalid("When automatic failover is enabled, NumCacheClusters must be at least 2.")
 	}
 	if spec.SnapshotWindow == "" {
 		spec.SnapshotWindow = "05:00-06:00"
@@ -464,7 +415,7 @@ func (s *service) createReplicationGroup(ctx context.Context, p aws.Params) (any
 	}
 	group := strings.ToLower(p.String("CacheSubnetGroupName"))
 	if group == "" {
-		return nil, notImplemented("CreateReplicationGroup without CacheSubnetGroupName (the default VPC)")
+		return nil, aws.NotImplemented("elasticache", "CreateReplicationGroup without CacheSubnetGroupName (the default VPC)")
 	}
 	g, err := s.store.Get(model.KindCacheSubnetGroup, group)
 	if err != nil {
@@ -473,14 +424,13 @@ func (s *service) createReplicationGroup(ctx context.Context, p aws.Params) (any
 	var gs model.SubnetGroupSpec
 	g.DecodeSpec(&gs)
 	spec.SubnetGroup, spec.VPCID = g.ID, gs.VPCID
-	if _, err := s.store.Create(model.KindCacheReplicationGroup, id, g.ID, spec, p.Tags("Tags")); err != nil {
-		var ae *apierr.AlreadyExistsError
-		if errors.As(err, &ae) {
-			return nil, fault("ReplicationGroupAlreadyExists", http.StatusBadRequest, "Replication group %s already exists.", id)
+	o, err := s.store.Create(model.KindCacheReplicationGroup, id, g.ID, spec, p.Tags("Tags"))
+	if err != nil {
+		if apierr.IsAlreadyExists(err) {
+			return nil, aws.Fault("ReplicationGroupAlreadyExists", http.StatusBadRequest, "Replication group %s already exists.", id)
 		}
 		return nil, err
 	}
-	o, _ := s.store.Get(model.KindCacheReplicationGroup, id)
 	return replicationGroupResult{ReplicationGroup: s.replicationGroup(o)}, nil
 }
 
@@ -502,19 +452,9 @@ type replicationGroupsResult struct {
 }
 
 func (s *service) describeReplicationGroups(ctx context.Context, p aws.Params) (any, error) {
-	var objs []*store.Object
-	if id := p.String("ReplicationGroupId"); id != "" {
-		o, err := s.getGroup(id)
-		if err != nil {
-			return nil, err
-		}
-		objs = []*store.Object{o}
-	} else {
-		all, err := s.store.List(model.KindCacheReplicationGroup)
-		if err != nil {
-			return nil, err
-		}
-		objs = all
+	objs, err := aws.GetOrList(s.store, model.KindCacheReplicationGroup, p.String("ReplicationGroupId"), groupNotFound)
+	if err != nil {
+		return nil, err
 	}
 	out := replicationGroupsResult{ReplicationGroups: []xmlReplicationGroup{}}
 	for _, o := range objs {
@@ -528,45 +468,27 @@ func (s *service) modifyReplicationGroup(ctx context.Context, p aws.Params) (any
 	if err != nil {
 		return nil, err
 	}
-	for _, n := range []string{"EngineVersion", "CacheNodeType", "AuthToken", "AuthTokenUpdateStrategy", "TransitEncryptionEnabled",
-		"PrimaryClusterId", "Engine", "ClusterMode", "UserGroupIdsToAdd", "LogDeliveryConfigurations"} {
-		if p.Has(n) && p.String(n) != "false" {
-			return nil, notImplemented("ModifyReplicationGroup of " + n)
-		}
+	if err := p.Unsupported("elasticache", "ModifyReplicationGroup", "EngineVersion", "CacheNodeType", "AuthToken", "AuthTokenUpdateStrategy",
+		"TransitEncryptionEnabled", "PrimaryClusterId", "Engine", "ClusterMode", "UserGroupIdsToAdd", "LogDeliveryConfigurations"); err != nil {
+		return nil, err
 	}
 	var spec model.CacheReplicationGroupSpec
 	o.DecodeSpec(&spec)
-	if p.Has("ReplicationGroupDescription") {
-		spec.Description = p.String("ReplicationGroupDescription")
-	}
-	if p.Has("SnapshotRetentionLimit") {
-		spec.SnapshotRetention = p.Int("SnapshotRetentionLimit", spec.SnapshotRetention)
-	}
-	if p.Has("SnapshotWindow") {
-		spec.SnapshotWindow = p.String("SnapshotWindow")
-	}
-	if p.Has("PreferredMaintenanceWindow") {
-		spec.MaintenanceWindow = p.String("PreferredMaintenanceWindow")
-	}
-	if p.Has("CacheParameterGroupName") {
-		spec.ParameterGroup = p.String("CacheParameterGroupName")
-	}
-	if p.Has("AutomaticFailoverEnabled") {
-		spec.AutomaticFailover = p.Bool("AutomaticFailoverEnabled", spec.AutomaticFailover)
-	}
-	if p.Has("MultiAZEnabled") {
-		spec.MultiAZ = p.Bool("MultiAZEnabled", spec.MultiAZ)
-	}
-	if p.Has("AutoMinorVersionUpgrade") {
-		spec.AutoMinorVersionUpgrade = p.Bool("AutoMinorVersionUpgrade", spec.AutoMinorVersionUpgrade)
-	}
+	p.SetString("ReplicationGroupDescription", &spec.Description)
+	p.SetInt("SnapshotRetentionLimit", &spec.SnapshotRetention)
+	p.SetString("SnapshotWindow", &spec.SnapshotWindow)
+	p.SetString("PreferredMaintenanceWindow", &spec.MaintenanceWindow)
+	p.SetString("CacheParameterGroupName", &spec.ParameterGroup)
+	p.SetBool("AutomaticFailoverEnabled", &spec.AutomaticFailover)
+	p.SetBool("MultiAZEnabled", &spec.MultiAZ)
+	p.SetBool("AutoMinorVersionUpgrade", &spec.AutoMinorVersionUpgrade)
 	if p.Has("SecurityGroupIds") {
 		spec.SecurityGroupIDs = p.Strings("SecurityGroupIds")
 	}
 	if err := s.store.UpdateSpec(o.Kind, o.ID, spec); err != nil {
 		return nil, err
 	}
-	o, _ = s.store.Get(o.Kind, o.ID)
+	o = s.store.Refresh(o)
 	return replicationGroupResult{ReplicationGroup: s.replicationGroup(o)}, nil
 }
 
@@ -576,7 +498,7 @@ func (s *service) deleteReplicationGroup(ctx context.Context, p aws.Params) (any
 		return nil, err
 	}
 	if p.Has("FinalSnapshotIdentifier") {
-		return nil, notImplemented("DeleteReplicationGroup with a final snapshot")
+		return nil, aws.NotImplemented("elasticache", "DeleteReplicationGroup with a final snapshot")
 	}
 	if err := s.store.MarkDeleting(o.Kind, o.ID); err != nil {
 		return nil, err
@@ -661,7 +583,7 @@ func (s *service) describeCacheClusters(ctx context.Context, p aws.Params) (any,
 				CacheNodeType:              spec.NodeType,
 				Engine:                     spec.Engine,
 				EngineVersion:              spec.EngineVersion,
-				CacheClusterStatus:         cacheStatus(o),
+				CacheClusterStatus:         aws.DatabaseStatus(o, "create-failed"),
 				NumCacheNodes:              1,
 				PreferredAvailabilityZone:  s.zone(spec, i),
 				CacheClusterCreateTime:     spec.CreatedAt,
@@ -696,7 +618,7 @@ func (s *service) describeCacheClusters(ctx context.Context, p aws.Params) (any,
 		}
 	}
 	if want != "" && len(out.CacheClusters) == 0 {
-		return nil, fault("CacheClusterNotFound", http.StatusNotFound, "CacheCluster %s not found.", want)
+		return nil, aws.Fault("CacheClusterNotFound", http.StatusNotFound, "CacheCluster %s not found.", want)
 	}
 	return out, nil
 }
@@ -706,7 +628,7 @@ func (s *service) describeCacheClusters(ctx context.Context, p aws.Params) (any,
 func (s *service) objectOfARN(arn string) (*store.Object, error) {
 	parts := strings.SplitN(arn, ":", 7)
 	if len(parts) != 7 || parts[2] != "elasticache" {
-		return nil, fault("InvalidARN", http.StatusBadRequest, "Invalid ARN: %s", arn)
+		return nil, aws.Fault("InvalidARN", http.StatusBadRequest, "Invalid ARN: %s", arn)
 	}
 	switch parts[5] {
 	case "replicationgroup":
@@ -725,7 +647,7 @@ func (s *service) objectOfARN(arn string) (*store.Object, error) {
 		}
 		return s.getGroup(group)
 	}
-	return nil, notImplemented("tags on " + parts[5] + " resources")
+	return nil, aws.NotImplemented("elasticache", "tags on "+parts[5]+" resources")
 }
 
 type tagListResult struct {

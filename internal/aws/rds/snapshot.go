@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jlvoiseux/cotton_cloud/internal/apierr"
 	"github.com/jlvoiseux/cotton_cloud/internal/aws"
 	"github.com/jlvoiseux/cotton_cloud/internal/model"
 	"github.com/jlvoiseux/cotton_cloud/internal/store"
@@ -138,36 +139,48 @@ func SnapshotOfCluster(id aws.Identity, snapshot, cluster string, spec model.DBC
 	}
 }
 
+// snapKind is what differs between the two kinds of snapshots.
+type snapKind struct {
+	name                               string // in messages
+	idKey                              string // the request's snapshot identifier
+	notFoundCode, exists, invalidState string // error codes
+	result                             func(s *service, o *store.Object) any
+}
+
+var snapKinds = map[string]snapKind{
+	model.KindDBSnapshot: {"DBSnapshot", "DBSnapshotIdentifier",
+		"DBSnapshotNotFound", "DBSnapshotAlreadyExists", "InvalidDBSnapshotState",
+		func(s *service, o *store.Object) any { return dbSnapshotResult{DBSnapshot: s.dbSnapshot(o)} }},
+	model.KindDBClusterSnapshot: {"DBClusterSnapshot", "DBClusterSnapshotIdentifier",
+		"DBClusterSnapshotNotFoundFault", "DBClusterSnapshotAlreadyExistsFault", "InvalidDBClusterSnapshotStateFault",
+		func(s *service, o *store.Object) any {
+			return dbClusterSnapshotResult{DBClusterSnapshot: s.clusterSnapshot(o)}
+		}},
+}
+
+func (k snapKind) notFound(id string) error {
+	return aws.Fault(k.notFoundCode, http.StatusNotFound, "%s %s not found.", k.name, id)
+}
+
 func (s *service) newSnapshot(kind, id string, spec model.DBSnapshotSpec, tags map[string]string) (*store.Object, error) {
 	if !identifier.MatchString(id) || len(id) > 255 {
-		return nil, invalid("Invalid snapshot identifier: %s", id)
+		return nil, aws.Invalid("Invalid snapshot identifier: %s", id)
 	}
 	o, err := s.store.Create(kind, strings.ToLower(id), spec.Source, spec, tags)
 	if err != nil {
-		if alreadyExists(err) {
-			code := "DBSnapshotAlreadyExists"
-			if kind == model.KindDBClusterSnapshot {
-				code = "DBClusterSnapshotAlreadyExistsFault"
-			}
-			return nil, fault(code, http.StatusBadRequest, "Cannot create the snapshot because a snapshot with the identifier %s already exists.", id)
+		if apierr.IsAlreadyExists(err) {
+			return nil, aws.Fault(snapKinds[kind].exists, http.StatusBadRequest, "Cannot create the snapshot because a snapshot with the identifier %s already exists.", id)
 		}
 		return nil, err
 	}
 	return o, nil
 }
 
-func snapshotNotFound(kind, id string) error {
-	if kind == model.KindDBClusterSnapshot {
-		return fault("DBClusterSnapshotNotFoundFault", http.StatusNotFound, "DBClusterSnapshot %s not found.", id)
-	}
-	return fault("DBSnapshotNotFound", http.StatusNotFound, "DBSnapshot %s not found.", id)
-}
-
 func (s *service) getSnapshot(kind, id string) (*store.Object, model.DBSnapshotSpec, error) {
 	var spec model.DBSnapshotSpec
-	o, err := s.store.Get(kind, strings.ToLower(id))
+	o, err := s.get(kind, id)
 	if err != nil {
-		return nil, spec, snapshotNotFound(kind, id)
+		return nil, spec, err
 	}
 	o.DecodeSpec(&spec)
 	return o, spec, nil
@@ -191,10 +204,10 @@ func (s *service) createDBSnapshot(ctx context.Context, p aws.Params) (any, erro
 	var spec model.DBInstanceSpec
 	src.DecodeSpec(&spec)
 	if spec.Cluster != "" {
-		return nil, fault("InvalidDBInstanceState", http.StatusBadRequest, "DocumentDB instances are snapshotted with their cluster.")
+		return nil, aws.Fault("InvalidDBInstanceState", http.StatusBadRequest, "DocumentDB instances are snapshotted with their cluster.")
 	}
 	if src.Deleting {
-		return nil, fault("InvalidDBInstanceState", http.StatusBadRequest, "Instance %s is being deleted.", src.ID)
+		return nil, aws.Fault("InvalidDBInstanceState", http.StatusBadRequest, "Instance %s is being deleted.", src.ID)
 	}
 	snap, err := p.Required("DBSnapshotIdentifier")
 	if err != nil {
@@ -217,7 +230,7 @@ func (s *service) createDBClusterSnapshot(ctx context.Context, p aws.Params) (an
 		return nil, err
 	}
 	if src.Deleting {
-		return nil, fault("InvalidDBClusterStateFault", http.StatusBadRequest, "Cluster %s is being deleted.", src.ID)
+		return nil, aws.Fault("InvalidDBClusterStateFault", http.StatusBadRequest, "Cluster %s is being deleted.", src.ID)
 	}
 	var spec model.DBClusterSpec
 	src.DecodeSpec(&spec)
@@ -244,15 +257,8 @@ type dbClusterSnapshotsResult struct {
 
 // selectSnapshots applies the describe calls' identifier, source, type
 // and filters.
-func (s *service) selectSnapshots(kind string, p aws.Params, idKey, sourceKey, sourceFilter string) ([]*store.Object, error) {
-	if id := p.String(idKey); id != "" {
-		o, _, err := s.getSnapshot(kind, id)
-		if err != nil {
-			return nil, err
-		}
-		return []*store.Object{o}, nil
-	}
-	objs, err := s.store.List(kind)
+func (s *service) selectSnapshots(kind string, p aws.Params, sourceKey, sourceFilter string) ([]*store.Object, error) {
+	objs, err := s.list(kind, p.String(snapKinds[kind].idKey))
 	if err != nil {
 		return nil, err
 	}
@@ -270,7 +276,7 @@ func (s *service) selectSnapshots(kind string, p aws.Params, idKey, sourceKey, s
 		}
 		ok, err := aws.Match(fs, map[string][]string{sourceFilter: {spec.Source}, "snapshot-type": {spec.Type}, "engine": {spec.Engine}}, nil)
 		if err != nil {
-			return nil, invalid("%s", err)
+			return nil, aws.Invalid("%s", err)
 		}
 		if ok {
 			out = append(out, o)
@@ -280,7 +286,7 @@ func (s *service) selectSnapshots(kind string, p aws.Params, idKey, sourceKey, s
 }
 
 func (s *service) describeDBSnapshots(ctx context.Context, p aws.Params) (any, error) {
-	objs, err := s.selectSnapshots(model.KindDBSnapshot, p, "DBSnapshotIdentifier", "DBInstanceIdentifier", "db-instance-id")
+	objs, err := s.selectSnapshots(model.KindDBSnapshot, p, "DBInstanceIdentifier", "db-instance-id")
 	if err != nil {
 		return nil, err
 	}
@@ -292,7 +298,7 @@ func (s *service) describeDBSnapshots(ctx context.Context, p aws.Params) (any, e
 }
 
 func (s *service) describeDBClusterSnapshots(ctx context.Context, p aws.Params) (any, error) {
-	objs, err := s.selectSnapshots(model.KindDBClusterSnapshot, p, "DBClusterSnapshotIdentifier", "DBClusterIdentifier", "db-cluster-id")
+	objs, err := s.selectSnapshots(model.KindDBClusterSnapshot, p, "DBClusterIdentifier", "db-cluster-id")
 	if err != nil {
 		return nil, err
 	}
@@ -303,28 +309,19 @@ func (s *service) describeDBClusterSnapshots(ctx context.Context, p aws.Params) 
 	return out, nil
 }
 
-func (s *service) deleteDBSnapshot(ctx context.Context, p aws.Params) (any, error) {
-	o, _, err := s.getSnapshot(model.KindDBSnapshot, p.String("DBSnapshotIdentifier"))
-	if err != nil {
-		return nil, err
+// deleteSnapshot serves DeleteDBSnapshot and DeleteDBClusterSnapshot.
+func (s *service) deleteSnapshot(kind string) aws.Action {
+	k := snapKinds[kind]
+	return func(ctx context.Context, p aws.Params) (any, error) {
+		o, _, err := s.getSnapshot(kind, p.String(k.idKey))
+		if err != nil {
+			return nil, err
+		}
+		if err := s.store.MarkDeleting(o.Kind, o.ID); err != nil {
+			return nil, err
+		}
+		return k.result(s, s.store.Refresh(o)), nil
 	}
-	if err := s.store.MarkDeleting(o.Kind, o.ID); err != nil {
-		return nil, err
-	}
-	o = s.store.Refresh(o)
-	return dbSnapshotResult{DBSnapshot: s.dbSnapshot(o)}, nil
-}
-
-func (s *service) deleteDBClusterSnapshot(ctx context.Context, p aws.Params) (any, error) {
-	o, _, err := s.getSnapshot(model.KindDBClusterSnapshot, p.String("DBClusterSnapshotIdentifier"))
-	if err != nil {
-		return nil, err
-	}
-	if err := s.store.MarkDeleting(o.Kind, o.ID); err != nil {
-		return nil, err
-	}
-	o = s.store.Refresh(o)
-	return dbClusterSnapshotResult{DBClusterSnapshot: s.clusterSnapshot(o)}, nil
 }
 
 // availableSnapshot finds a snapshot a restore can use.
@@ -334,11 +331,7 @@ func (s *service) availableSnapshot(kind, id string) (model.DBSnapshotSpec, stri
 		return spec, "", err
 	}
 	if o.Phase != store.PhaseActive || o.Deleting {
-		code := "InvalidDBSnapshotState"
-		if kind == model.KindDBClusterSnapshot {
-			code = "InvalidDBClusterSnapshotStateFault"
-		}
-		return spec, "", fault(code, http.StatusBadRequest, "Snapshot %s is not available.", id)
+		return spec, "", aws.Fault(snapKinds[kind].invalidState, http.StatusBadRequest, "Snapshot %s is not available.", id)
 	}
 	return spec, o.ID, nil
 }
@@ -372,17 +365,15 @@ func (s *service) restoreDBInstanceFromDBSnapshot(ctx context.Context, p aws.Par
 	})
 	inheritEncryption(q, snap)
 	delete(q, "DBSnapshotIdentifier")
-	q[restoreFromKey] = snapID
-	return s.createInstance(ctx, q)
+	return s.newInstance(q, snapID)
 }
 
 func (s *service) restoreDBClusterFromSnapshot(ctx context.Context, p aws.Params) (any, error) {
 	id := p.String("SnapshotIdentifier")
-	kind := model.KindDBClusterSnapshot
 	if strings.HasPrefix(id, "arn:") {
 		id = id[strings.LastIndex(id, ":")+1:]
 	}
-	snap, snapID, err := s.availableSnapshot(kind, id)
+	snap, snapID, err := s.availableSnapshot(model.KindDBClusterSnapshot, id)
 	if err != nil {
 		return nil, err
 	}
@@ -392,8 +383,7 @@ func (s *service) restoreDBClusterFromSnapshot(ctx context.Context, p aws.Params
 	})
 	inheritEncryption(q, snap)
 	delete(q, "SnapshotIdentifier")
-	q[restoreFromKey] = snapID
-	return s.createCluster(ctx, q)
+	return s.newCluster(q, snapID)
 }
 
 // inheritEncryption encrypts a restore as its snapshot was (the restore
@@ -406,7 +396,3 @@ func inheritEncryption(q aws.Params, snap model.DBSnapshotSpec) {
 		}
 	}
 }
-
-// restoreFromKey passes the snapshot of a restore to the create calls; no
-// request can carry it.
-const restoreFromKey = "\x00RestoreFrom"

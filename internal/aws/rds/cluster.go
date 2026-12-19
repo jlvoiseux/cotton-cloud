@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jlvoiseux/cotton_cloud/internal/apierr"
 	"github.com/jlvoiseux/cotton_cloud/internal/aws"
 	"github.com/jlvoiseux/cotton_cloud/internal/databases"
 	"github.com/jlvoiseux/cotton_cloud/internal/model"
@@ -66,7 +67,7 @@ func (s *service) cluster(o *store.Object) xmlDBCluster {
 		DBClusterIdentifier:          o.ID,
 		DBClusterParameterGroup:      spec.ParameterGroup,
 		DBSubnetGroup:                spec.SubnetGroup,
-		Status:                       dbStatus(o),
+		Status:                       aws.DatabaseStatus(o, "failed"),
 		EarliestRestorableTime:       spec.CreatedAt,
 		Engine:                       spec.Engine,
 		EngineVersion:                spec.EngineVersion,
@@ -111,11 +112,17 @@ type clusterResult struct {
 
 // createCluster creates DocumentDB clusters. Aurora is not implemented.
 func (s *service) createCluster(ctx context.Context, p aws.Params) (any, error) {
+	return s.newCluster(p, "")
+}
+
+// newCluster creates a cluster, restored from a snapshot if restoreFrom
+// names one.
+func (s *service) newCluster(p aws.Params, restoreFrom string) (any, error) {
 	engine := p.String("Engine")
 	if engine != "docdb" {
-		return nil, notImplemented("CreateDBCluster with engine " + engine + " (supported: docdb)")
+		return nil, aws.NotImplemented("rds", "CreateDBCluster with engine "+engine+" (supported: docdb)")
 	}
-	if err := rejectUnsupported(p, "CreateDBCluster", "ManageMasterUserPassword", "GlobalClusterIdentifier",
+	if err := p.Unsupported("rds", "CreateDBCluster", "ManageMasterUserPassword", "GlobalClusterIdentifier",
 		"SnapshotIdentifier", "RestoreType", "ServerlessV2ScalingConfiguration"); err != nil {
 		return nil, err
 	}
@@ -124,7 +131,7 @@ func (s *service) createCluster(ctx context.Context, p aws.Params) (any, error) 
 		return nil, err
 	}
 	if !identifier.MatchString(id) || len(id) > 63 {
-		return nil, invalid("Invalid cluster identifier: %s", id)
+		return nil, aws.Invalid("Invalid cluster identifier: %s", id)
 	}
 	id = strings.ToLower(id)
 	spec := model.DBClusterSpec{
@@ -146,16 +153,16 @@ func (s *service) createCluster(ctx context.Context, p aws.Params) (any, error) 
 		ParameterGroup:     p.String("DBClusterParameterGroupName"),
 		LogExports:         nonNil(p.Strings("EnableCloudwatchLogsExports")),
 		CreatedAt:          time.Now().UTC().Format(time.RFC3339),
-		RestoreFrom:        p.String(restoreFromKey),
+		RestoreFrom:        restoreFrom,
 	}
 	if spec.EngineVersion == "" {
 		spec.EngineVersion = databases.DefaultDocDBVersion
 	}
 	if spec.MasterUsername == "" || spec.MasterPassword == "" {
-		return nil, invalid("MasterUsername and MasterUserPassword are required")
+		return nil, aws.Invalid("MasterUsername and MasterUserPassword are required")
 	}
 	if _, err := databases.MongoDB(spec.EngineVersion, spec.MasterUsername, spec.MasterPassword, spec.Port, 0); err != nil {
-		return nil, invalid("%s", err)
+		return nil, aws.Invalid("%s", err)
 	}
 	if spec.ParameterGroup == "" {
 		spec.ParameterGroup = "default.docdb" + docdbFamily(spec.EngineVersion)
@@ -168,26 +175,27 @@ func (s *service) createCluster(ctx context.Context, p aws.Params) (any, error) 
 	}
 	group := p.String("DBSubnetGroupName")
 	if group == "" {
-		return nil, notImplemented("CreateDBCluster without DBSubnetGroupName (the default VPC)")
+		return nil, aws.NotImplemented("rds", "CreateDBCluster without DBSubnetGroupName (the default VPC)")
 	}
 	g, err := s.get(model.KindDBSubnetGroup, group)
 	if err != nil {
 		return nil, err
 	}
-	sg := s.subnetGroup(g)
-	spec.SubnetGroup, spec.VPCID = g.ID, sg.VpcId
-	for _, sub := range sg.Subnets {
-		if !slices.Contains(spec.AvailabilityZones, sub.SubnetAvailabilityZone.Name) {
-			spec.AvailabilityZones = append(spec.AvailabilityZones, sub.SubnetAvailabilityZone.Name)
+	var gs model.SubnetGroupSpec
+	g.DecodeSpec(&gs)
+	spec.SubnetGroup, spec.VPCID = g.ID, gs.VPCID
+	for _, sub := range gs.SubnetIDs {
+		if z := aws.SubnetZone(s.store, sub); !slices.Contains(spec.AvailabilityZones, z) {
+			spec.AvailabilityZones = append(spec.AvailabilityZones, z)
 		}
 	}
-	if _, err := s.store.Create(model.KindDBCluster, id, g.ID, spec, p.Tags("Tags")); err != nil {
-		if alreadyExists(err) {
-			return nil, fault("DBClusterAlreadyExistsFault", http.StatusBadRequest, "DB Cluster already exists")
+	o, err := s.store.Create(model.KindDBCluster, id, g.ID, spec, p.Tags("Tags"))
+	if err != nil {
+		if apierr.IsAlreadyExists(err) {
+			return nil, aws.Fault("DBClusterAlreadyExistsFault", http.StatusBadRequest, "DB Cluster already exists")
 		}
 		return nil, err
 	}
-	o, _ := s.store.Get(model.KindDBCluster, id)
 	return clusterResult{DBCluster: s.cluster(o)}, nil
 }
 
@@ -197,19 +205,9 @@ type clustersResult struct {
 }
 
 func (s *service) describeClusters(ctx context.Context, p aws.Params) (any, error) {
-	var objs []*store.Object
-	if id := p.String("DBClusterIdentifier"); id != "" {
-		o, err := s.get(model.KindDBCluster, id)
-		if err != nil {
-			return nil, err
-		}
-		objs = []*store.Object{o}
-	} else {
-		all, err := s.store.List(model.KindDBCluster)
-		if err != nil {
-			return nil, err
-		}
-		objs = all
+	objs, err := s.list(model.KindDBCluster, p.String("DBClusterIdentifier"))
+	if err != nil {
+		return nil, err
 	}
 	out := clustersResult{DBClusters: []xmlDBCluster{}}
 	fs := filters(p)
@@ -222,7 +220,7 @@ func (s *service) describeClusters(ctx context.Context, p aws.Params) (any, erro
 			"engine":                 {spec.Engine},
 		}, nil)
 		if err != nil {
-			return nil, invalid("%s", err)
+			return nil, aws.Invalid("%s", err)
 		}
 		if ok {
 			out.DBClusters = append(out.DBClusters, s.cluster(o))
@@ -236,7 +234,7 @@ func (s *service) modifyCluster(ctx context.Context, p aws.Params) (any, error) 
 	if err != nil {
 		return nil, err
 	}
-	if err := rejectUnsupported(p, "ModifyDBCluster", "Port",
+	if err := p.Unsupported("rds", "ModifyDBCluster", "Port",
 		"NewDBClusterIdentifier", "ManageMasterUserPassword"); err != nil {
 		return nil, err
 	}
@@ -250,12 +248,12 @@ func (s *service) modifyCluster(ctx context.Context, p aws.Params) (any, error) 
 			return nil, err
 		}
 	}
-	setString(p, "PreferredBackupWindow", &spec.BackupWindow)
-	setString(p, "PreferredMaintenanceWindow", &spec.MaintenanceWindow)
-	setString(p, "DBClusterParameterGroupName", &spec.ParameterGroup)
-	setString(p, "StorageType", &spec.StorageType)
-	setInt(p, "BackupRetentionPeriod", &spec.BackupRetention)
-	setBool(p, "DeletionProtection", &spec.DeletionProtection)
+	p.SetString("PreferredBackupWindow", &spec.BackupWindow)
+	p.SetString("PreferredMaintenanceWindow", &spec.MaintenanceWindow)
+	p.SetString("DBClusterParameterGroupName", &spec.ParameterGroup)
+	p.SetString("StorageType", &spec.StorageType)
+	p.SetInt("BackupRetentionPeriod", &spec.BackupRetention)
+	p.SetBool("DeletionProtection", &spec.DeletionProtection)
 	if p.Has("VpcSecurityGroupIds") {
 		spec.SecurityGroupIDs = nonNil(p.Strings("VpcSecurityGroupIds"))
 	}
@@ -265,7 +263,7 @@ func (s *service) modifyCluster(ctx context.Context, p aws.Params) (any, error) 
 	if err := s.store.UpdateSpec(o.Kind, o.ID, spec); err != nil {
 		return nil, err
 	}
-	o, _ = s.store.Get(o.Kind, o.ID)
+	o = s.store.Refresh(o)
 	return clusterResult{DBCluster: s.cluster(o)}, nil
 }
 
@@ -277,7 +275,7 @@ func (s *service) deleteCluster(ctx context.Context, p aws.Params) (any, error) 
 	var spec model.DBClusterSpec
 	o.DecodeSpec(&spec)
 	if spec.DeletionProtection {
-		return nil, fault("InvalidParameterCombination", http.StatusBadRequest,
+		return nil, aws.Fault("InvalidParameterCombination", http.StatusBadRequest,
 			"Cannot delete protected Cluster, please disable deletion protection and try again.")
 	}
 	members, err := s.store.ListChildren(model.KindDBInstance, o.ID)
@@ -285,19 +283,17 @@ func (s *service) deleteCluster(ctx context.Context, p aws.Params) (any, error) 
 		return nil, err
 	}
 	if len(members) > 0 {
-		return nil, fault("InvalidDBClusterStateFault", http.StatusBadRequest,
+		return nil, aws.Fault("InvalidDBClusterStateFault", http.StatusBadRequest,
 			"Cluster cannot be deleted, it still contains DB instances in non-deleting state.")
 	}
-	if !p.Bool("SkipFinalSnapshot", false) {
-		final := p.String("FinalDBSnapshotIdentifier")
-		if final == "" {
-			return nil, fault("InvalidParameterCombination", http.StatusBadRequest,
-				"FinalDBSnapshotIdentifier is required unless SkipFinalSnapshot is specified.")
-		}
-		if _, err := s.newSnapshot(model.KindDBClusterSnapshot, final, SnapshotOfCluster(s.id, strings.ToLower(final), o.ID, spec, "manual"), o.Tags); err != nil {
-			return nil, err
-		}
-		spec.FinalSnapshot = strings.ToLower(final)
+	final, err := s.takeFinal(p, o, func(id string) model.DBSnapshotSpec {
+		return SnapshotOfCluster(s.id, id, o.ID, spec, "manual")
+	})
+	if err != nil {
+		return nil, err
+	}
+	if final != "" {
+		spec.FinalSnapshot = final
 		if err := s.store.UpdateSpec(o.Kind, o.ID, spec); err != nil {
 			return nil, err
 		}
@@ -305,7 +301,9 @@ func (s *service) deleteCluster(ctx context.Context, p aws.Params) (any, error) 
 	if err := s.store.MarkDeleting(o.Kind, o.ID); err != nil {
 		return nil, err
 	}
-	s.deleteAutomated(model.KindDBClusterSnapshot, o.ID)
+	if err := s.deleteAutomated(model.KindDBClusterSnapshot, o.ID); err != nil {
+		return nil, err
+	}
 	o = s.store.Refresh(o)
 	return clusterResult{DBCluster: s.cluster(o)}, nil
 }
@@ -320,7 +318,7 @@ type globalClustersResult struct {
 // cluster.
 func (s *service) describeGlobalClusters(ctx context.Context, p aws.Params) (any, error) {
 	if id := p.String("GlobalClusterIdentifier"); id != "" {
-		return nil, fault("GlobalClusterNotFoundFault", http.StatusNotFound, "Global cluster %s not found.", id)
+		return nil, aws.Fault("GlobalClusterNotFoundFault", http.StatusNotFound, "Global cluster %s not found.", id)
 	}
 	return globalClustersResult{GlobalClusters: []struct{}{}}, nil
 }
