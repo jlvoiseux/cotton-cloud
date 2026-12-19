@@ -357,6 +357,42 @@ func (s *service) releaseAddress(ctx context.Context, p aws.Params) (any, error)
 	return ok(), s.store.Remove(KindAddress, id)
 }
 
+// disassociateAddress: the only associations are NAT gateways' primary
+// addresses, which AWS lets go only with the gateway. Once the gateway is
+// gone the association is too, which the AWS provider expects to be told
+// (it disassociates an address it last saw associated before releasing it).
+func (s *service) disassociateAddress(ctx context.Context, p aws.Params) (any, error) {
+	assoc := p.String("AssociationId")
+	if assoc == "" {
+		ip := p.String("PublicIp")
+		if ip == "" {
+			return nil, clientError("MissingParameter", "Either AssociationId or PublicIp is required")
+		}
+		objs, err := s.store.List(KindAddress)
+		if err != nil {
+			return nil, err
+		}
+		for _, o := range objs {
+			if item := s.addressItem(o); item.PublicIP == ip {
+				assoc = item.AssociationID
+			}
+		}
+		if assoc == "" {
+			return nil, clientError("InvalidAssociationID.NotFound", "Address "+ip+" is not associated")
+		}
+	}
+	objs, err := s.store.List(KindNATGateway)
+	if err != nil {
+		return nil, err
+	}
+	for _, o := range objs {
+		if "eipassoc-"+suffix(o.ID) == assoc {
+			return nil, clientError("OperationNotPermitted", "The address of NAT gateway "+o.ID+" is released with the gateway")
+		}
+	}
+	return nil, notFound("InvalidAssociationID.NotFound", assoc)
+}
+
 // --- NAT gateways ---
 
 type natSpec struct {

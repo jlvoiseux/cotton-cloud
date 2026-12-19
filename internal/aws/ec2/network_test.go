@@ -244,6 +244,10 @@ func TestEgressRouting(t *testing.T) {
 	if _, err := c.ReleaseAddress(ctx, &sdkec2.ReleaseAddressInput{AllocationId: eip.AllocationId}); code(err) != "InvalidIPAddress.InUse" {
 		t.Errorf("release address in use: %v", err)
 	}
+	assoc := addrs.Addresses[0].AssociationId
+	if _, err := c.DisassociateAddress(ctx, &sdkec2.DisassociateAddressInput{AssociationId: assoc}); code(err) != "OperationNotPermitted" {
+		t.Errorf("disassociate a NAT gateway's address: %v", err)
+	}
 
 	// Route tables.
 	pub, err := c.CreateRouteTable(ctx, &sdkec2.CreateRouteTableInput{VpcId: &vpc})
@@ -347,6 +351,11 @@ func TestEgressRouting(t *testing.T) {
 	}
 	if _, err := c.DescribeNatGateways(ctx, &sdkec2.DescribeNatGatewaysInput{NatGatewayIds: []string{natID}}); code(err) != "NatGatewayNotFound" {
 		t.Errorf("deleted NAT gateway: %v", err)
+	}
+	// What the AWS provider does before releasing an address it saw
+	// associated: the association went with the gateway.
+	if _, err := c.DisassociateAddress(ctx, &sdkec2.DisassociateAddressInput{AssociationId: assoc}); code(err) != "InvalidAssociationID.NotFound" {
+		t.Errorf("disassociate after the gateway: %v", err)
 	}
 	if _, err := c.ReleaseAddress(ctx, &sdkec2.ReleaseAddressInput{AllocationId: eip.AllocationId}); err != nil {
 		t.Fatal(err)

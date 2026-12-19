@@ -70,6 +70,7 @@ func New(id aws.Identity, st *store.Store) *aws.QueryService {
 			"DescribeAddresses":          s.describeAddresses,
 			"DescribeAddressesAttribute": s.describeAddressesAttribute,
 			"ReleaseAddress":             s.releaseAddress,
+			"DisassociateAddress":        s.disassociateAddress,
 
 			"CreateNatGateway":    s.createNatGateway,
 			"DescribeNatGateways": s.describeNatGateways,
