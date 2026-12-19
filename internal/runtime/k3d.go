@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	cerrdefs "github.com/containerd/errdefs"
 	"github.com/docker/docker/api/types/container"
 	"github.com/docker/docker/client"
 	"github.com/docker/go-connections/nat"
@@ -450,7 +451,7 @@ func (k *k3dClusters) StartNode(ctx context.Context, name string) error {
 
 func (k *k3dClusters) DeleteNode(ctx context.Context, name string) error {
 	// k3d's NodeGet reports a Docker failure and a missing node alike.
-	if _, err := k.docker.ContainerInspect(ctx, name); client.IsErrNotFound(err) {
+	if _, err := k.docker.ContainerInspect(ctx, name); cerrdefs.IsNotFound(err) {
 		return nil
 	} else if err != nil {
 		return fmt.Errorf("inspect node %s: %w", name, err)

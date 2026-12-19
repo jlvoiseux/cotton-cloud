@@ -201,7 +201,7 @@ func serveSubResource(w http.ResponseWriter, r *http.Request, configs Configs, b
 func validate(sub, root string, b []byte) error {
 	if sub == "policy" {
 		if !jsonObject(b) {
-			return fmt.Errorf("Policies must be valid JSON and the first byte must be '{'")
+			return fmt.Errorf("policy: not a JSON object")
 		}
 		return nil
 	}
@@ -213,11 +213,11 @@ func validate(sub, root string, b []byte) error {
 	for {
 		tok, err := d.Token()
 		if err != nil {
-			return fmt.Errorf("The XML you provided was not well-formed")
+			return fmt.Errorf("malformed XML")
 		}
 		if se, ok := tok.(xml.StartElement); ok {
 			if se.Name.Local != root {
-				return fmt.Errorf("The XML root must be %s", root)
+				return fmt.Errorf("the XML root element must be %s", root)
 			}
 			return nil
 		}

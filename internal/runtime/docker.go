@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 
+	cerrdefs "github.com/containerd/errdefs"
 	"github.com/docker/docker/api/types"
 	"github.com/docker/docker/api/types/container"
 	"github.com/docker/docker/api/types/filters"
@@ -177,7 +178,7 @@ func NewDocker() (Docker, error) {
 func (d *dockerClient) EnsureNetwork(ctx context.Context, name string, labels map[string]string) error {
 	if _, err := d.c.NetworkInspect(ctx, name, network.InspectOptions{}); err == nil {
 		return nil
-	} else if !client.IsErrNotFound(err) {
+	} else if !cerrdefs.IsNotFound(err) {
 		return err
 	}
 	_, err := d.c.NetworkCreate(ctx, name, network.CreateOptions{Driver: "bridge", Labels: labels})
@@ -189,7 +190,7 @@ func (d *dockerClient) EnsureNetwork(ctx context.Context, name string, labels ma
 
 func (d *dockerClient) RemoveNetwork(ctx context.Context, name string) error {
 	err := d.c.NetworkRemove(ctx, name)
-	if client.IsErrNotFound(err) {
+	if cerrdefs.IsNotFound(err) {
 		return nil
 	}
 	return err
@@ -307,7 +308,7 @@ func drainPull(ref string, rc io.ReadCloser) error {
 
 func (d *dockerClient) InspectContainer(ctx context.Context, name string) (*Container, error) {
 	info, err := d.c.ContainerInspect(ctx, name)
-	if client.IsErrNotFound(err) {
+	if cerrdefs.IsNotFound(err) {
 		return nil, nil
 	}
 	if err != nil {
@@ -344,7 +345,7 @@ func (d *dockerClient) InspectContainer(ctx context.Context, name string) (*Cont
 
 func (d *dockerClient) RemoveContainer(ctx context.Context, name string) error {
 	err := d.c.ContainerRemove(ctx, name, container.RemoveOptions{Force: true})
-	if client.IsErrNotFound(err) {
+	if cerrdefs.IsNotFound(err) {
 		return nil
 	}
 	if err == nil {
@@ -358,7 +359,7 @@ func (d *dockerClient) StopContainer(ctx context.Context, name string) error {
 	if err != nil || c == nil || !c.Running {
 		return err
 	}
-	if err := d.c.ContainerStop(ctx, name, container.StopOptions{}); err != nil && !client.IsErrNotFound(err) {
+	if err := d.c.ContainerStop(ctx, name, container.StopOptions{}); err != nil && !cerrdefs.IsNotFound(err) {
 		return err
 	}
 	slog.Info("container stopped", "container", name)
@@ -375,7 +376,7 @@ func (d *dockerClient) Connect(ctx context.Context, net, ctr string, aliases []s
 
 func (d *dockerClient) Disconnect(ctx context.Context, net, ctr string) error {
 	err := d.c.NetworkDisconnect(ctx, net, ctr, true)
-	if err != nil && (client.IsErrNotFound(err) || strings.Contains(err.Error(), "is not connected")) {
+	if err != nil && (cerrdefs.IsNotFound(err) || strings.Contains(err.Error(), "is not connected")) {
 		return nil
 	}
 	return err
@@ -383,7 +384,7 @@ func (d *dockerClient) Disconnect(ctx context.Context, net, ctr string) error {
 
 func (d *dockerClient) NetworkContainers(ctx context.Context, name string) ([]string, error) {
 	n, err := d.c.NetworkInspect(ctx, name, network.InspectOptions{})
-	if client.IsErrNotFound(err) {
+	if cerrdefs.IsNotFound(err) {
 		return nil, nil
 	}
 	if err != nil {
@@ -399,7 +400,7 @@ func (d *dockerClient) NetworkContainers(ctx context.Context, name string) ([]st
 
 func (d *dockerClient) RemoveVolume(ctx context.Context, name string) error {
 	err := d.c.VolumeRemove(ctx, name, true)
-	if client.IsErrNotFound(err) {
+	if cerrdefs.IsNotFound(err) {
 		return nil
 	}
 	return err

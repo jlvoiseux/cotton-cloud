@@ -73,7 +73,7 @@ func (l *Listeners) Ensure(cluster string) (int, error) {
 	if port != spec.Port {
 		spec.Port = port
 		if o == nil {
-			o, err = l.Store.Create(KindEndpoint, cluster, "", spec, nil)
+			_, err = l.Store.Create(KindEndpoint, cluster, "", spec, nil)
 			if err == nil {
 				l.Store.UpdateStatus(KindEndpoint, cluster, store.StatusUpdate{Phase: store.PhaseActive})
 			}

@@ -77,7 +77,7 @@ func notImplemented(what string) error {
 func ParseLifecycle(b []byte) (Lifecycle, error) {
 	var l Lifecycle
 	if err := xml.Unmarshal(b, &l); err != nil {
-		return l, fmt.Errorf("The XML you provided was not well-formed or did not validate against our published schema")
+		return l, fmt.Errorf("malformed lifecycle configuration XML")
 	}
 	if len(l.Rules) == 0 || len(l.Rules) > 1000 {
 		return l, fmt.Errorf("a lifecycle configuration has 1 to 1000 rules")
