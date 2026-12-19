@@ -291,6 +291,8 @@ type StatusUpdate struct {
 	ObservedGeneration int64 // 0 keeps the current value
 }
 
+// UpdateStatus records a reconciler's report. One that changes nothing
+// (a resync of a converged object) writes nothing and wakes no watcher.
 func (s *Store) UpdateStatus(kind, id string, u StatusUpdate) error {
 	statusJSON := ""
 	if u.Status != nil {
@@ -302,15 +304,26 @@ func (s *Store) UpdateStatus(kind, id string, u StatusUpdate) error {
 	}
 	// A delete request wins over a reconcile that was still running when it
 	// arrived: the phase stays "deleting".
-	defer s.changed()
-	return s.exec(kind, id, `UPDATE objects SET
-			phase = CASE WHEN deleting = 1 THEN 'deleting' ELSE ? END,
-			message = ?,
-			status = CASE WHEN ? = '' THEN status ELSE ? END,
-			observed_generation = CASE WHEN ? = 0 THEN observed_generation ELSE ? END,
-			updated_at = ?
-		WHERE kind = ? AND id = ?`,
-		u.Phase, u.Message, statusJSON, statusJSON, u.ObservedGeneration, u.ObservedGeneration, now(), kind, id)
+	res, err := s.db.Exec(`UPDATE objects SET
+			phase = CASE WHEN deleting = 1 THEN 'deleting' ELSE ?1 END,
+			message = ?2,
+			status = CASE WHEN ?3 = '' THEN status ELSE ?3 END,
+			observed_generation = CASE WHEN ?4 = 0 THEN observed_generation ELSE ?4 END,
+			updated_at = ?5
+		WHERE kind = ?6 AND id = ?7 AND NOT (
+			phase = CASE WHEN deleting = 1 THEN 'deleting' ELSE ?1 END AND message = ?2
+			AND (?3 = '' OR status = ?3) AND (?4 = 0 OR observed_generation = ?4))`,
+		u.Phase, u.Message, statusJSON, u.ObservedGeneration, now(), kind, id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		// Either missing or unchanged: tell them apart.
+		_, err := s.Get(kind, id)
+		return err
+	}
+	s.changed()
+	return nil
 }
 
 // Refresh reads o again. After MarkDeleting the object may already be
