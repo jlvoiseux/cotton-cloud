@@ -20,7 +20,10 @@ func Reset(ctx context.Context, cfg Config, purge bool) error {
 		return err
 	}
 	// Clusters first: k3d removes their nodes, volumes and helpers.
-	clusters := runtime.NewClusters()
+	clusters, err := runtime.NewClusters(docker)
+	if err != nil {
+		return err
+	}
 	clusterNames, err := clusters.List(ctx, map[string]string{runtime.LabelInstance: cfg.Instance})
 	if err != nil {
 		return err

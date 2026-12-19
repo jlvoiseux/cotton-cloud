@@ -87,6 +87,10 @@ func New(cfg Config) (*App, error) {
 	if err != nil {
 		return nil, err
 	}
+	clusters, err := runtime.NewClusters(docker)
+	if err != nil {
+		return nil, err
+	}
 	st, err := store.Open(filepath.Join(cfg.DataDir, "state.db"))
 	if err != nil {
 		return nil, fmt.Errorf("open store: %w", err)
@@ -99,7 +103,7 @@ func New(cfg Config) (*App, error) {
 		Manager:  reconcile.NewManager(st, reconcile.Options{}),
 		Facade:   aws.NewFacade(),
 		Docker:   docker,
-		Clusters: runtime.NewClusters(),
+		Clusters: clusters,
 		Regional: regionalServices(cfg),
 		Stack:    observabilityStack(cfg),
 	}

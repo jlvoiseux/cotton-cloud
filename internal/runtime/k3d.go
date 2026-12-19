@@ -2,6 +2,7 @@ package runtime
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -21,7 +22,6 @@ import (
 	conf "github.com/k3d-io/k3d/v5/pkg/config/v1alpha5"
 	k3dlog "github.com/k3d-io/k3d/v5/pkg/logger"
 	"github.com/k3d-io/k3d/v5/pkg/runtimes"
-	k3ddocker "github.com/k3d-io/k3d/v5/pkg/runtimes/docker"
 	k3d "github.com/k3d-io/k3d/v5/pkg/types"
 	"github.com/sirupsen/logrus"
 	"k8s.io/client-go/kubernetes"
@@ -44,7 +44,7 @@ type ClusterSpec struct {
 	// Volumes are mounted into the server ("volume:/path" or
 	// "/host/path:/path"); agents get theirs in NodeSpec.
 	Volumes []string
-	// APIPort is the Kubernetes API's port on the Mac; 0 picks a free one.
+	// APIPort is the Kubernetes API's port on the Mac.
 	APIPort int
 	// ServerMemory caps the server node ("2g"), "" for none. k3d gives the
 	// node a matching /proc/meminfo, so the kubelet sees the cap.
@@ -140,27 +140,58 @@ type k3dClusters struct {
 	// environment: k3d starts a shared "tools" container per cluster for
 	// each, and concurrent calls race on it.
 	nodeOps sync.Mutex
+
+	kubeMu sync.Mutex
+	kubes  map[string]cachedKube // by cluster
 }
 
-// NewClusters drives k3d through its Go library.
-func NewClusters() Clusters {
+// cachedKube is a cluster's client, valid while its endpoint and CA are.
+type cachedKube struct {
+	key    string // endpoint and CA
+	client kubernetes.Interface
+}
+
+// NewClusters drives k3d through its Go library, on docker's daemon (from
+// NewDocker).
+func NewClusters(docker Docker) (Clusters, error) {
+	d, ok := docker.(*dockerClient)
+	if !ok || d.c == nil {
+		return nil, fmt.Errorf("k3d needs a Docker client from NewDocker")
+	}
 	// k3d logs through logrus at info level; keep only its warnings.
 	k3dlog.Log().SetLevel(logrus.WarnLevel)
 	k3dlog.Log().SetOutput(io.Discard)
 	k3dlog.Log().AddHook(&slogHook{})
-	c, err := k3ddocker.GetDockerClient()
+	return &k3dClusters{rt: runtimes.Docker, docker: d.c}, nil
+}
+
+// cluster reads a k3d cluster, nil when it has no node. k3d's ClusterGet
+// reports a Docker failure as a missing cluster: list the nodes first.
+func (k *k3dClusters) cluster(ctx context.Context, name string) (*k3d.Cluster, error) {
+	nodes, err := k.rt.GetNodesByLabel(ctx, map[string]string{k3d.LabelClusterName: name})
 	if err != nil {
-		slog.Warn("docker client for node updates", "error", err)
+		return nil, fmt.Errorf("nodes of cluster %s: %w", name, err)
 	}
-	return &k3dClusters{rt: runtimes.Docker, docker: c}
+	if len(nodes) == 0 {
+		return nil, nil
+	}
+	cl, err := k3dclient.ClusterGet(ctx, k.rt, &k3d.Cluster{Name: name})
+	if errors.Is(err, k3dclient.ClusterGetNoNodesFoundError) {
+		return nil, nil // deleted in between
+	}
+	return cl, err
+}
+
+// forgetKube drops a cluster's cached client.
+func (k *k3dClusters) forgetKube(name string) {
+	k.kubeMu.Lock()
+	defer k.kubeMu.Unlock()
+	delete(k.kubes, name)
 }
 
 func (k *k3dClusters) Get(ctx context.Context, name string) (*ClusterInfo, error) {
-	cl, err := k3dclient.ClusterGet(ctx, k.rt, &k3d.Cluster{Name: name})
-	if err != nil {
-		if strings.Contains(err.Error(), "No nodes found") || strings.Contains(err.Error(), "not found") {
-			return nil, nil
-		}
+	cl, err := k.cluster(ctx, name)
+	if err != nil || cl == nil {
 		return nil, err
 	}
 	info := &ClusterInfo{Name: name, Incomplete: true}
@@ -181,18 +212,18 @@ func (k *k3dClusters) Get(ctx context.Context, name string) (*ClusterInfo, error
 		info.Endpoint = c.Server
 		info.CAData = c.CertificateAuthorityData
 	}
+	// A cluster recreated under the same name has a new CA: drop the
+	// client of the old one.
+	k.kubeMu.Lock()
+	if c, ok := k.kubes[name]; ok && c.key != info.Endpoint+string(info.CAData) {
+		delete(k.kubes, name)
+	}
+	k.kubeMu.Unlock()
 	return info, nil
 }
 
 func (k *k3dClusters) Create(ctx context.Context, spec ClusterSpec) error {
-	// k3d only writes the port into the kubeconfig when it is given one.
-	apiPort := spec.APIPort
-	if apiPort == 0 {
-		var err error
-		if apiPort, err = FreePort(); err != nil {
-			return err
-		}
-	}
+	k.forgetKube(spec.Name)
 	sc := conf.SimpleConfig{
 		TypeMeta:   cfgtypes.TypeMeta{Kind: "Simple", APIVersion: conf.ApiVersion},
 		ObjectMeta: cfgtypes.ObjectMeta{Name: spec.Name},
@@ -200,7 +231,7 @@ func (k *k3dClusters) Create(ctx context.Context, spec ClusterSpec) error {
 		Image:      spec.Image,
 		Network:    spec.Network,
 		// The API is for this Mac only.
-		ExposeAPI: conf.SimpleExposureOpts{HostIP: "127.0.0.1", HostPort: strconv.Itoa(apiPort)},
+		ExposeAPI: conf.SimpleExposureOpts{HostIP: "127.0.0.1", HostPort: strconv.Itoa(spec.APIPort)},
 		Options: conf.SimpleConfigOptions{
 			K3dOptions: conf.SimpleConfigOptionsK3d{Wait: true, Timeout: 4 * time.Minute, DisableLoadbalancer: true},
 		},
@@ -270,16 +301,15 @@ func (k *k3dClusters) Stop(ctx context.Context, name string) error {
 	if err != nil {
 		return err
 	}
+	k.forgetKube(name)
 	slog.Info("stopping k3d cluster", "cluster", name)
 	return k3dclient.ClusterStop(ctx, k.rt, cl)
 }
 
 func (k *k3dClusters) Delete(ctx context.Context, name string) error {
-	cl, err := k3dclient.ClusterGet(ctx, k.rt, &k3d.Cluster{Name: name})
-	if err != nil {
-		if strings.Contains(err.Error(), "No nodes found") || strings.Contains(err.Error(), "not found") {
-			return nil
-		}
+	k.forgetKube(name)
+	cl, err := k.cluster(ctx, name)
+	if err != nil || cl == nil {
 		return err
 	}
 	slog.Info("deleting k3d cluster", "cluster", name)
@@ -390,7 +420,7 @@ func (k *k3dClusters) AddNode(ctx context.Context, cluster string, spec NodeSpec
 
 // setCPUs sets a node container's CPU quota: k3d has no flag for it.
 func (k *k3dClusters) setCPUs(ctx context.Context, ctr string, cpus float64) error {
-	if cpus <= 0 || k.docker == nil {
+	if cpus <= 0 {
 		return nil
 	}
 	_, err := k.docker.ContainerUpdate(ctx, ctr, container.UpdateConfig{Resources: container.Resources{NanoCPUs: int64(cpus * 1e9)}})
@@ -419,11 +449,14 @@ func (k *k3dClusters) StartNode(ctx context.Context, name string) error {
 }
 
 func (k *k3dClusters) DeleteNode(ctx context.Context, name string) error {
+	// k3d's NodeGet reports a Docker failure and a missing node alike.
+	if _, err := k.docker.ContainerInspect(ctx, name); client.IsErrNotFound(err) {
+		return nil
+	} else if err != nil {
+		return fmt.Errorf("inspect node %s: %w", name, err)
+	}
 	n, err := k3dclient.NodeGet(ctx, k.rt, &k3d.Node{Name: name})
 	if err != nil {
-		if strings.Contains(err.Error(), "not found") || strings.Contains(err.Error(), "No such") {
-			return nil
-		}
 		return err
 	}
 	k.nodeOps.Lock()
@@ -448,10 +481,22 @@ func (k *k3dClusters) Nodes(ctx context.Context, cluster string, labels map[stri
 	return out, nil
 }
 
+// Kube caches a client per cluster: reading the kubeconfig runs a Docker
+// exec. Create, Stop and Delete drop it, and so does Get when the cluster's
+// endpoint or CA changed.
 func (k *k3dClusters) Kube(ctx context.Context, cluster string) (kubernetes.Interface, error) {
-	cl, err := k3dclient.ClusterGet(ctx, k.rt, &k3d.Cluster{Name: cluster})
+	k.kubeMu.Lock()
+	c, ok := k.kubes[cluster]
+	k.kubeMu.Unlock()
+	if ok {
+		return c.client, nil
+	}
+	cl, err := k.cluster(ctx, cluster)
 	if err != nil {
 		return nil, err
+	}
+	if cl == nil {
+		return nil, fmt.Errorf("cluster %s does not exist", cluster)
 	}
 	kc, err := k3dclient.KubeconfigGet(ctx, k.rt, cl)
 	if err != nil {
@@ -462,7 +507,21 @@ func (k *k3dClusters) Kube(ctx context.Context, cluster string) (kubernetes.Inte
 		return nil, err
 	}
 	rc.Timeout = 30 * time.Second
-	return kubernetes.NewForConfig(rc)
+	client, err := kubernetes.NewForConfig(rc)
+	if err != nil {
+		return nil, err
+	}
+	key := ""
+	for _, c := range kc.Clusters {
+		key = c.Server + string(c.CertificateAuthorityData)
+	}
+	k.kubeMu.Lock()
+	defer k.kubeMu.Unlock()
+	if k.kubes == nil {
+		k.kubes = map[string]cachedKube{}
+	}
+	k.kubes[cluster] = cachedKube{key: key, client: client}
+	return client, nil
 }
 
 // FreePort is a TCP port free on the Mac's loopback right now. Publish a
