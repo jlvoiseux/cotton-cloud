@@ -79,6 +79,9 @@ type Container struct {
 	Name     string
 	Running  bool
 	Networks map[string]string // network name -> IP
+	// Aliases are the container's DNS names on each network, as given
+	// (Docker's own names, such as the short ID, left out).
+	Aliases map[string][]string
 	Ports    map[string]int    // "5432/tcp" -> host port
 	Labels   map[string]string
 }
@@ -317,12 +320,18 @@ func (d *dockerClient) InspectContainer(ctx context.Context, name string) (*Cont
 		Name:     strings.TrimPrefix(info.Name, "/"),
 		Running:  info.State != nil && info.State.Running,
 		Networks: map[string]string{},
+		Aliases:  map[string][]string{},
 		Ports:    map[string]int{},
 		Labels:   info.Config.Labels,
 	}
 	if info.NetworkSettings != nil {
 		for name, ep := range info.NetworkSettings.Networks {
 			c.Networks[name] = ep.IPAddress
+			for _, a := range ep.Aliases {
+				if a != c.Name && (info.Config == nil || a != info.Config.Hostname) && !strings.HasPrefix(info.ID, a) {
+					c.Aliases[name] = append(c.Aliases[name], a)
+				}
+			}
 		}
 		for port, bindings := range info.NetworkSettings.Ports {
 			for _, b := range bindings {

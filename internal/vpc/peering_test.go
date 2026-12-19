@@ -66,3 +66,25 @@ func TestPeering(t *testing.T) {
 		t.Error("still attached after delete")
 	}
 }
+
+func TestPeeringKeepsAliases(t *testing.T) {
+	ctx := context.Background()
+	d := runtime.NewFakeDocker()
+	for _, n := range []string{"t-vpc-tools", "t-vpc-dev"} {
+		d.EnsureNetwork(ctx, n, nil)
+	}
+	d.EnsureContainer(ctx, runtime.ContainerSpec{Name: "t-docdb-tools-docdb", Network: "t-vpc-tools",
+		Aliases: []string{"tools-docdb.docdb.cotton.internal"}})
+	// Attached by an earlier version, without its DNS name.
+	d.Connect(ctx, "t-vpc-dev", "t-docdb-tools-docdb", nil)
+	r := &PeeringReconciler{Instance: "t", Docker: d, Regional: &regional.Set{Instance: "t"}}
+	spec := model.VPCPeeringSpec{RequesterVPC: "vpc-tools", AccepterVPC: "vpc-dev", State: "active"}
+	prior := model.VPCPeeringStatus{Attached: []string{"t-docdb-tools-docdb"}}
+	if _, err := r.Reconcile(ctx, peering(t, spec, prior)); err != nil {
+		t.Fatal(err)
+	}
+	got := d.Container("t-docdb-tools-docdb").Networks["t-vpc-dev"]
+	if len(got) != 1 || got[0] != "tools-docdb.docdb.cotton.internal" {
+		t.Errorf("aliases on the accepter network = %v", got)
+	}
+}

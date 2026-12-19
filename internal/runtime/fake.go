@@ -143,9 +143,12 @@ func (f *FakeDocker) inspect(name string) *Container {
 	if !ok {
 		return nil
 	}
-	out := &Container{Name: name, Running: c.Running, Networks: map[string]string{}, Ports: map[string]int{}, Labels: c.Spec.Labels}
-	for n := range c.Networks {
+	out := &Container{Name: name, Running: c.Running, Networks: map[string]string{}, Aliases: map[string][]string{}, Ports: map[string]int{}, Labels: c.Spec.Labels}
+	for n, aliases := range c.Networks {
 		out.Networks[n] = "172.18.0.2"
+		if len(aliases) > 0 {
+			out.Aliases[n] = append([]string(nil), aliases...)
+		}
 	}
 	for k, v := range c.Ports {
 		out.Ports[k] = v

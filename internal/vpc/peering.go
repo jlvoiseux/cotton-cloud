@@ -64,7 +64,23 @@ func (r *PeeringReconciler) Reconcile(ctx context.Context, o *store.Object) (rec
 		if slices.Contains(present, c) && !slices.Contains(status.Attached, c) {
 			continue // a member of both VPCs on its own
 		}
-		if err := r.Docker.Connect(ctx, to, c, nil); err != nil {
+		// The container keeps its DNS names (a database's endpoint, say)
+		// on the accepter network.
+		info, err := r.Docker.InspectContainer(ctx, c)
+		if err != nil {
+			return reconcile.Outcome{Status: status}, err
+		}
+		if info == nil {
+			continue // gone since the listing
+		}
+		aliases := info.Aliases[from]
+		if _, on := info.Networks[to]; on && !containsAll(info.Aliases[to], aliases) {
+			// Attached without them (by an earlier version): attach again.
+			if err := r.Docker.Disconnect(ctx, to, c); err != nil {
+				return reconcile.Outcome{Status: status}, err
+			}
+		}
+		if err := r.Docker.Connect(ctx, to, c, aliases); err != nil {
 			return reconcile.Outcome{Status: status}, fmt.Errorf("attach %s to %s: %w", c, spec.AccepterVPC, err)
 		}
 		attached = append(attached, c)
@@ -93,4 +109,13 @@ func (r *PeeringReconciler) Finalize(ctx context.Context, o *store.Object) error
 		}
 	}
 	return nil
+}
+
+func containsAll(have, want []string) bool {
+	for _, w := range want {
+		if !slices.Contains(have, w) {
+			return false
+		}
+	}
+	return true
 }
