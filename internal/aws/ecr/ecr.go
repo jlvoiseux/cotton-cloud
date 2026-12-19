@@ -53,9 +53,6 @@ func New(id aws.Identity, st *store.Store, reg *registry.Client, host func() str
 		"PutLifecyclePolicy":            s.putLifecyclePolicy,
 		"GetLifecyclePolicy":            s.getLifecyclePolicy,
 		"DeleteLifecyclePolicy":         s.deleteLifecyclePolicy,
-		"SetRepositoryPolicy":           s.setRepositoryPolicy,
-		"GetRepositoryPolicy":           s.getRepositoryPolicy,
-		"DeleteRepositoryPolicy":        s.deleteRepositoryPolicy,
 		"DescribeImages":                s.describeImages,
 		"ListImages":                    s.listImages,
 		"BatchDeleteImage":              s.batchDeleteImage,
@@ -127,21 +124,20 @@ func (s *service) createRepository(ctx context.Context, p aws.Params) (any, erro
 		spec.ImageTagMutability = v
 	}
 	if len(p.List("imageTagMutabilityExclusionFilters")) > 0 {
-		return nil, &apierr.NotImplementedError{Service: "ecr", Operation: "CreateRepository with imageTagMutabilityExclusionFilters"}
+		return nil, aws.NotImplemented("ecr", "CreateRepository with imageTagMutabilityExclusionFilters")
 	}
 	if e := p.Map("encryptionConfiguration"); e.String("encryptionType") != "" {
 		spec.EncryptionType = e.String("encryptionType")
 		spec.KMSKey = e.String("kmsKey")
 	}
-	if _, err := s.store.Create(model.KindECRRepository, name, "", spec, p.Tags("tags")); err != nil {
-		var ae *apierr.AlreadyExistsError
-		if errors.As(err, &ae) {
+	o, err := s.store.Create(model.KindECRRepository, name, "", spec, p.Tags("tags"))
+	if err != nil {
+		if apierr.IsAlreadyExists(err) {
 			return nil, ecrError("RepositoryAlreadyExistsException",
 				fmt.Sprintf("The repository with name '%s' already exists in the registry with id '%s'", name, s.id.AccountID))
 		}
 		return nil, err
 	}
-	o, _ := s.store.Get(model.KindECRRepository, name)
 	repo, err := s.repository(o)
 	if err != nil {
 		return nil, err
@@ -182,16 +178,26 @@ func (s *service) deleteRepository(ctx context.Context, p aws.Params) (any, erro
 	if err != nil {
 		return nil, err
 	}
+	force := p.Bool("force", false)
 	images, err := s.registry.Images(ctx, o.ID)
-	if err != nil {
-		return nil, err
-	}
-	if len(images) > 0 && !p.Bool("force", false) {
+	switch {
+	case errors.Is(err, registry.ErrUnavailable) && force:
+		// Its images stay in the registry's storage: a later push to
+		// a repository of that name sees them.
+		images = nil
+	case err != nil:
+		return nil, s.registryError(err)
+	case len(images) > 0 && !force:
 		return nil, ecrError("RepositoryNotEmptyException",
 			fmt.Sprintf("The repository with name '%s' in registry with id '%s' cannot be deleted because it still contains images", o.ID, s.id.AccountID))
 	}
 	for _, img := range images {
 		if err := s.registry.Delete(ctx, o.ID, img.Digest); err != nil {
+			return nil, err
+		}
+	}
+	if force {
+		if err := retention.MarkGCPending(s.store); err != nil {
 			return nil, err
 		}
 	}
@@ -203,6 +209,15 @@ func (s *service) deleteRepository(ctx context.Context, p aws.Params) (any, erro
 		return nil, err
 	}
 	return map[string]any{"repository": repo}, nil
+}
+
+// registryError reports a registry that is not running as ECR does a
+// transient failure.
+func (s *service) registryError(err error) error {
+	if errors.Is(err, registry.ErrUnavailable) {
+		return ecrError("ServerException", "the registry is not running yet; retry")
+	}
+	return err
 }
 
 func (s *service) update(p aws.Params, change func(*model.ECRRepositorySpec)) (*store.Object, model.ECRRepositorySpec, error) {
@@ -294,7 +309,7 @@ func (s *service) getAuthorizationToken(ctx context.Context, p aws.Params) (any,
 	}}}, nil
 }
 
-// --- policies: kept, not enforced ---
+// --- lifecycle policies, applied by internal/retention ---
 
 func (s *service) putLifecyclePolicy(ctx context.Context, p aws.Params) (any, error) {
 	text, err := p.Required("lifecyclePolicyText")
@@ -320,8 +335,7 @@ func (s *service) getLifecyclePolicy(ctx context.Context, p aws.Params) (any, er
 		return nil, ecrError("LifecyclePolicyNotFoundException",
 			fmt.Sprintf("Lifecycle policy does not exist for the repository with name '%s' in the registry with id '%s'", o.ID, s.id.AccountID))
 	}
-	return map[string]any{"registryId": s.id.AccountID, "repositoryName": o.ID, "lifecyclePolicyText": spec.LifecyclePolicy,
-		"lastEvaluatedAt": spec.CreatedAt}, nil
+	return map[string]any{"registryId": s.id.AccountID, "repositoryName": o.ID, "lifecyclePolicyText": spec.LifecyclePolicy}, nil
 }
 
 func (s *service) deleteLifecyclePolicy(ctx context.Context, p aws.Params) (any, error) {
@@ -330,41 +344,6 @@ func (s *service) deleteLifecyclePolicy(ctx context.Context, p aws.Params) (any,
 		return nil, err
 	}
 	if _, _, err := s.update(p, func(spec *model.ECRRepositorySpec) { spec.LifecyclePolicy = "" }); err != nil {
-		return nil, err
-	}
-	return out, nil
-}
-
-func (s *service) setRepositoryPolicy(ctx context.Context, p aws.Params) (any, error) {
-	text, err := p.Required("policyText")
-	if err != nil {
-		return nil, err
-	}
-	o, _, err := s.update(p, func(spec *model.ECRRepositorySpec) { spec.RepositoryPolicy = text })
-	if err != nil {
-		return nil, err
-	}
-	return map[string]any{"registryId": s.id.AccountID, "repositoryName": o.ID, "policyText": text}, nil
-}
-
-func (s *service) getRepositoryPolicy(ctx context.Context, p aws.Params) (any, error) {
-	o, spec, err := s.get(p)
-	if err != nil {
-		return nil, err
-	}
-	if spec.RepositoryPolicy == "" {
-		return nil, ecrError("RepositoryPolicyNotFoundException",
-			fmt.Sprintf("Repository policy does not exist for the repository with name '%s' in the registry with id '%s'", o.ID, s.id.AccountID))
-	}
-	return map[string]any{"registryId": s.id.AccountID, "repositoryName": o.ID, "policyText": spec.RepositoryPolicy}, nil
-}
-
-func (s *service) deleteRepositoryPolicy(ctx context.Context, p aws.Params) (any, error) {
-	out, err := s.getRepositoryPolicy(ctx, p)
-	if err != nil {
-		return nil, err
-	}
-	if _, _, err := s.update(p, func(spec *model.ECRRepositorySpec) { spec.RepositoryPolicy = "" }); err != nil {
 		return nil, err
 	}
 	return out, nil
@@ -437,7 +416,7 @@ func (s *service) describeImages(ctx context.Context, p aws.Params) (any, error)
 	}
 	byDigest, digests, err := s.imagesByDigest(ctx, o.ID)
 	if err != nil {
-		return nil, err
+		return nil, s.registryError(err)
 	}
 	sel, failures := selected(p, byDigest, digests)
 	if len(failures) > 0 {
@@ -471,7 +450,7 @@ func (s *service) listImages(ctx context.Context, p aws.Params) (any, error) {
 	}
 	images, err := s.registry.Images(ctx, o.ID)
 	if err != nil {
-		return nil, err
+		return nil, s.registryError(err)
 	}
 	ids := []map[string]string{}
 	for _, img := range images {
@@ -487,7 +466,7 @@ func (s *service) batchDeleteImage(ctx context.Context, p aws.Params) (any, erro
 	}
 	byDigest, digests, err := s.imagesByDigest(ctx, o.ID)
 	if err != nil {
-		return nil, err
+		return nil, s.registryError(err)
 	}
 	sel, failures := selected(p, byDigest, digests)
 	// The registry deletes manifests, not tags: deleting one tag of an
@@ -499,6 +478,11 @@ func (s *service) batchDeleteImage(ctx context.Context, p aws.Params) (any, erro
 		}
 		for _, img := range byDigest[d] {
 			deleted = append(deleted, map[string]string{"imageDigest": d, "imageTag": img.Tag})
+		}
+	}
+	if len(deleted) > 0 {
+		if err := retention.MarkGCPending(s.store); err != nil {
+			return nil, err
 		}
 	}
 	if failures == nil {

@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"net/http"
 	"sort"
+	"sync"
 	"time"
 
 	"github.com/jlvoiseux/cotton_cloud/internal/reconcile"
@@ -61,6 +62,31 @@ type spec struct {
 type Set struct {
 	Instance string
 	Services map[string]Service
+
+	mu    sync.Mutex
+	locks map[string]*sync.Mutex // held by a pass on a service, or a pause
+}
+
+func (s *Set) lock(service string) *sync.Mutex {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.locks == nil {
+		s.locks = map[string]*sync.Mutex{}
+	}
+	if s.locks[service] == nil {
+		s.locks[service] = &sync.Mutex{}
+	}
+	return s.locks[service]
+}
+
+// Pause keeps the reconciler off a service's container until resume is
+// called, for work that needs it stopped (the registry's garbage
+// collection): it waits for a pass in progress, and later passes leave
+// the container as it is.
+func (s *Set) Pause(service string) (resume func()) {
+	l := s.lock(service)
+	l.Lock()
+	return l.Unlock
 }
 
 // NetworkName is the network the regional containers are created on.
@@ -129,6 +155,12 @@ func (r *Reconciler) Reconcile(ctx context.Context, o *store.Object) (reconcile.
 	if !ok {
 		return reconcile.Outcome{}, fmt.Errorf("regional service %q is not configured", o.ID)
 	}
+	l := r.Set.lock(o.ID)
+	if !l.TryLock() {
+		// Paused: down on purpose for now.
+		return reconcile.Outcome{Phase: store.PhasePending, RequeueAfter: reconcile.DefaultPoll}, nil
+	}
+	defer l.Unlock()
 	if err := r.Docker.EnsureNetwork(ctx, r.Set.NetworkName(), runtime.ManagedLabels(r.Set.Instance, Kind, "network")); err != nil {
 		return reconcile.Outcome{}, err
 	}

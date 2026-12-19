@@ -17,13 +17,15 @@ import (
 	"github.com/jlvoiseux/cotton_cloud/internal/aws/ecr"
 	"github.com/jlvoiseux/cotton_cloud/internal/awstest"
 	"github.com/jlvoiseux/cotton_cloud/internal/registry"
+	"github.com/jlvoiseux/cotton_cloud/internal/registry/registrytest"
+	"github.com/jlvoiseux/cotton_cloud/internal/retention"
 	"github.com/jlvoiseux/cotton_cloud/internal/store"
 )
 
-func setup(t *testing.T) (*sdkecr.Client, *registry.Fake) {
+func setup(t *testing.T) (*sdkecr.Client, *registrytest.Fake) {
 	st, _ := store.Open(":memory:")
 	t.Cleanup(func() { st.Close() })
-	fake := registry.NewFake()
+	fake := registrytest.NewFake()
 	regSrv := httptest.NewServer(fake)
 	t.Cleanup(regSrv.Close)
 	id := aws.Identity{AccountID: "123456789012", Region: "us-east-1", Partition: "aws"}
@@ -148,5 +150,43 @@ func TestImages(t *testing.T) {
 	}
 	if tags := fake.Tags("app"); len(tags) != 0 {
 		t.Errorf("force delete left tags %v in the registry", tags)
+	}
+}
+
+// Deleting images leaves their blobs for the registry's garbage
+// collection; a forced delete goes on while the registry is down.
+func TestDeleteMarksGC(t *testing.T) {
+	st, _ := store.Open(":memory:")
+	defer st.Close()
+	fake := registrytest.NewFake()
+	regSrv := httptest.NewServer(fake)
+	defer regSrv.Close()
+	endpoint := regSrv.URL
+	f := aws.NewFacade()
+	f.AddJSON(ecr.New(aws.Identity{AccountID: "123456789012", Region: "us-east-1", Partition: "aws"}, st,
+		registry.New(func() string { return endpoint }), func() string { return "127.0.0.1:4568" }))
+	srv := httptest.NewServer(f)
+	defer srv.Close()
+	c := sdkecr.NewFromConfig(awstest.Config(t, srv), func(o *sdkecr.Options) { o.RetryMaxAttempts = 1 })
+	ctx := context.Background()
+	pending := func() bool { _, err := st.Get(retention.KindGCPending, "registry"); return err == nil }
+
+	c.CreateRepository(ctx, &sdkecr.CreateRepositoryInput{RepositoryName: sdkaws.String("app")})
+	fake.Push("app", "v1", "sha256:aaa")
+	if _, err := c.BatchDeleteImage(ctx, &sdkecr.BatchDeleteImageInput{RepositoryName: sdkaws.String("app"),
+		ImageIds: []types.ImageIdentifier{{ImageTag: sdkaws.String("v1")}}}); err != nil || !pending() {
+		t.Fatalf("batch delete: %v, pending %v", err, pending())
+	}
+	st.Remove(retention.KindGCPending, "registry")
+
+	endpoint = ""
+	if d, err := c.DescribeRepositories(ctx, &sdkecr.DescribeRepositoriesInput{}); err != nil || len(d.Repositories) != 1 {
+		t.Errorf("describe while the registry is down: %+v, %v", d, err)
+	}
+	if _, err := c.DeleteRepository(ctx, &sdkecr.DeleteRepositoryInput{RepositoryName: sdkaws.String("app")}); code(err) != "ServerException" {
+		t.Errorf("unforced delete while down: %v", err)
+	}
+	if _, err := c.DeleteRepository(ctx, &sdkecr.DeleteRepositoryInput{RepositoryName: sdkaws.String("app"), Force: true}); err != nil || !pending() {
+		t.Errorf("forced delete while down: %v, pending %v", err, pending())
 	}
 }

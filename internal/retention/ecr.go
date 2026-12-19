@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jlvoiseux/cotton_cloud/internal/apierr"
 	"github.com/jlvoiseux/cotton_cloud/internal/model"
 	"github.com/jlvoiseux/cotton_cloud/internal/registry"
 	"github.com/jlvoiseux/cotton_cloud/internal/store"
@@ -84,6 +85,34 @@ type Image struct {
 	Digest   string
 	Tags     []string
 	PushedAt time.Time
+	// Created is when it was built, if known: it orders images first seen
+	// together (pushed between two passes, or found at startup).
+	Created time.Time
+}
+
+// newestFirst orders images by push time, then build time, then
+// highest tag and digest, so that ties expire the same images every time.
+func newestFirst(images []Image) {
+	sort.SliceStable(images, func(i, j int) bool {
+		a, b := images[i], images[j]
+		switch {
+		case !a.PushedAt.Equal(b.PushedAt):
+			return a.PushedAt.After(b.PushedAt)
+		case !a.Created.Equal(b.Created):
+			return a.Created.After(b.Created)
+		case maxTag(a.Tags) != maxTag(b.Tags):
+			return maxTag(a.Tags) > maxTag(b.Tags)
+		}
+		return a.Digest > b.Digest
+	})
+}
+
+func maxTag(tags []string) string {
+	m := ""
+	for _, t := range tags {
+		m = max(m, t)
+	}
+	return m
 }
 
 func (r Rule) selects(img Image) bool {
@@ -122,7 +151,8 @@ func anyTag(tags []string, f func(string) bool) bool {
 
 // Evaluate returns the digests a policy expires. Each image belongs to the
 // first rule, by priority, that selects it, whether that rule expires it
-// or keeps it.
+// or keeps it. An image first seen now (pushed at now) whose order is
+// not known (no build time) is not counted out: it waits a pass.
 func Evaluate(p Policy, images []Image, now time.Time) []string {
 	claimed := map[string]bool{}
 	var expired []string
@@ -134,11 +164,11 @@ func Evaluate(p Policy, images []Image, now time.Time) []string {
 				claimed[img.Digest] = true
 			}
 		}
-		sort.Slice(sel, func(i, j int) bool { return sel[i].PushedAt.After(sel[j].PushedAt) })
+		newestFirst(sel)
 		for i, img := range sel {
 			switch r.Selection.CountType {
 			case "imageCountMoreThan":
-				if i >= r.Selection.CountNumber {
+				if i >= r.Selection.CountNumber && !(img.PushedAt.Equal(now) && img.Created.IsZero()) {
 					expired = append(expired, img.Digest)
 				}
 			case "sinceImagePushed":
@@ -157,29 +187,41 @@ func Evaluate(p Policy, images []Image, now time.Time) []string {
 // are recorded when an image is first seen.
 type ECRStatus struct {
 	Images map[string]ECRImage `json:"images"` // by digest
-	// LastEvaluatedAt is when the lifecycle policy last ran.
-	LastEvaluatedAt time.Time `json:"lastEvaluatedAt,omitzero"`
 }
 
 type ECRImage struct {
 	Tags     []string  `json:"tags"`
 	PushedAt time.Time `json:"pushedAt"`
-	Size     int64     `json:"size"`
+	Created  time.Time `json:"created,omitzero"`
 }
+
+// KindGCPending is a record that the registry holds the blobs of deleted
+// images, until its garbage collection runs. A record survives restarts.
+const KindGCPending = "registry-gc-pending"
+
+// MarkGCPending records that images were deleted.
+func MarkGCPending(st *store.Store) error {
+	_, err := st.Create(KindGCPending, "registry", "", struct{}{}, nil)
+	if apierr.IsAlreadyExists(err) {
+		return nil
+	}
+	return err
+}
+
+// gcInterval bounds how often GC runs: it stops the registry for a few
+// seconds. Each failure in a row doubles it, up to a day.
+const gcInterval = time.Hour
 
 // ECR applies lifecycle policies and collects the registry's garbage.
 type ECR struct {
 	Store    *store.Store
 	Registry *registry.Client
 	// GC runs the registry's garbage collection; nil skips it.
-	GC func(ctx context.Context) error
-	// GCInterval bounds how often GC runs (default 1 hour): it stops the
-	// registry for a few seconds.
-	GCInterval time.Duration
-	Now        func() time.Time
+	GC  func(ctx context.Context) error
+	Now func() time.Time
 
-	lastGC    time.Time
-	gcPending bool
+	lastGC     time.Time
+	gcFailures int
 }
 
 // Run applies every repository's policy once. It returns the digests
@@ -205,20 +247,34 @@ func (e *ECR) Run(ctx context.Context) (map[string][]string, error) {
 		}
 		if len(expired) > 0 {
 			out[repo.ID] = expired
-			e.gcPending = true
+			if err := MarkGCPending(e.Store); err != nil {
+				return out, err
+			}
 		}
 	}
-	interval := e.GCInterval
-	if interval == 0 {
-		interval = time.Hour
+	return out, e.collect(ctx, now)
+}
+
+// collect runs the registry's garbage collection if images were deleted
+// and it has not run (or failed) recently.
+func (e *ECR) collect(ctx context.Context, now time.Time) error {
+	if e.GC == nil {
+		return nil
 	}
-	if e.gcPending && e.GC != nil && now.Sub(e.lastGC) >= interval {
-		if err := e.GC(ctx); err != nil {
-			return out, fmt.Errorf("registry garbage collection: %w", err)
-		}
-		e.lastGC, e.gcPending = now, false
+	if _, err := e.Store.Get(KindGCPending, "registry"); err != nil {
+		return nil
 	}
-	return out, nil
+	wait := min(gcInterval<<min(e.gcFailures, 5), 24*time.Hour)
+	if !e.lastGC.IsZero() && now.Sub(e.lastGC) < wait {
+		return nil
+	}
+	e.lastGC = now
+	if err := e.GC(ctx); err != nil {
+		e.gcFailures++
+		return fmt.Errorf("registry garbage collection: %w", err)
+	}
+	e.gcFailures = 0
+	return e.Store.Remove(KindGCPending, "registry")
 }
 
 func (e *ECR) repository(ctx context.Context, repo *store.Object, now time.Time) ([]string, error) {
@@ -235,7 +291,6 @@ func (e *ECR) repository(ctx context.Context, repo *store.Object, now time.Time)
 	for _, img := range tagged {
 		c := current[img.Digest]
 		c.Tags = append(c.Tags, img.Tag)
-		c.Size = img.Size
 		current[img.Digest] = c
 	}
 	// Digests seen before and no longer tagged are untagged images, if the
@@ -249,13 +304,17 @@ func (e *ECR) repository(ctx context.Context, repo *store.Object, now time.Time)
 			return nil, err
 		}
 		if img != nil {
-			current[d] = ECRImage{Size: img.Size}
+			current[d] = ECRImage{}
 		}
 	}
 	for d, img := range current {
-		img.PushedAt = now
 		if prev, ok := status.Images[d]; ok {
-			img.PushedAt = prev.PushedAt
+			img.PushedAt, img.Created = prev.PushedAt, prev.Created
+		} else {
+			img.PushedAt = now
+			if img.Created, err = e.Registry.Created(ctx, repo.ID, d); err != nil {
+				return nil, err
+			}
 		}
 		sort.Strings(img.Tags)
 		current[d] = img
@@ -272,7 +331,7 @@ func (e *ECR) repository(ctx context.Context, repo *store.Object, now time.Time)
 		}
 		var images []Image
 		for d, img := range current {
-			images = append(images, Image{Digest: d, Tags: img.Tags, PushedAt: img.PushedAt})
+			images = append(images, Image{Digest: d, Tags: img.Tags, PushedAt: img.PushedAt, Created: img.Created})
 		}
 		for _, d := range Evaluate(p, images, now) {
 			if err := e.Registry.Delete(ctx, repo.ID, d); err != nil {
@@ -281,7 +340,6 @@ func (e *ECR) repository(ctx context.Context, repo *store.Object, now time.Time)
 			delete(status.Images, d)
 			expired = append(expired, d)
 		}
-		status.LastEvaluatedAt = now
 		if len(expired) > 0 {
 			e.Store.Record(repo.Kind, repo.ID, store.EventNormal, "ImagesExpired",
 				fmt.Sprintf("lifecycle policy expired %d image(s)", len(expired)))

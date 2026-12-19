@@ -102,3 +102,28 @@ func TestReconcilePublishesExtraPorts(t *testing.T) {
 		t.Errorf("filer endpoint = %q, want %q", got, want)
 	}
 }
+
+// A paused service's container is left stopped until it resumes.
+func TestPause(t *testing.T) {
+	st, _ := store.Open(":memory:")
+	defer st.Close()
+	set := testSet()
+	set.Ensure(st)
+	d := runtime.NewFakeDocker()
+	r := &Reconciler{Set: set, Docker: d}
+	o, _ := st.Get(Kind, "s3")
+	r.Reconcile(context.Background(), o)
+
+	resume := set.Pause("s3")
+	d.Stop("t-s3")
+	if out, err := r.Reconcile(context.Background(), o); err != nil || out.Phase != store.PhasePending || out.RequeueAfter == 0 {
+		t.Errorf("paused pass: %+v, %v", out, err)
+	}
+	if d.Container("t-s3").Running {
+		t.Fatal("paused container started")
+	}
+	resume()
+	if _, err := r.Reconcile(context.Background(), o); err != nil || !d.Container("t-s3").Running {
+		t.Errorf("resumed: running %v, %v", d.Container("t-s3").Running, err)
+	}
+}

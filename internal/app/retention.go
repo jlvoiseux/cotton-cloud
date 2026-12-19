@@ -51,6 +51,8 @@ func (a *App) runRetention(ctx context.Context) {
 func (a *App) registryGC(ctx context.Context) error {
 	name := a.Regional.ContainerName("ecr")
 	svc := a.Regional.Services["ecr"]
+	// The regional reconciler would start the registry again mid-way.
+	defer a.Regional.Pause("ecr")()
 	if err := a.Docker.StopContainer(ctx, name); err != nil {
 		return fmt.Errorf("stop registry: %w", err)
 	}
@@ -62,7 +64,8 @@ func (a *App) registryGC(ctx context.Context) error {
 		Mounts: svc.Mounts,
 		Labels: map[string]string{"cotton.cloud/instance": a.Config.Instance},
 	})
-	startErr := a.Docker.StartContainer(ctx, name)
+	// Started again even if ctx is cancelled (Cotton Cloud stopping).
+	startErr := a.Docker.StartContainer(context.WithoutCancel(ctx), name)
 	if err != nil {
 		return fmt.Errorf("garbage-collect: %w", err)
 	}

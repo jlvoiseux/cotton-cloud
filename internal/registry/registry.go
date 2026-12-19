@@ -134,6 +134,36 @@ func (c *Client) Image(ctx context.Context, repo, ref string) (*Image, error) {
 	return img, nil
 }
 
+// Created is when an image was built: its config's "created" time. Zero
+// for an index (multi-platform image) or a config without one.
+func (c *Client) Created(ctx context.Context, repo, digest string) (time.Time, error) {
+	var m struct {
+		Config struct {
+			Digest string `json:"digest"`
+		} `json:"config"`
+	}
+	if err := c.getJSON(ctx, "/v2/"+repo+"/manifests/"+digest, &m); err != nil || m.Config.Digest == "" {
+		return time.Time{}, err
+	}
+	var cfg struct {
+		Created time.Time `json:"created"`
+	}
+	err := c.getJSON(ctx, "/v2/"+repo+"/blobs/"+m.Config.Digest, &cfg)
+	return cfg.Created, err
+}
+
+func (c *Client) getJSON(ctx context.Context, path string, v any) error {
+	resp, err := c.do(ctx, http.MethodGet, path)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("registry: GET %s: %s", path, resp.Status)
+	}
+	return json.NewDecoder(resp.Body).Decode(v)
+}
+
 // Delete removes a manifest by digest (and so every tag pointing at it).
 // Blobs stay until the registry's garbage collection runs.
 func (c *Client) Delete(ctx context.Context, repo, digest string) error {
