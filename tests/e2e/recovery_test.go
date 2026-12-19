@@ -20,14 +20,14 @@ import (
 	"github.com/jlvoiseux/cotton-cloud/internal/server"
 )
 
-// The break-it exercises: Cotton Cloud killed in the middle of an apply, a
+// Recovery: Cotton Cloud killed in the middle of an apply, a
 // node container deleted, a database container stopped, and every
 // container of the instance stopped at once (what restarting Docker does).
 // Each time the platform comes back on its own and Tofu sees no drift.
-func TestBreakIt(t *testing.T) {
+func TestRecovery(t *testing.T) {
 	h := start(t)
 	ctx := context.Background()
-	dir := h.copyStack("tests/e2e/testdata/breakit")
+	dir := h.copyStack("tests/e2e/testdata/recovery")
 	h.tofu(dir, "init")
 
 	// Kill Cotton Cloud while the cluster is being created, start it again,
@@ -122,13 +122,13 @@ func TestBreakIt(t *testing.T) {
 	h.requireSystemPods(ctx, kube)
 
 	// The environment stopped and started again, as cotton stop does.
-	h.setEnvironment("breakit", "stop")
+	h.setEnvironment("recovery", "stop")
 	h.waitFor("environment containers stopped", 3*time.Minute, func() bool {
 		out, err := exec.Command("docker", "ps", "-q", "--filter", "name="+instance+"-e2e").Output()
 		return err == nil && len(strings.TrimSpace(string(out))) == 0 && !postgresAnswers(db)
 	})
 	h.requireNoChanges(dir)
-	h.setEnvironment("breakit", "start")
+	h.setEnvironment("recovery", "start")
 	h.waitFor("database answering after start", 5*time.Minute, func() bool { return postgresAnswers(db) })
 	h.waitFor("cluster API back after start", 5*time.Minute, func() bool {
 		kube, err = h.app.Clusters.Kube(ctx, model.K3dClusterName(instance, "e2e"))

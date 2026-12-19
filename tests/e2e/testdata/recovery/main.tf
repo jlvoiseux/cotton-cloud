@@ -1,4 +1,4 @@
-# Break-it exercises: a cluster with two node groups and a database.
+# Recovery tests: a cluster with two node groups and a database.
 terraform {
   required_providers {
     aws = {
@@ -11,7 +11,7 @@ terraform {
 provider "aws" {
   region = "us-east-1"
   default_tags {
-    tags = { env = "breakit" }
+    tags = { env = "recovery" }
   }
 }
 

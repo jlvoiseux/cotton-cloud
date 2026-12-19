@@ -118,7 +118,7 @@ go test -tags e2e -timeout 60m ./tests/e2e  # OpenTofu against a real instance
 
 The end-to-end tests run a separate instance (`cottone2e`) next to yours. `TestPlatform`
 applies the whole platform stack, plays with an Agones game server over UDP, restarts
-Cotton Cloud and destroys everything; `TestBreakIt` kills Cotton Cloud mid-apply,
+Cotton Cloud and destroys everything; `TestRecovery` kills Cotton Cloud mid-apply,
 deletes a node, stops a database, stops every container, then stops and starts the
 environment.
 
