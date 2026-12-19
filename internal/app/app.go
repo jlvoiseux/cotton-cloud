@@ -51,8 +51,8 @@ type App struct {
 	Regional *regional.Set
 	Stack    *observability.Stack
 
-	Usage    *usage.Sampler
-	Orphans  *usage.Orphans
+	Usage   *usage.Sampler
+	Orphans *usage.Orphans
 
 	clusterReconciler *eks.ClusterReconciler
 	// VM is the Docker VM's capacity, read at startup.

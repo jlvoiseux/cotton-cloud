@@ -141,12 +141,12 @@ func (r *ClusterReconciler) create(ctx context.Context, cluster, name string, sp
 		args = append(args, "--service-cidr="+spec.ServiceIPv4CIDR, "--cluster-dns="+dns)
 	}
 	cs := runtime.ClusterSpec{
-		Name:       name,
-		Image:      image,
-		Network:    model.VPCNetworkName(r.Instance, spec.VPCID),
-		Labels:     runtime.ManagedLabels(r.Instance, model.KindEKSCluster, strings.TrimPrefix(name, r.Instance+"-")),
-		ServerArgs: args,
-		Files:      []runtime.File{{Path: webhookConfigPath, Content: webhookKubeconfig(r.WebhookURL)}},
+		Name:         name,
+		Image:        image,
+		Network:      model.VPCNetworkName(r.Instance, spec.VPCID),
+		Labels:       runtime.ManagedLabels(r.Instance, model.KindEKSCluster, strings.TrimPrefix(name, r.Instance+"-")),
+		ServerArgs:   args,
+		Files:        []runtime.File{{Path: webhookConfigPath, Content: webhookKubeconfig(r.WebhookURL)}},
 		Registries:   registries,
 		Volumes:      model.NodeVolumes(r.Instance, cluster, r.VolumesDir),
 		APIPort:      spec.APIPort,

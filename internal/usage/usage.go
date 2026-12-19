@@ -359,6 +359,8 @@ func SortedSizes(m map[string]int64) []struct {
 			Size int64
 		}{n, s})
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Size > out[j].Size || out[i].Size == out[j].Size && out[i].Name < out[j].Name })
+	sort.Slice(out, func(i, j int) bool {
+		return out[i].Size > out[j].Size || out[i].Size == out[j].Size && out[i].Name < out[j].Name
+	})
 	return out
 }
