@@ -5,6 +5,9 @@
 // control-plane calls whose effects the store cannot hold: the tags given
 // to CreateBucket, which the AWS provider then reads back through S3
 // Control (served by Cotton Cloud), and DeleteBucket, which drops them.
+// It also keeps the bucket sub-resources the store lacks (lifecycle,
+// policy, encryption, public access block, ownership controls): see
+// Configs.
 // Workloads on VPC networks talk to the store directly.
 //
 // Path-style addressing only (s3_use_path_style / use_path_style).
@@ -36,7 +39,8 @@ type createBucketConfiguration struct {
 
 // New returns a proxy to the store. backend returns the store's current
 // address (it changes if the container is recreated); "" means not ready.
-func New(backend func() string, tags Tags) http.Handler {
+// configs, when not nil, keeps the sub-resources the store lacks.
+func New(backend func() string, tags Tags, configs *Configs) http.Handler {
 	rp := &httputil.ReverseProxy{
 		Rewrite: func(r *httputil.ProxyRequest) {
 			u, _ := url.Parse(backend())
@@ -49,6 +53,12 @@ func New(backend func() string, tags Tags) http.Handler {
 		if backend() == "" {
 			http.Error(w, "S3 store not ready", http.StatusServiceUnavailable)
 			return
+		}
+		if configs != nil {
+			if bucket, sub, ok := subResource(r); ok {
+				serveSubResource(w, r, *configs, bucket, sub, func() bool { return bucketExists(backend(), bucket) })
+				return
+			}
 		}
 		bucket, isBucketCall := bucketOnly(r)
 		switch {
@@ -79,6 +89,11 @@ func New(backend func() string, tags Tags) http.Handler {
 				if err := tags.DeleteBucketTags(bucket); err != nil {
 					slog.Error("drop bucket tags", "bucket", bucket, "error", err)
 				}
+				if configs != nil {
+					if err := configs.DeleteAll(bucket); err != nil {
+						slog.Error("drop bucket configuration", "bucket", bucket, "error", err)
+					}
+				}
 			}
 		default:
 			rp.ServeHTTP(w, r)
@@ -94,6 +109,21 @@ func bucketOnly(r *http.Request) (string, bool) {
 		return "", false
 	}
 	return path, true
+}
+
+// bucketExists asks the store (unsigned: the store serves the Mac's
+// requests without checking signatures, as the proxy does).
+func bucketExists(backend, bucket string) bool {
+	req, err := http.NewRequest(http.MethodHead, strings.TrimSuffix(backend, "/")+"/"+url.PathEscape(bucket), nil)
+	if err != nil {
+		return false
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return false
+	}
+	resp.Body.Close()
+	return resp.StatusCode != http.StatusNotFound
 }
 
 type statusRecorder struct {

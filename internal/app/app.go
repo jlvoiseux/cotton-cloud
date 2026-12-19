@@ -41,6 +41,8 @@ import (
 )
 
 type App struct {
+	registry *registry.Client
+
 	Config   Config
 	Store    *store.Store
 	Manager  *reconcile.Manager
@@ -122,6 +124,7 @@ func New(cfg Config) (*App, error) {
 		ep, _ := regional.Endpoint(a.Store, "ecr")
 		return ep.HostEndpoint
 	})
+	a.registry = reg
 	a.Facade.AddJSON(ecr.New(id, st, reg, a.registryHost))
 	a.Facade.AddJSON(ssm.New(id, st))
 	a.Facade.HandleInternal("POST /_cotton/eks/authenticate", eks.WebhookHandler(cfg.AccountID))
@@ -150,7 +153,7 @@ func New(cfg Config) (*App, error) {
 	a.S3Proxy = server.New(fmt.Sprintf("127.0.0.1:%d", cfg.S3Port), server.Local(s3proxy.New(func() string {
 		st, _ := regional.Endpoint(a.Store, "s3")
 		return st.HostEndpoint
-	}, s3control.BucketTags{Store: st})))
+	}, s3control.BucketTags{Store: st}, &s3proxy.Configs{Store: st})))
 	if cfg.ConsolePort >= 0 {
 		c, err := console.New(console.Deps{
 			Instance: cfg.Instance, Region: cfg.Region, Store: st, Docker: docker, Clusters: a.Clusters,
@@ -215,6 +218,7 @@ func (a *App) Run(ctx context.Context) error {
 	a.addonReconciler.PodIdentity = podIdentity
 	go a.Usage.Run(ctx)
 	go a.runAutomatedSnapshots(ctx)
+	go a.runRetention(ctx)
 	done := make(chan struct{})
 	go func() {
 		a.Manager.Run(ctx)

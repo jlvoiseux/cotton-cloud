@@ -7,7 +7,7 @@ import (
 
 func TestAddonObjects(t *testing.T) {
 	cfg := AlloyConfig("dev", "prod")
-	for _, want := range []string{RemoteWriteURL, LokiPushURL, `cluster = "dev"`, `env     = "prod"`} {
+	for _, want := range []string{RemoteWriteURL, LokiPushURL, `cluster = "dev"`, `env     = "prod"`, `otelcol.receiver.otlp "workloads"`, "0.0.0.0:4317"} {
 		if !strings.Contains(cfg, want) {
 			t.Errorf("alloy config lacks %q", want)
 		}

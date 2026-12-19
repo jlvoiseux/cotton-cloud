@@ -13,9 +13,10 @@ import (
 	"k8s.io/apimachinery/pkg/util/intstr"
 )
 
-// The observability add-on: Grafana Alloy scrapes the cluster and tails its
-// pods' logs, and ships both to the regional stack; kube-state-metrics
-// exposes object state. One Alloy replica reads everything through the API
+// The observability add-on runs Grafana Alloy in agent mode: it keeps
+// nothing and forwards everything to the regional stack. Alloy scrapes the
+// cluster, tails its pods' logs and receives OTLP from workloads;
+// kube-state-metrics exposes object state. One Alloy replica reads everything through the API
 // server, so no host mounts and no DaemonSet are needed.
 const (
 	AddonNamespace = "amazon-cloudwatch"
@@ -161,6 +162,37 @@ loki.write "cotton" {
     env     = %[2]q,
   }
 }
+
+// OTLP from workloads (cotton-alloy.amazon-cloudwatch:4317 gRPC, :4318
+// HTTP): metrics and logs go on to the regional stack; traces are
+// dropped, as there is no trace store.
+otelcol.receiver.otlp "workloads" {
+  grpc {
+    endpoint = "0.0.0.0:4317"
+  }
+  http {
+    endpoint = "0.0.0.0:4318"
+  }
+  output {
+    metrics = [otelcol.processor.batch.workloads.input]
+    logs    = [otelcol.processor.batch.workloads.input]
+  }
+}
+
+otelcol.processor.batch "workloads" {
+  output {
+    metrics = [otelcol.exporter.prometheus.workloads.input]
+    logs    = [otelcol.exporter.loki.workloads.input]
+  }
+}
+
+otelcol.exporter.prometheus "workloads" {
+  forward_to = [prometheus.remote_write.cotton.receiver]
+}
+
+otelcol.exporter.loki "workloads" {
+  forward_to = [loki.write.cotton.receiver]
+}
 `, cluster, env, RemoteWriteURL, LokiPushURL)
 }
 
@@ -226,7 +258,8 @@ func AddonObjects(cluster, env string) []any {
 						Image: ImageAlloy,
 						Args: []string{"run", "/etc/alloy/config.alloy", "--storage.path=/tmp/alloy",
 							"--server.http.listen-addr=0.0.0.0:12345", "--stability.level=generally-available"},
-						Ports:           []corev1.ContainerPort{{Name: "http", ContainerPort: 12345}},
+						Ports: []corev1.ContainerPort{{Name: "http", ContainerPort: 12345},
+							{Name: "otlp-grpc", ContainerPort: 4317}, {Name: "otlp-http", ContainerPort: 4318}},
 						VolumeMounts:    []corev1.VolumeMount{{Name: "config", MountPath: "/etc/alloy"}},
 						Resources:       small,
 						SecurityContext: nonRoot,
@@ -238,6 +271,13 @@ func AddonObjects(cluster, env string) []any {
 				},
 			},
 		}},
+		// The OTLP endpoint workloads send to.
+		&corev1.Service{TypeMeta: typeMeta("v1", "Service"), ObjectMeta: meta("cotton-alloy"), Spec: corev1.ServiceSpec{
+			Selector: labels("cotton-alloy"),
+			Ports: []corev1.ServicePort{
+				{Name: "otlp-grpc", Port: 4317, TargetPort: intOrString(4317)},
+				{Name: "otlp-http", Port: 4318, TargetPort: intOrString(4318)},
+			}}},
 		&appsv1.Deployment{TypeMeta: typeMeta("apps/v1", "Deployment"), ObjectMeta: meta("kube-state-metrics"), Spec: appsv1.DeploymentSpec{
 			Replicas: &one,
 			Selector: &metav1.LabelSelector{MatchLabels: labels("kube-state-metrics")},

@@ -88,7 +88,11 @@ func TestRepositoryLifecycle(t *testing.T) {
 	if _, err := c.GetLifecyclePolicy(ctx, &sdkecr.GetLifecyclePolicyInput{RepositoryName: sdkaws.String("game/server")}); code(err) != "LifecyclePolicyNotFoundException" {
 		t.Errorf("no policy yet: %v", err)
 	}
-	policy := `{"rules":[]}`
+	empty := `{"rules":[]}`
+	if _, err := c.PutLifecyclePolicy(ctx, &sdkecr.PutLifecyclePolicyInput{RepositoryName: sdkaws.String("game/server"), LifecyclePolicyText: &empty}); code(err) != "InvalidParameterException" {
+		t.Errorf("empty policy: %v", err)
+	}
+	policy := `{"rules":[{"rulePriority":1,"selection":{"tagStatus":"any","countType":"imageCountMoreThan","countNumber":10},"action":{"type":"expire"}}]}`
 	c.PutLifecyclePolicy(ctx, &sdkecr.PutLifecyclePolicyInput{RepositoryName: sdkaws.String("game/server"), LifecyclePolicyText: &policy})
 	lp, err := c.GetLifecyclePolicy(ctx, &sdkecr.GetLifecyclePolicyInput{RepositoryName: sdkaws.String("game/server")})
 	if err != nil || *lp.LifecyclePolicyText != policy {

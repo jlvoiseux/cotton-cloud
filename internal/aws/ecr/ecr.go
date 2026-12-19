@@ -18,6 +18,7 @@ import (
 	"github.com/jlvoiseux/cotton_cloud/internal/aws"
 	"github.com/jlvoiseux/cotton_cloud/internal/model"
 	"github.com/jlvoiseux/cotton_cloud/internal/registry"
+	"github.com/jlvoiseux/cotton_cloud/internal/retention"
 	"github.com/jlvoiseux/cotton_cloud/internal/store"
 )
 
@@ -316,6 +317,9 @@ func (s *service) putLifecyclePolicy(ctx context.Context, p aws.Params) (any, er
 	if err != nil {
 		return nil, err
 	}
+	if _, err := retention.ParsePolicy(text); err != nil {
+		return nil, ecrError("InvalidParameterException", "Invalid parameter at 'LifecyclePolicyText' failed to satisfy constraint: "+err.Error())
+	}
 	o, _, err := s.update(p, func(spec *model.ECRRepositorySpec) { spec.LifecyclePolicy = text })
 	if err != nil {
 		return nil, err
@@ -455,17 +459,23 @@ func (s *service) describeImages(ctx context.Context, p aws.Params) (any, error)
 	if len(failures) > 0 {
 		return nil, ecrError("ImageNotFoundException", "The image requested does not exist in the specified repository.")
 	}
+	var known retention.ECRStatus
+	o.DecodeStatus(&known)
 	details := []map[string]any{}
 	for _, d := range sel {
 		imgs := byDigest[d]
-		details = append(details, map[string]any{
+		detail := map[string]any{
 			"registryId":             s.id.AccountID,
 			"repositoryName":         o.ID,
 			"imageDigest":            d,
 			"imageTags":              tagsOf(imgs),
 			"imageSizeInBytes":       imgs[0].Size,
 			"imageManifestMediaType": imgs[0].MediaType,
-		})
+		}
+		if img, ok := known.Images[d]; ok {
+			detail["imagePushedAt"] = float64(img.PushedAt.Unix())
+		}
+		details = append(details, detail)
 	}
 	return map[string]any{"imageDetails": details}, nil
 }

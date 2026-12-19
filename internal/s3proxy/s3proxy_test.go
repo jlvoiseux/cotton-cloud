@@ -41,7 +41,7 @@ func TestProxyPassesThroughAndTracksBucketTags(t *testing.T) {
 	}))
 	defer backend.Close()
 	tags := &memTags{tags: map[string]map[string]string{}}
-	proxy := httptest.NewServer(New(func() string { return backend.URL }, tags))
+	proxy := httptest.NewServer(New(func() string { return backend.URL }, tags, nil))
 	defer proxy.Close()
 
 	do := func(method, path, body string) *http.Response {
@@ -82,7 +82,7 @@ func TestProxyPassesThroughAndTracksBucketTags(t *testing.T) {
 }
 
 func TestProxyNotReady(t *testing.T) {
-	proxy := httptest.NewServer(New(func() string { return "" }, &memTags{}))
+	proxy := httptest.NewServer(New(func() string { return "" }, &memTags{}, nil))
 	defer proxy.Close()
 	resp, err := http.Get(proxy.URL + "/bucket")
 	if err != nil {
