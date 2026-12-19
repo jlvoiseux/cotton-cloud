@@ -84,6 +84,17 @@ func (r *Reconciler) Reconcile(ctx context.Context, o *store.Object) (reconcile.
 	// survive container and Docker restarts.
 	var prev model.DBStatus
 	o.DecodeStatus(&prev)
+	if d.Restore != nil && prev.Restored != d.Restore.ID && prev.RestoreStarted == d.Restore.ID {
+		// A load was interrupted, or failed: the data may hold part of the
+		// dump. Start over from an empty volume.
+		if err := r.Docker.RemoveContainer(ctx, name); err != nil {
+			return reconcile.Outcome{}, err
+		}
+		if err := r.Docker.RemoveVolume(ctx, volume(name)); err != nil {
+			return reconcile.Outcome{}, err
+		}
+		prev.RestoreStarted, prev.PasswordHash = "", ""
+	}
 	hostPort := prev.HostPort
 	if hostPort == 0 {
 		if hostPort, err = runtime.FreePort(); err != nil {
@@ -107,7 +118,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, o *store.Object) (reconcile.
 		return reconcile.Outcome{}, err
 	}
 	status := model.DBStatus{Container: name, Address: address, Port: d.Engine.Port, HostPort: c.HostPort(d.Engine.Port, "tcp"),
-		MemoryBytes: d.Size.MemoryBytes, Restored: prev.Restored}
+		MemoryBytes: d.Size.MemoryBytes, Restored: prev.Restored, RestoreStarted: prev.RestoreStarted}
 	code, out, err := r.Docker.Exec(ctx, name, d.Engine.Ready)
 	if err != nil || code != 0 || !strings.Contains(out, d.Engine.ReadyOutput) {
 		return reconcile.Outcome{Phase: store.PhasePending, Status: status, RequeueAfter: 2 * time.Second}, nil
@@ -120,10 +131,15 @@ func (r *Reconciler) Reconcile(ctx context.Context, o *store.Object) (reconcile.
 			// The snapshot is not taken yet.
 			return reconcile.Outcome{Phase: store.PhasePending, Status: status, RequeueAfter: reconcile.DefaultPoll}, nil
 		}
+		// Recorded first: a load cut short is started over (see above).
+		status.RestoreStarted = d.Restore.ID
+		if err := r.Store.UpdateStatus(o.Kind, o.ID, store.StatusUpdate{Phase: store.PhasePending, Status: status}); err != nil {
+			return reconcile.Outcome{}, err
+		}
 		if err := LoadDump(ctx, r.Docker, name, d.Backup, d.Restore.File); err != nil {
 			return reconcile.Outcome{Status: status}, fmt.Errorf("restore %s: %w", d.Restore.ID, err)
 		}
-		status.Restored = d.Restore.ID
+		status.Restored, status.RestoreStarted = d.Restore.ID, ""
 	}
 	if e := d.Exporter; e != nil {
 		exporter := exporterAlias(address)

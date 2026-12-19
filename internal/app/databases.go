@@ -27,7 +27,7 @@ func (a *App) registerDatabases() {
 			e, err := databases.Postgres(s.EngineVersion, s.MasterUsername, s.MasterPassword, s.DBName, s.Port, size.MemoryBytes)
 			d := databases.Desired{VPCID: s.VPCID, Service: "rds", Engine: e, Size: size,
 				Password: s.MasterPassword, PasswordHistory: s.PasswordHistory,
-				Backup:            databases.PostgresBackup(s.MasterUsername, s.MasterPassword),
+				Backup:            databases.PostgresBackup(s.MasterUsername, s.MasterPassword, s.DBName),
 				Restore:           a.restoreSource(model.KindDBSnapshot, s.RestoreFrom, o.Tags),
 				FinalSnapshotKind: model.KindDBSnapshot, FinalSnapshot: s.FinalSnapshot}
 			if a.Config.Observability {
@@ -90,7 +90,7 @@ func snapshotBackup(spec model.DBSnapshotSpec) databases.Backup {
 	if spec.Engine == "docdb" {
 		return databases.MongoBackup(spec.MasterUsername, spec.MasterPassword)
 	}
-	return databases.PostgresBackup(spec.MasterUsername, spec.MasterPassword)
+	return databases.PostgresBackup(spec.MasterUsername, spec.MasterPassword, spec.DBName)
 }
 
 func (a *App) registerSnapshots() {
