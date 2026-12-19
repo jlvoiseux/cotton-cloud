@@ -127,6 +127,26 @@ touching it, and `cotton reset` only removes its own instance's objects.
   not sent. CloudWatch APIs (metrics, logs, alarms) are not served; dashboards and
   alerts are Grafana and Prometheus configuration.
 
+## Environments: bootstrap, shared, dev and prod
+
+- `platform/bootstrap` (local state) creates the state bucket. `platform/envs/shared`
+  holds what every environment uses (ECR repositories). `platform/envs/dev` and
+  `platform/envs/prod` each compose the modules directly: VPC, cluster, a `system` and
+  a `gameservers` node group, Postgres and Valkey, the observability add-on and Agones.
+  They differ only in their `locals`: CIDR, sizes and the UDP host range.
+- State lives in the bucket with S3-native locking (`use_lockfile`). On Cotton Cloud,
+  `init` takes `-backend-config=use_path_style=true`; nothing else is Cotton-specific.
+- `default_tags` set `env`, which becomes the `env` label of every metric and log and
+  groups the console's overview, and `managed-by = "opentofu"`, which the console
+  reads as "changes here are drift".
+- Agones 1.61 is the newest release that supports Kubernetes 1.34, the newest k3s image
+  Cotton Cloud serves, so the environments run 1.34. It is sized for a laptop: one
+  replica per component, no ping service, the allocator reached inside the cluster
+  only. Its port range (7000-7099) is the `gameservers` group's `udp_ports`. A game
+  server on port `p` of a node labelled `cotton.cloud/host-port-offset=o` answers on
+  `127.0.0.1:(p+o)`: dev publishes 17000-17199, prod 18000-18299.
+- Both environments, the stack and the databases fit in a 7.7 GiB Docker VM when idle.
+
 ## Not modelled
 
 Egress routing (route tables, gateways, NAT), security groups and launch templates.

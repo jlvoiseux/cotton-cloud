@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -27,6 +28,8 @@ type harness struct {
 	app *app.App
 	cfg app.Config
 	env []string
+
+	stop func() // stops the running app
 }
 
 // start runs a fresh instance in-process and waits for its regional
@@ -64,34 +67,19 @@ func startWith(t *testing.T, configure func(*app.Config)) *harness {
 	if err := app.Reset(context.Background(), cfg, true); err != nil {
 		t.Fatalf("reset before: %v", err)
 	}
-	a, err := app.New(cfg)
-	if err != nil {
-		t.Fatalf("app: %v", err)
-	}
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan error, 1)
-	go func() { done <- a.Run(ctx) }()
+	h := &harness{t: t, cfg: cfg}
 	t.Cleanup(func() {
-		cancel()
-		<-done
+		h.stop()
 		if os.Getenv("E2E_KEEP") == "" {
 			if err := app.Reset(context.Background(), cfg, true); err != nil {
 				t.Errorf("reset after: %v", err)
 			}
 		}
 	})
-	h := &harness{t: t, app: a, cfg: cfg}
-	h.waitFor("regional services", 3*time.Minute, func() bool {
-		for _, name := range a.Regional.Names() {
-			if _, ok := regional.Endpoint(a.Store, name); !ok {
-				return false
-			}
-		}
-		return a.Server.Addr() != "" && a.S3Proxy.Addr() != ""
-	})
+	h.run()
 	h.env = append(os.Environ(),
-		"AWS_ENDPOINT_URL=http://localhost:"+port(a.Server.Addr()),
-		"AWS_ENDPOINT_URL_S3=http://localhost:"+port(a.S3Proxy.Addr()),
+		"AWS_ENDPOINT_URL=http://localhost:"+port(h.app.Server.Addr()),
+		"AWS_ENDPOINT_URL_S3=http://localhost:"+port(h.app.S3Proxy.Addr()),
 		"AWS_REGION=us-east-1",
 		"AWS_ACCESS_KEY_ID=cotton",
 		"AWS_SECRET_ACCESS_KEY=cotton",
@@ -100,6 +88,48 @@ func startWith(t *testing.T, configure func(*app.Config)) *harness {
 		"TF_PLUGIN_CACHE_DIR="+pluginCache(t),
 	)
 	return h
+}
+
+// run starts the app on the harness's configuration and waits for its
+// regional services.
+func (h *harness) run() {
+	h.t.Helper()
+	a, err := app.New(h.cfg)
+	if err != nil {
+		h.t.Fatalf("app: %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- a.Run(ctx) }()
+	h.app = a
+	h.stop = func() {
+		cancel()
+		if err := <-done; err != nil {
+			h.t.Logf("app stopped: %v", err)
+		}
+		h.stop = func() {}
+	}
+	h.waitFor("regional services", 3*time.Minute, func() bool {
+		for _, name := range a.Regional.Names() {
+			if _, ok := regional.Endpoint(a.Store, name); !ok {
+				return false
+			}
+		}
+		return a.Server.Addr() != "" && a.S3Proxy.Addr() != ""
+	})
+	// A restart keeps the ports: clusters call the API's webhook on the
+	// port they were created with, and tofu keeps its endpoints.
+	h.cfg.Listen = a.Server.Addr()
+	h.cfg.S3Port, _ = strconv.Atoi(port(a.S3Proxy.Addr()))
+}
+
+// restart stops Cotton Cloud and starts it again on the same data dir and
+// ports, as a developer restarting the process would. Containers, clusters
+// and volumes keep running in between.
+func (h *harness) restart() {
+	h.t.Helper()
+	h.stop()
+	h.run()
 }
 
 func listenAddr() string {
