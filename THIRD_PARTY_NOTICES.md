@@ -1,0 +1,32 @@
+# Third-party notices
+
+Cotton Cloud's own code is under the BSD 3-Clause License (see [LICENSE](LICENSE)).
+This repository also contains the following third-party files, under their own
+licenses:
+
+| Files | Origin | License |
+|---|---|---|
+| `internal/console/static/htmx.min.js` | [htmx](https://htmx.org) 2.0.11 | Zero-Clause BSD |
+| `internal/console/static/sse.js` | [htmx SSE extension](https://github.com/bigskysoftware/htmx-extensions) 2.2.4 | Zero-Clause BSD |
+| `internal/autoscaler/protos/externalgrpc.proto` and the Go code generated from it | [Kubernetes cluster autoscaler](https://github.com/kubernetes/autoscaler), `cluster-autoscaler-1.34.1`, modified as described in that directory's README | Apache License 2.0, Copyright 2022 The Kubernetes Authors |
+
+Go dependencies are listed in `go.mod` and keep their own licenses.
+
+## Software Cotton Cloud runs but does not include
+
+At run time Cotton Cloud pulls public container images and Helm charts from their
+publishers (k3s, SeaweedFS, the CNCF Distribution registry, PostgreSQL, MongoDB,
+Valkey, Prometheus, Loki, Alertmanager, Grafana, Grafana Alloy, the Kubernetes
+cluster autoscaler and the charts the platform stack installs). They are not part of
+this repository and are used under their publishers' licenses, which you accept when
+you pull them.
+
+## Trademarks
+
+Cotton Cloud is not affiliated with, endorsed by or sponsored by Amazon Web Services
+or any other company named here. AWS, Amazon EKS, Amazon ECR, Amazon S3, Amazon RDS,
+Amazon DocumentDB, Amazon ElastiCache, Amazon Route 53, AWS Systems Manager and the
+other AWS names are trademarks of Amazon.com, Inc. or its affiliates. Kubernetes is a
+trademark of The Linux Foundation. MongoDB, PostgreSQL, Grafana, OpenTofu, Docker and
+the other product names are trademarks of their respective owners. They are used only
+to say which APIs and software Cotton Cloud is compatible with or runs.

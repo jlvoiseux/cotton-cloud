@@ -6,6 +6,10 @@ on:
   pull_request:
     branches: [main]
 
+# Read-only token: CI only builds and tests.
+permissions:
+  contents: read
+
 jobs:
   unit:
     runs-on: ubuntu-latest
