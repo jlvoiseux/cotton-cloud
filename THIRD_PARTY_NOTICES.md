@@ -20,10 +20,25 @@ Prometheus client).
 
 At run time Cotton Cloud pulls public container images and Helm charts from their
 publishers (k3s, SeaweedFS, the CNCF Distribution registry, PostgreSQL, MongoDB,
-Valkey, Prometheus, Loki, Alertmanager, Grafana, Grafana Alloy, the Kubernetes
-cluster autoscaler and the charts the platform stack installs). They are not part of
-this repository and are used under their publishers' licenses, which you accept when
-you pull them.
+Valkey, Prometheus, Loki, Alertmanager, Grafana, Grafana Alloy, the database
+exporters, the Kubernetes cluster autoscaler and the charts the platform stack
+installs). They are not part of this repository and are used under their publishers'
+licenses, which you accept when you pull them. Most are permissive (Apache 2.0, BSD,
+MIT, the PostgreSQL License), but not all:
+
+- MongoDB Community Server (`mongo`, behind DocumentDB) is under the Server Side Public
+  License (SSPL) v1.
+- Grafana (`grafana/grafana`) and Loki (`grafana/loki`) are under the GNU Affero General
+  Public License v3.
+
+Cotton Cloud runs them unmodified on your own machine. These licenses add obligations
+if you modify that software or offer it as a service to others: read them before
+doing either.
+
+Cotton Cloud needs a Docker engine. Docker Desktop is free for personal use, education,
+non-commercial open source projects and small businesses; larger organizations need a
+paid Docker subscription. Other engines that provide the Docker API have their own
+terms.
 
 ## Trademarks
 
