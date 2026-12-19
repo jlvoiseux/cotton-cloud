@@ -32,7 +32,6 @@ type sgRule struct {
 	CidrIPv6     string            `json:"cidrIpv6,omitempty"`
 	PrefixListID string            `json:"prefixListId,omitempty"`
 	GroupID      string            `json:"groupId,omitempty"`
-	UserID       string            `json:"userId,omitempty"`
 	Description  string            `json:"description,omitempty"`
 	Tags         map[string]string `json:"tags,omitempty"`
 }
@@ -166,7 +165,7 @@ func (s *service) defaultGroup(vpcID string) group {
 	return group{id: id, tags: map[string]string{}, spec: sgSpec{
 		Name: "default", Description: "default VPC security group", VPCID: vpcID,
 		Rules: []sgRule{
-			{ID: "sgr-" + suffix(vpcID) + "1", Protocol: "-1", FromPort: -1, ToPort: -1, GroupID: id, UserID: s.id.AccountID},
+			{ID: "sgr-" + suffix(vpcID) + "1", Protocol: "-1", FromPort: -1, ToPort: -1, GroupID: id},
 			{ID: "sgr-" + suffix(vpcID) + "2", Egress: true, Protocol: "-1", FromPort: -1, ToPort: -1, CidrIPv4: "0.0.0.0/0"},
 		},
 	}}
@@ -209,25 +208,9 @@ func (s *service) group(id string) (group, error) {
 // recordGroup returns a group that can change: a record. The synthesized
 // defaults cannot.
 func (s *service) recordGroup(p aws.Params) (group, error) {
-	id := p.String("GroupId")
-	if id == "" {
-		name := p.String("GroupName")
-		if name == "" {
-			return group{}, clientError("MissingParameter", "The request must contain the parameter groupId")
-		}
-		all, err := s.groups()
-		if err != nil {
-			return group{}, err
-		}
-		for _, g := range all {
-			if g.spec.Name == name {
-				id = g.id
-				break
-			}
-		}
-		if id == "" {
-			return group{}, notFound("InvalidGroup.NotFound", name)
-		}
+	id, err := p.Required("GroupId")
+	if err != nil {
+		return group{}, err
 	}
 	g, err := s.group(id)
 	if err != nil {
@@ -286,11 +269,7 @@ func (s *service) permissions(rules []sgRule, egress bool) []ipPerm {
 		case r.PrefixListID != "":
 			perm.PrefixListIDs.Items = append(perm.PrefixListIDs.Items, prefixListID{r.PrefixListID, r.Description})
 		case r.GroupID != "":
-			user := r.UserID
-			if user == "" {
-				user = s.id.AccountID
-			}
-			perm.Groups.Items = append(perm.Groups.Items, groupPair{user, r.GroupID, r.Description})
+			perm.Groups.Items = append(perm.Groups.Items, groupPair{s.id.AccountID, r.GroupID, r.Description})
 		}
 	}
 	return out
@@ -313,14 +292,10 @@ func (s *service) ruleItem(g group, r sgRule) sgRuleItem {
 		TagSet:               toTagSet(r.Tags),
 	}
 	if r.GroupID != "" {
-		user := r.UserID
-		if user == "" {
-			user = s.id.AccountID
-		}
 		item.ReferencedGroupInfo = &struct {
 			GroupID string `xml:"groupId"`
 			UserID  string `xml:"userId"`
-		}{r.GroupID, user}
+		}{r.GroupID, s.id.AccountID}
 	}
 	return item
 }
@@ -356,7 +331,7 @@ func (s *service) parsePermissions(p aws.Params, egress bool) ([]sgRule, error) 
 		}
 		for _, r := range perm.List("Groups") {
 			rule := base
-			rule.GroupID, rule.UserID, rule.Description = r.String("GroupId"), r.String("UserId"), r.String("Description")
+			rule.GroupID, rule.Description = r.String("GroupId"), r.String("Description")
 			if rule.GroupID == "" {
 				return nil, clientError("InvalidParameterValue", "a referenced group needs its GroupId in a VPC")
 			}
@@ -368,15 +343,6 @@ func (s *service) parsePermissions(p aws.Params, egress bool) ([]sgRule, error) 
 		if len(out) == n {
 			return nil, clientError("InvalidParameterValue", "an IP permission needs a source or destination")
 		}
-	}
-	// The flat form: CidrIp, IpProtocol, FromPort, ToPort.
-	if len(out) == 0 && p.Has("IpProtocol") {
-		rule := sgRule{Egress: egress, CidrIPv4: p.String("CidrIp")}
-		rule.setPorts(p.String("IpProtocol"), p.Int("FromPort", -1), p.Int("ToPort", -1))
-		if src := p.String("SourceSecurityGroupId"); src != "" {
-			rule.GroupID = src
-		}
-		out = append(out, rule)
 	}
 	if len(out) == 0 {
 		return nil, clientError("MissingParameter", "The request must contain the parameter ipPermissions")
@@ -480,13 +446,9 @@ func (s *service) describeSecurityGroups(ctx context.Context, p aws.Params) (any
 }
 
 func (s *service) deleteSecurityGroup(ctx context.Context, p aws.Params) (any, error) {
-	id := p.String("GroupId")
-	if id == "" {
-		g, err := s.recordGroup(p)
-		if err != nil {
-			return nil, err
-		}
-		id = g.id
+	id, err := p.Required("GroupId")
+	if err != nil {
+		return nil, err
 	}
 	g, err := s.group(id)
 	if err != nil {
@@ -586,33 +548,6 @@ func (s *service) revoke(p aws.Params, egress bool) (any, error) {
 			return nil, clientError("InvalidPermission.NotFound", "The specified rule does not exist in this security group.")
 		}
 		g.spec.Rules = slices.Delete(g.spec.Rules, i, i+1)
-	}
-	return ok(), s.saveGroup(g)
-}
-
-func (s *service) updateDescriptionsIngress(ctx context.Context, p aws.Params) (any, error) {
-	return s.updateDescriptions(p, false)
-}
-
-func (s *service) updateDescriptionsEgress(ctx context.Context, p aws.Params) (any, error) {
-	return s.updateDescriptions(p, true)
-}
-
-func (s *service) updateDescriptions(p aws.Params, egress bool) (any, error) {
-	g, err := s.recordGroup(p)
-	if err != nil {
-		return nil, err
-	}
-	rules, err := s.parsePermissions(p, egress)
-	if err != nil {
-		return nil, err
-	}
-	for _, r := range rules {
-		i := slices.IndexFunc(g.spec.Rules, r.same)
-		if i < 0 {
-			return nil, clientError("InvalidPermission.NotFound", "The specified rule does not exist in this security group.")
-		}
-		g.spec.Rules[i].Description = r.Description
 	}
 	return ok(), s.saveGroup(g)
 }
