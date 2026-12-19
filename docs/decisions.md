@@ -103,6 +103,30 @@ touching it, and `cotton reset` only removes its own instance's objects.
   in-transit encryption, Secrets Manager passwords and final snapshots are not
   implemented: delete with `skip_final_snapshot`.
 
+## Observability: one regional stack, a collector per cluster
+
+- Each instance runs Prometheus, Loki, Alertmanager and Grafana as regional services
+  (`-observability=false` turns them off and removes them). Their configuration is
+  generated under the data dir at start; its hash is passed to the containers, so a new
+  configuration recreates them. Data lives in named volumes and survives restarts.
+- Grafana is published on the Mac (port 4569) with anonymous admin and no login: this
+  is a local console. Prometheus, Loki and Alertmanager get free ports, listed by
+  `cotton endpoints`; on VPC networks they are `<name>.cotton.internal`.
+- Prometheus scrapes Cotton Cloud's own `/_cotton/metrics`, SeaweedFS, the registry,
+  the stack, and one exporter container beside every database. Exporter targets come
+  from a file Cotton rewrites from the store every few seconds.
+- The `amazon-cloudwatch-observability` add-on installs Grafana Alloy and
+  kube-state-metrics in the cluster. Alloy scrapes kubelet and cAdvisor through the API
+  server proxy and pods annotated `prometheus.io/scrape`, tails every pod's logs, and
+  pushes both with `cluster` and `env` labels. `env` comes from the cluster's `env` or
+  `Environment` tag, so `default_tags` set it. The add-on is active once both
+  deployments have a ready pod, so it needs a node group. Other add-ons that k3s already
+  provides (CoreDNS, kube-proxy, VPC CNI, pod identity, metrics-server) are records.
+- Alert rules cover the platform (a scrape target down, a database down, reconcile
+  errors). Alertmanager has no receivers: alerts are visible in Grafana and the console,
+  not sent. CloudWatch APIs (metrics, logs, alarms) are not served; dashboards and
+  alerts are Grafana and Prometheus configuration.
+
 ## Not modelled
 
 Egress routing (route tables, gateways, NAT), security groups and launch templates.
