@@ -94,8 +94,6 @@ Cotton Cloud is a development tool for one machine, and is safe only on these te
 - A shell where `cotton env` was not evaluated talks to real AWS with your real
   credentials. Check `echo $AWS_ENDPOINT_URL` before applying.
 
-Report security problems in an issue.
-
 ## Tests
 
 ```sh
