@@ -301,13 +301,28 @@ seed with `snapshot:<id>`).
 - **EKS, ECR, VPC, S3, Databases**: one page per service. Clusters offer their kubeconfig,
   buckets can be browsed and objects downloaded.
 - **Monitoring**: the monitoring stack's status, the observability add-on of each cluster and
-  links to Grafana dashboards and Alertmanager.
+  links to Grafana dashboards, Alertmanager and Headlamp.
 - **Usage**: budget lines against targets, bring-up times, what each cluster and database
   costs, and orphaned storage.
 - **Events**: the reconcile history of every resource, including errors.
 
 The console is read-mostly: infrastructure changes go through OpenTofu or the API.
 Resources tagged as managed by OpenTofu are badged.
+
+## Headlamp
+
+[Headlamp](https://headlamp.dev), the Kubernetes web UI, is at <http://127.0.0.1:4573>. It lists
+every running cluster by its EKS name, and shows its workloads, services, config maps and
+secrets, events and pod logs, and opens a shell in a container. Each cluster's console page links
+to it.
+
+Cotton Cloud runs one Headlamp container for the instance, on every VPC network. It writes a
+kubeconfig with one context per active cluster (stopped and deleted clusters drop out within
+seconds) that reaches the API servers on their VPC networks with an EKS token, so Headlamp acts as
+a cluster admin. It is not an EKS add-on: nothing in your OpenTofu code refers to it, and on AWS you
+would open the same clusters in a desktop Headlamp with your kubeconfig.
+
+Change its port with `-headlamp-port`, or turn it off with `-headlamp-port -1`.
 
 ## Monitoring
 
@@ -339,6 +354,7 @@ Every flag of `cotton serve` can also be set with an environment variable: `-dat
 | `-console-port` | `4570` | console (`-1`: off) |
 | `-webhook-port` | `4571` | admission webhooks used by clusters |
 | `-dns-port` | `4572` | DNS for the Route 53 zones |
+| `-headlamp-port` | `4573` | Headlamp, the Kubernetes web UI (`-1`: off) |
 | `-observability` | `true` | run the monitoring stack and database exporters |
 | `-memory-scale` | `0.5` | share of an instance type's memory its container gets |
 | `-server-memory` | `2g` | memory cap of each cluster's control plane |

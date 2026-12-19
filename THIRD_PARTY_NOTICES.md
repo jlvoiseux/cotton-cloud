@@ -20,8 +20,8 @@ Prometheus client).
 
 At run time Cotton Cloud pulls public container images and Helm charts from their
 publishers (k3s, SeaweedFS, the CNCF Distribution registry, PostgreSQL, MongoDB,
-Valkey, Prometheus, Loki, Alertmanager, Grafana, Grafana Alloy, the database
-exporters, the Kubernetes cluster autoscaler and the charts the platform stack
+Valkey, Prometheus, Loki, Alertmanager, Grafana, Grafana Alloy, Headlamp (Apache 2.0),
+the database exporters, the Kubernetes cluster autoscaler and the charts the platform stack
 installs). They are not part of this repository and are used under their publishers'
 licenses, which you accept when you pull them. Most are permissive (Apache 2.0, BSD,
 MIT, the PostgreSQL License), but not all:
@@ -47,6 +47,6 @@ or any other company named here. AWS, Amazon EKS, Amazon ECR, Amazon S3, Amazon 
 Amazon DocumentDB, Amazon ElastiCache, Amazon Route 53, AWS Systems Manager and the
 other AWS names are trademarks of Amazon.com, Inc. or its affiliates. Kubernetes, Helm,
 Prometheus, OpenTofu, Valkey and k3s are trademarks of The Linux Foundation. Docker,
-MongoDB, PostgreSQL, Redis, Grafana, Loki, Alloy, Terraform, Agones, Traefik,
+MongoDB, PostgreSQL, Redis, Grafana, Loki, Alloy, Headlamp, Terraform, Agones, Traefik,
 SeaweedFS, Horde, Perforce, Mac and macOS, and the other product names are trademarks
 of their respective owners. They are used only to say which APIs and software Cotton Cloud is compatible with or runs.

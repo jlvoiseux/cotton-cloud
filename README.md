@@ -43,6 +43,7 @@ eval "$(./cotton env)"         # point tofu, the AWS CLI and the SDKs at it
 | 4570 | Console |
 | 4571 | Admission webhooks (TLS, for clusters) |
 | 4572 | DNS for the private Route 53 zones (UDP and TCP): `cotton resolver \| sudo sh` |
+| 4573 | Headlamp, the Kubernetes web UI, for every cluster (`-headlamp-port -1`: off) |
 
 Everything listens on 127.0.0.1 only, with no authentication: see [Security](#security).
 
@@ -79,13 +80,18 @@ It reads: infrastructure changes go through Tofu. Its only actions are stopping 
 starting environments and deleting orphaned storage; buckets can be browsed and
 objects downloaded. Resources tagged as managed by OpenTofu are badged.
 
+What runs inside the clusters (pods, deployments, services, logs, events, a shell in a
+container) is in [Headlamp](https://headlamp.dev) on <http://127.0.0.1:4573>, which
+the console links to from each cluster. Cotton Cloud runs it next to Grafana, not as an
+EKS add-on, and keeps its kubeconfig in step with the running clusters.
+
 ## Security
 
 Cotton Cloud is for one developer on one Mac. It has no authentication and does not
 enforce IAM: any request is accepted, with any credentials.
 
-- **Network.** Every port (the API, S3, the registry, the console, Grafana, DNS, the
-  webhooks, the autoscaler, the Kubernetes APIs and node group ports) listens on
+- **Network.** Every port (the API, S3, the registry, the console, Grafana, Headlamp,
+  DNS, the webhooks, the autoscaler, the Kubernetes APIs and node group ports) listens on
   127.0.0.1, and `-listen` refuses other addresses. Never forward or proxy them.
 - **Containers.** OrbStack and Docker Desktop forward `host.docker.internal` to the Mac's loopback,
   so every container on the Mac can use all of the above: create or delete resources,
@@ -93,8 +99,9 @@ enforce IAM: any request is accepted, with any credentials.
   endpoints only the CLI uses (backups, environments, the budget) also need the token
   in the data directory, and `cotton.cloud/seed` reads files from the seed directory
   only.
-- **Browsers.** The API, S3 and the console refuse cross-site writes and unknown `Host`
-  headers, so a web page cannot drive them.
+- **Browsers.** The API, S3, the console and Headlamp refuse cross-site writes,
+  cross-site WebSockets and unknown `Host` headers, so a web page cannot drive them.
+  Headlamp has no login and is an admin of every cluster.
 - **Secrets.** Database passwords, SSM parameters and Tofu state are kept in plain text
   in `~/.cotton` (readable by you only) and in Docker volumes. Use test credentials.
 - **DNS.** `cotton resolver | sudo sh` writes `/etc/resolver` files only for zones under
