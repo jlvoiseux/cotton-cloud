@@ -12,12 +12,14 @@ import (
 	"testing"
 	"time"
 
+	sdkrds "github.com/aws/aws-sdk-go-v2/service/rds"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
 
 	"github.com/jlvoiseux/cotton-cloud/internal/app"
 	"github.com/jlvoiseux/cotton-cloud/internal/model"
 	"github.com/jlvoiseux/cotton-cloud/internal/regional"
+	"github.com/jlvoiseux/cotton-cloud/internal/sdkclient"
 )
 
 const gameServerImage = "us-docker.pkg.dev/agones-images/examples/simple-game-server:0.39"
@@ -81,7 +83,35 @@ func TestPlatform(t *testing.T) {
 		h.tofu(dirs[envs[i]], "destroy", "-auto-approve")
 	}
 	h.tofu(boot, "destroy", "-auto-approve", "-var", "s3_use_path_style=true", "-var", "force_destroy=true")
+	h.deleteFinalSnapshots()
 	h.requireNothingLeft()
+}
+
+// deleteFinalSnapshots deletes the snapshots the databases left when
+// destroyed (skip_final_snapshot = false), as one would on AWS: they
+// outlive their database on purpose.
+func (h *harness) deleteFinalSnapshots() {
+	h.t.Helper()
+	ctx := context.Background()
+	c := sdkrds.NewFromConfig(sdkclient.Config("us-east-1", "http://localhost:"+port(h.app.Server.Addr())))
+	snaps, err := c.DescribeDBSnapshots(ctx, &sdkrds.DescribeDBSnapshotsInput{})
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	for _, s := range snaps.DBSnapshots {
+		if _, err := c.DeleteDBSnapshot(ctx, &sdkrds.DeleteDBSnapshotInput{DBSnapshotIdentifier: s.DBSnapshotIdentifier}); err != nil {
+			h.t.Errorf("delete snapshot %s: %v", *s.DBSnapshotIdentifier, err)
+		}
+	}
+	csnaps, err := c.DescribeDBClusterSnapshots(ctx, &sdkrds.DescribeDBClusterSnapshotsInput{})
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	for _, s := range csnaps.DBClusterSnapshots {
+		if _, err := c.DeleteDBClusterSnapshot(ctx, &sdkrds.DeleteDBClusterSnapshotInput{DBClusterSnapshotIdentifier: s.DBClusterSnapshotIdentifier}); err != nil {
+			h.t.Errorf("delete cluster snapshot %s: %v", *s.DBClusterSnapshotIdentifier, err)
+		}
+	}
 }
 
 // phases maps every object in the store to its phase. Records, which no
@@ -172,7 +202,9 @@ func (h *harness) leftovers() []string {
 	var left []string
 	objs, _ := h.app.Store.ListAll()
 	for _, o := range objs {
-		if o.Kind != regional.Kind {
+		// An environment's record outlives its resources, on purpose: the
+		// API no longer lists it.
+		if o.Kind != regional.Kind && o.Kind != model.KindEnvironment {
 			left = append(left, fmt.Sprintf("store %s/%s (%s)", o.Kind, o.ID, o.Phase))
 		}
 	}

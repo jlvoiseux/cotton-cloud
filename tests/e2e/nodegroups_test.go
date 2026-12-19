@@ -8,9 +8,13 @@ import (
 	"testing"
 	"time"
 
+	sdkaws "github.com/aws/aws-sdk-go-v2/aws"
+	sdkeks "github.com/aws/aws-sdk-go-v2/service/eks"
+	ekstypes "github.com/aws/aws-sdk-go-v2/service/eks/types"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/jlvoiseux/cotton-cloud/internal/model"
+	"github.com/jlvoiseux/cotton-cloud/internal/sdkclient"
 )
 
 // Node groups as k3d agents, scaling, and a UDP port on a game
@@ -45,22 +49,33 @@ func TestNodegroups(t *testing.T) {
 		t.Errorf("UDP echo = %q", got)
 	}
 
-	// Scale up: node 1 publishes the range at 17010.
-	h.tofu(dir, "apply", "-auto-approve", "-var", "game_size=2")
-	h.requireNoChanges(dir, "-var", "game_size=2")
-	node, err = kube.CoreV1().Nodes().Get(ctx, game1, metav1.GetOptions{})
-	if err != nil {
-		t.Fatalf("after scale up: %v", err)
+	// Scale up the way the cluster autoscaler and the agent-scaler do:
+	// the module ignores desired_size, so Tofu does not. Node 1
+	// publishes the range at 17010.
+	eksc := sdkeks.NewFromConfig(sdkclient.Config("us-east-1", "http://localhost:"+port(h.app.Server.Addr())))
+	resize := func(n int32) {
+		t.Helper()
+		if _, err := eksc.UpdateNodegroupConfig(ctx, &sdkeks.UpdateNodegroupConfigInput{ClusterName: sdkaws.String("e2e"),
+			NodegroupName: sdkaws.String("game"), ScalingConfig: &ekstypes.NodegroupScalingConfig{DesiredSize: sdkaws.Int32(n)}}); err != nil {
+			t.Fatalf("resize to %d: %v", n, err)
+		}
 	}
+	resize(2)
+	h.waitFor("node 1 joined", 3*time.Minute, func() bool {
+		node, err = kube.CoreV1().Nodes().Get(ctx, game1, metav1.GetOptions{})
+		return err == nil
+	})
+	h.requireNoChanges(dir)
 	if node.Labels[model.KubeLabelHostPortOffset] != "10010" {
 		t.Errorf("node 1 offset label = %q", node.Labels[model.KubeLabelHostPortOffset])
 	}
 
 	// Scale down: node 1 and its Node object go.
-	h.tofu(dir, "apply", "-auto-approve", "-var", "game_size=1")
-	if _, err := kube.CoreV1().Nodes().Get(ctx, game1, metav1.GetOptions{}); err == nil {
-		t.Error("Node object of the removed node is still there")
-	}
+	resize(1)
+	h.waitFor("node 1 removed", 3*time.Minute, func() bool {
+		_, err := kube.CoreV1().Nodes().Get(ctx, game1, metav1.GetOptions{})
+		return err != nil
+	})
 	nodes, _ := h.app.Clusters.Nodes(ctx, model.K3dClusterName(instance, "e2e"), nil)
 	if len(nodes) != 2 {
 		t.Errorf("agents after scale down: %+v", nodes)

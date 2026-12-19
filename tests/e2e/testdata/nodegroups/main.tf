@@ -17,11 +17,6 @@ provider "aws" {
   region = "us-east-1"
 }
 
-variable "game_size" {
-  type    = number
-  default = 1
-}
-
 module "network" {
   source = "../../../../platform/modules/network"
   name   = "e2e"
@@ -43,7 +38,7 @@ module "nodegroups" {
     game = {
       min_size      = 0
       max_size      = 2
-      desired_size  = var.game_size
+      desired_size  = 1
       labels        = { role = "game" }
       taints        = [{ key = "role", value = "game", effect = "NO_SCHEDULE" }]
       udp_ports     = "7000-7009"
