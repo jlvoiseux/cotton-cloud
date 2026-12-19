@@ -28,8 +28,9 @@ commands:
   usage       show the budget lines against their targets, and orphaned storage
   backup DIR  snapshot every database and copy them and every bucket to DIR
   restore DIR put a backup's objects back and import its snapshots
-  resolver    print the commands that send macOS's queries for the Route 53
-              zones to Cotton Cloud: cotton resolver | sudo sh
+  resolver    print the commands that send macOS's queries for the private
+              Route 53 zones to Cotton Cloud: cotton resolver | sudo sh
+              (cotton resolver remove | sudo sh undoes it)
   budget LINE SIZE
               set a budget line's target (cotton budget volumes 150Gi)
   reset       remove the instance's containers (-purge: also volumes, networks, state)

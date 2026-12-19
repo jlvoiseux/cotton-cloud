@@ -41,7 +41,7 @@ eval "$(./cotton env)"         # point tofu, the AWS CLI and the SDKs at it
 | 4569 | Grafana |
 | 4570 | Console |
 | 4571 | Admission webhooks (TLS, for clusters) |
-| 4572 | DNS for the Route 53 zones (UDP and TCP): `cotton resolver \| sudo sh` |
+| 4572 | DNS for the private Route 53 zones (UDP and TCP): `cotton resolver \| sudo sh` |
 
 Everything listens on 127.0.0.1 only, with no authentication: see [Security](#security).
 
@@ -87,10 +87,25 @@ Cotton Cloud is a development tool for one machine, and is safe only on these te
   publish) listens on 127.0.0.1, and `-listen` refuses anything else. Do not forward
   or proxy them to a network: there is no authentication, any credentials are
   accepted, and IAM is not enforced.
+- 127.0.0.1 keeps other machines out, not containers. Docker Desktop forwards
+  `host.docker.internal` to the Mac's loopback, and the clusters' pods need the API, so
+  **every container on the Mac can use every service above**, the AWS API and the
+  console included: create and delete resources, read S3 objects, change database
+  passwords. Only run images and workloads you would trust with your Cotton Cloud
+  data. The endpoints only the `cotton` CLI uses (backups and their dumps,
+  environments, the budget) also need the operator token that `cotton serve` writes
+  to `token` in the data directory.
 - Web pages cannot drive it: the console and the API refuse cross-site writes and
   foreign `Host` headers.
 - Database passwords, SSM parameters and Tofu state are stored in plain text in the
-  data directory and in Docker volumes. Use test credentials, never real secrets.
+  data directory and in Docker volumes. The data directory, the state database,
+  snapshots and backups are readable by your user only. Use test credentials, never
+  real secrets.
+- `cotton resolver | sudo sh` writes one `/etc/resolver` file per private hosted zone.
+  It skips zones under real top-level domains (`com`, `dev`, `io`...), `.local` and
+  `.localhost`, so a zone cannot take over real names on the Mac. Name zones under a
+  private domain such as `.internal`. `cotton resolver remove | sudo sh` removes the
+  files again.
 - A shell where `cotton env` was not evaluated talks to real AWS with your real
   credentials. Check `echo $AWS_ENDPOINT_URL` before applying.
 
@@ -129,8 +144,11 @@ environment.
 
 ## License
 
-BSD 3-Clause License. The console vendors [htmx](https://htmx.org) and its SSE
-extension (`internal/console/static`), under their own license.
+BSD 3-Clause License. The repository also holds third-party files under their own
+licenses: htmx and its SSE extension (`internal/console/static`, Zero-Clause BSD) and
+the cluster autoscaler's gRPC protocol (`internal/autoscaler/protos`, Apache 2.0). See
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md), which also covers the Go dependencies
+and the software Cotton Cloud runs.
 
 Cotton Cloud is not affiliated with, endorsed by or sponsored by Amazon Web Services.
 AWS, Amazon EKS, Amazon ECR, Amazon S3, Amazon RDS, Amazon DocumentDB, Amazon

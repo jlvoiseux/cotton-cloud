@@ -27,8 +27,9 @@ writing infrastructure for it, and looking after the machine it runs on. The
 - **OpenTofu 1.10 or later**, or any other client of the AWS APIs: the AWS CLI, the SDKs.
 
 Cotton Cloud is a development tool for one person on one machine. Everything listens on
-127.0.0.1 with no authentication, IAM policies are stored but not enforced, and passwords sit
-in plain text in its data directory and Docker volumes. See [Security](../README.md#security).
+127.0.0.1 with no authentication, so every container on the Mac can use it too; IAM policies
+are stored but not enforced, and passwords sit in plain text in its data directory and Docker
+volumes. See [Security](../README.md#security).
 
 ## Start Cotton Cloud
 
@@ -147,11 +148,17 @@ A VPC peering connection, once accepted, attaches the requester's containers to 
 accepter's network, so the requester can reach the accepter but not the other way round.
 
 Route 53 private hosted zones are served by a DNS server that every cluster's CoreDNS forwards
-to. To resolve them from the Mac as well, run once (and again after creating new zones):
+to. To resolve them from the Mac as well, run once (and again after creating or deleting
+zones, which also removes the files of zones that are gone):
 
 ```sh
 cotton resolver | sudo sh
 ```
+
+It writes one `/etc/resolver` file per zone under a private top-level domain (`.internal`,
+`.test`, `.lan`, `home.arpa`...) and skips the others, so a zone named after a real domain
+never takes over that domain's names on the Mac. `cotton resolver remove | sudo sh` removes
+every file it wrote.
 
 ### Databases and caches
 
@@ -336,6 +343,9 @@ want them.
 - **S3 answers 502 for a few seconds after Docker restarts.** The proxy finds the store's new
   address within 30 seconds.
 - **Names in private zones do not resolve on the Mac.** Run `cotton resolver | sudo sh` again
-  after creating zones.
+  after creating zones. Zones under a real top-level domain (`.com`, `.dev`...) are skipped,
+  as the script's comments say: name them under `.internal` instead.
+- **`cotton` says it needs the operator token.** Run it with the same `-data-dir` (or
+  `COTTON_DATA_DIR`) as `cotton serve`, which writes the token there.
 - **The Mac is short of memory.** Check `cotton usage`, stop environments you are not using, and
   lower `-memory-scale` if your workloads tolerate it.
