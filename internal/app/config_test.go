@@ -18,3 +18,14 @@ func TestMalformedEnvIsAnError(t *testing.T) {
 		t.Errorf("%+v %v", c, err)
 	}
 }
+
+func TestListenIsLoopback(t *testing.T) {
+	for addr, ok := range map[string]bool{
+		"127.0.0.1:4566": true, "localhost:4566": true, "[::1]:4566": true,
+		"0.0.0.0:4566": false, ":4566": false, "192.168.1.2:4566": false, "example.com:4566": false,
+	} {
+		if err := loopback(addr); (err == nil) != ok {
+			t.Errorf("loopback(%q) = %v", addr, err)
+		}
+	}
+}

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -120,7 +121,23 @@ func ParseFlags(name string, args []string) (Config, error) {
 	if fs.NArg() > 0 {
 		return c, fmt.Errorf("unexpected arguments: %s", strings.Join(fs.Args(), " "))
 	}
+	if err := loopback(c.Listen); err != nil {
+		return c, fmt.Errorf("-listen: %w", err)
+	}
 	return c, nil
+}
+
+// loopback refuses an address other machines could reach: the API has no
+// authentication (see SECURITY.md).
+func loopback(addr string) error {
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		return err
+	}
+	if ip := net.ParseIP(host); host != "localhost" && (ip == nil || !ip.IsLoopback()) {
+		return fmt.Errorf("%s is not a loopback address: Cotton Cloud has no authentication", addr)
+	}
+	return nil
 }
 
 func env(name, def string) string {

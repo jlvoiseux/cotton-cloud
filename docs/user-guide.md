@@ -292,7 +292,7 @@ Every flag of `cotton serve` can also be set with an environment variable: `-dat
 | Flag | Default | Meaning |
 |---|---|---|
 | `-instance` | `cotton` | name prefix of every Docker object; run a second instance under another name |
-| `-listen` | `127.0.0.1:4566` | AWS API address |
+| `-listen` | `127.0.0.1:4566` | AWS API address (loopback only) |
 | `-data-dir` | `~/.cotton` | state directory |
 | `-region` | `us-east-1` | region the API answers as |
 | `-account-id` | `123456789012` | account ID the API answers as |
