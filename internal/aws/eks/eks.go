@@ -51,6 +51,7 @@ func New(id aws.Identity, st *store.Store) *aws.RestService {
 	route("DELETE /tags/{arn...}", http.StatusOK, s.untagResource)
 	s.nodegroupRoutes(route)
 	s.addonRoutes(route)
+	s.identityRoutes(route)
 	mux.Handle("/", aws.RestNotImplemented("eks"))
 	return &aws.RestService{Name: "eks", Handler: mux}
 }
@@ -455,6 +456,16 @@ func (s *service) deleteCluster(r *http.Request) (any, error) {
 			return nil, err
 		}
 	}
+	// Pod identity associations and access entries go too.
+	for _, kind := range []string{model.KindEKSPodIdentity, model.KindEKSAccessEntry} {
+		records, err := s.store.ListChildren(kind, name)
+		if err != nil {
+			return nil, err
+		}
+		for _, rec := range records {
+			s.store.Remove(rec.Kind, rec.ID)
+		}
+	}
 	if err := s.store.MarkDeleting(model.KindEKSCluster, name); err != nil {
 		return nil, err
 	}
@@ -565,6 +576,18 @@ func (s *service) objectOfARN(arn string) (*store.Object, error) {
 		return s.store.Get(model.KindEKSNodegroup, res[1]+"/"+res[2])
 	case res[0] == "addon" && len(res) >= 3:
 		return s.store.Get(model.KindEKSAddon, res[1]+"/"+res[2])
+	case res[0] == "podidentityassociation" && len(res) == 3:
+		return s.store.Get(model.KindEKSPodIdentity, res[1]+"/"+res[2])
+	case res[0] == "access-entry" && len(res) >= 3:
+		entries, _ := s.store.ListChildren(model.KindEKSAccessEntry, res[1])
+		for _, o := range entries {
+			var spec model.EKSAccessEntrySpec
+			o.DecodeSpec(&spec)
+			if spec.ARN == arn {
+				return o, nil
+			}
+		}
+		return nil, notFound("access entry " + arn)
 	}
 	return nil, &apierr.NotImplementedError{Service: "eks", Operation: "tags on " + arn}
 }

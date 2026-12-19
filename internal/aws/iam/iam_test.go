@@ -79,3 +79,39 @@ func TestRoleLifecycle(t *testing.T) {
 		t.Errorf("GetRole after delete: %v", err)
 	}
 }
+
+func TestInlinePolicies(t *testing.T) {
+	c := setup(t)
+	ctx := context.Background()
+	c.CreateRole(ctx, &sdkiam.CreateRoleInput{RoleName: sdkaws.String("horde"), AssumeRolePolicyDocument: sdkaws.String(`{"Version":"2012-10-17","Statement":[]}`)})
+	doc := `{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"ssm:GetParameter","Resource":"*"}]}`
+	if _, err := c.PutRolePolicy(ctx, &sdkiam.PutRolePolicyInput{RoleName: sdkaws.String("horde"), PolicyName: sdkaws.String("params"), PolicyDocument: sdkaws.String(doc)}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.PutRolePolicy(ctx, &sdkiam.PutRolePolicyInput{RoleName: sdkaws.String("horde"), PolicyName: sdkaws.String("bad"), PolicyDocument: sdkaws.String("{")}); code(err) != "MalformedPolicyDocument" {
+		t.Errorf("bad document: %v", err)
+	}
+	got, err := c.GetRolePolicy(ctx, &sdkiam.GetRolePolicyInput{RoleName: sdkaws.String("horde"), PolicyName: sdkaws.String("params")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if decoded, _ := url.QueryUnescape(*got.PolicyDocument); decoded != doc {
+		t.Errorf("document %s", *got.PolicyDocument)
+	}
+	list, _ := c.ListRolePolicies(ctx, &sdkiam.ListRolePoliciesInput{RoleName: sdkaws.String("horde")})
+	if len(list.PolicyNames) != 1 || list.PolicyNames[0] != "params" {
+		t.Errorf("list %v", list.PolicyNames)
+	}
+	if _, err := c.DeleteRole(ctx, &sdkiam.DeleteRoleInput{RoleName: sdkaws.String("horde")}); code(err) != "DeleteConflict" {
+		t.Errorf("delete with inline policy: %v", err)
+	}
+	if _, err := c.DeleteRolePolicy(ctx, &sdkiam.DeleteRolePolicyInput{RoleName: sdkaws.String("horde"), PolicyName: sdkaws.String("params")}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.GetRolePolicy(ctx, &sdkiam.GetRolePolicyInput{RoleName: sdkaws.String("horde"), PolicyName: sdkaws.String("params")}); code(err) != "NoSuchEntity" {
+		t.Errorf("get deleted: %v", err)
+	}
+	if _, err := c.DeleteRole(ctx, &sdkiam.DeleteRoleInput{RoleName: sdkaws.String("horde")}); err != nil {
+		t.Error(err)
+	}
+}

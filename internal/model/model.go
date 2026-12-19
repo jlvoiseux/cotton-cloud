@@ -8,6 +8,7 @@ const (
 	KindSubnet              = "subnet"
 	KindIAMRole             = "iam-role"
 	KindIAMPolicyAttachment = "iam-role-policy-attachment"
+	KindIAMRolePolicy       = "iam-role-policy"
 )
 
 // VPCSpec is a VPC. It is realized as a Docker network: clusters and
@@ -49,6 +50,14 @@ type IAMRoleSpec struct {
 
 // IAMPolicyAttachmentSpec attaches a managed policy (an ARN, never resolved)
 // to a role. Its id is "<role>|<policy ARN>", its parent the role.
+// IAMRolePolicySpec is an inline policy of a role, a record. Its id is
+// "<role>|<policy name>", its parent the role.
+type IAMRolePolicySpec struct {
+	Role     string `json:"role"`
+	Name     string `json:"name"`
+	Document string `json:"document"`
+}
+
 type IAMPolicyAttachmentSpec struct {
 	Role      string `json:"role"`
 	PolicyARN string `json:"policyArn"`

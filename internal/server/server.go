@@ -3,6 +3,7 @@ package server
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"log/slog"
 	"net"
@@ -13,6 +14,7 @@ import (
 type Server struct {
 	httpServer *http.Server
 	listener   net.Listener
+	tls        *tls.Config
 }
 
 func New(addr string, handler http.Handler) *Server {
@@ -29,6 +31,9 @@ func (s *Server) Start() error {
 	ln, err := net.Listen("tcp", s.httpServer.Addr)
 	if err != nil {
 		return err
+	}
+	if s.tls != nil {
+		ln = tls.NewListener(ln, s.tls)
 	}
 	s.listener = ln
 	slog.Info("server started", "addr", ln.Addr().String())

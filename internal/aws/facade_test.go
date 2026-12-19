@@ -18,13 +18,16 @@ import (
 	"github.com/jlvoiseux/cotton_cloud/internal/aws"
 	stssvc "github.com/jlvoiseux/cotton_cloud/internal/aws/sts"
 	"github.com/jlvoiseux/cotton_cloud/internal/awstest"
+	"github.com/jlvoiseux/cotton_cloud/internal/store"
 )
 
 var testID = aws.Identity{AccountID: "123456789012", Region: "us-east-1", Partition: "aws"}
 
 func newFacade(t *testing.T) (*aws.Facade, *httptest.Server) {
 	f := aws.NewFacade()
-	f.AddQuery(stssvc.New(testID))
+	st, _ := store.Open(":memory:")
+	t.Cleanup(func() { st.Close() })
+	f.AddQuery(stssvc.New(testID, st))
 	srv := httptest.NewServer(f)
 	t.Cleanup(srv.Close)
 	return f, srv

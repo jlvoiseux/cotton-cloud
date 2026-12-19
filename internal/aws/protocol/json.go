@@ -17,6 +17,7 @@ type JSONRequest struct {
 // Cloud serves.
 var jsonTargetPrefixToService = map[string]string{
 	"AmazonEC2ContainerRegistry_V20150921": "ecr",
+	"AmazonSSM":                            "ssm",
 }
 
 // contentType is what every JSON-protocol service Cotton Cloud serves

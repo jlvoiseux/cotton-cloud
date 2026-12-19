@@ -20,6 +20,9 @@ type AddonReconciler struct {
 	// Observability is false when the regional stack is off: the
 	// observability add-on then fails, loudly.
 	Observability bool
+	// PodIdentity is where clusters find Cotton Cloud's webhook and API,
+	// nil until they listen.
+	PodIdentity *PodIdentityConfig
 }
 
 var _ reconcile.Reconciler = (*AddonReconciler)(nil)
@@ -78,6 +81,8 @@ func (r *AddonReconciler) objects(spec model.EKSAddonSpec, cluster *store.Object
 		return observability.AddonObjects(spec.Cluster, model.Env(cluster.Tags)), nil
 	case model.AddonEBSCSI:
 		return ebsObjects(), nil
+	case model.AddonPodIdentity:
+		return podIdentityObjects(r.PodIdentity, spec.Cluster)
 	}
 	return nil, fmt.Errorf("add-on %s is not served", spec.Name)
 }

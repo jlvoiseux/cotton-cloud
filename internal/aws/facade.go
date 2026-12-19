@@ -83,7 +83,9 @@ func (f *Facade) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	requestID := protocol.GenerateRequestID()
-	service := protocol.ParseSigV4(r).Service
+	sig := protocol.ParseSigV4(r)
+	service := sig.Service
+	r = r.WithContext(WithAccessKey(r.Context(), sig.AccessKey))
 	sw := &statusWriter{ResponseWriter: w, status: http.StatusOK}
 	operation := "unknown"
 	defer func() {

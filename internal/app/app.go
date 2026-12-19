@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"time"
 
 	"github.com/jlvoiseux/cotton_cloud/internal/aws"
@@ -20,6 +21,7 @@ import (
 	"github.com/jlvoiseux/cotton_cloud/internal/aws/iam"
 	"github.com/jlvoiseux/cotton_cloud/internal/aws/rds"
 	"github.com/jlvoiseux/cotton_cloud/internal/aws/s3control"
+	"github.com/jlvoiseux/cotton_cloud/internal/aws/ssm"
 	"github.com/jlvoiseux/cotton_cloud/internal/aws/sts"
 	"github.com/jlvoiseux/cotton_cloud/internal/console"
 	"github.com/jlvoiseux/cotton_cloud/internal/eks"
@@ -46,6 +48,7 @@ type App struct {
 	Server   *server.Server
 	S3Proxy  *server.Server
 	Console  *server.Server // nil when off
+	Webhooks *server.Server // admission webhooks, over TLS
 	Docker   runtime.Docker
 	Clusters runtime.Clusters
 	Regional *regional.Set
@@ -55,6 +58,9 @@ type App struct {
 	Orphans *usage.Orphans
 
 	clusterReconciler *eks.ClusterReconciler
+	addonReconciler   *eks.AddonReconciler
+	webhookCA         []byte
+	podIdentity       atomic.Pointer[eks.PodIdentityConfig]
 	// VM is the Docker VM's capacity, read at startup.
 	VM runtime.VM
 }
@@ -100,11 +106,12 @@ func New(cfg Config) (*App, error) {
 	a.Manager.Register(model.KindVPC, &vpc.Reconciler{Instance: cfg.Instance, Docker: docker, Regional: a.Regional})
 	a.Manager.Register(model.KindEKSCluster, a.clusterReconciler)
 	a.registerDatabases()
-	a.Manager.Register(model.KindEKSAddon, &eks.AddonReconciler{Instance: cfg.Instance, Store: st, Clusters: a.Clusters, Observability: cfg.Observability})
+	a.addonReconciler = &eks.AddonReconciler{Instance: cfg.Instance, Store: st, Clusters: a.Clusters, Observability: cfg.Observability}
+	a.Manager.Register(model.KindEKSAddon, a.addonReconciler)
 	a.Manager.Register(model.KindEKSNodegroup, &eks.NodegroupReconciler{Instance: cfg.Instance, Store: st, Clusters: a.Clusters,
 		Docker: docker, MemoryScale: cfg.MemoryScale, VolumesDir: cfg.VolumesDir, MaxCPUs: a.vmCPUs})
 
-	a.Facade.AddQuery(sts.New(id))
+	a.Facade.AddQuery(sts.New(id, st))
 	a.Facade.AddQuery(ec2.New(id, st))
 	a.Facade.AddQuery(iam.New(id, st))
 	a.Facade.AddQuery(rds.New(id, st))
@@ -115,7 +122,15 @@ func New(cfg Config) (*App, error) {
 		return ep.HostEndpoint
 	})
 	a.Facade.AddJSON(ecr.New(id, st, reg, a.registryHost))
+	a.Facade.AddJSON(ssm.New(id, st))
 	a.Facade.HandleInternal("POST /_cotton/eks/authenticate", eks.WebhookHandler(cfg.AccountID))
+	a.Facade.HandleInternal("GET /_cotton/eks/pod-identity/{cluster}/credentials", eks.PodIdentityCredentials(cfg.Instance, id, st, a.Clusters))
+	tlsConfig, ca, err := server.SelfSigned(filepath.Join(cfg.DataDir, "webhook"), []string{"host.k3d.internal", "host.docker.internal", "localhost", "127.0.0.1"})
+	if err != nil {
+		return nil, fmt.Errorf("webhook certificate: %w", err)
+	}
+	a.webhookCA = ca
+	a.Webhooks = server.NewTLS(fmt.Sprintf("127.0.0.1:%d", cfg.WebhookPort), server.Local(eks.PodIdentityWebhook(st, a.podIdentity.Load)), tlsConfig)
 	a.Facade.SetS3Control(s3control.New(st))
 	a.Facade.HandleInternal("GET /_cotton/endpoints", http.HandlerFunc(a.serveEndpoints))
 	a.Facade.HandleInternal("GET /_cotton/metrics", metrics.Handler())
@@ -160,6 +175,9 @@ func (a *App) Run(ctx context.Context) error {
 			return err
 		}
 	}
+	if err := a.Webhooks.Start(); err != nil {
+		return err
+	}
 	if a.Config.Observability {
 		// Prometheus scrapes the API on its actual port.
 		hash, err := a.Stack.WriteConfig(portOf(a.Server.Addr()))
@@ -178,6 +196,18 @@ func (a *App) Run(ctx context.Context) error {
 	// Cluster nodes reach the API on the host through host.k3d.internal,
 	// which k3d maps to the host on every platform.
 	a.clusterReconciler.WebhookURL = "http://host.k3d.internal:" + portOf(a.Server.Addr()) + "/_cotton/eks/authenticate"
+	podIdentity := &eks.PodIdentityConfig{
+		WebhookURL: "https://host.k3d.internal:" + portOf(a.Webhooks.Addr()),
+		CABundle:   a.webhookCA,
+		APIURL:     "http://host.k3d.internal:" + portOf(a.Server.Addr()),
+		Region:     a.Config.Region,
+		S3URL: func() string {
+			ep, _ := regional.Endpoint(a.Store, "s3")
+			return ep.NetworkEndpoint
+		},
+	}
+	a.podIdentity.Store(podIdentity)
+	a.addonReconciler.PodIdentity = podIdentity
 	go a.Usage.Run(ctx)
 	done := make(chan struct{})
 	go func() {
@@ -195,6 +225,7 @@ func (a *App) Run(ctx context.Context) error {
 	defer cancel()
 	a.Server.Shutdown(shutdownCtx)
 	a.S3Proxy.Shutdown(shutdownCtx)
+	a.Webhooks.Shutdown(shutdownCtx)
 	if a.Console != nil {
 		a.Console.Shutdown(shutdownCtx)
 	}

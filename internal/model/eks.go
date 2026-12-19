@@ -285,17 +285,70 @@ const (
 	AddonObservability = "amazon-cloudwatch-observability"
 	// AddonEBSCSI serves the volume classes (StorageClassGP3 and others).
 	AddonEBSCSI = "aws-ebs-csi-driver"
+	// AddonPodIdentity gives pods credentials of their association's role.
+	AddonPodIdentity = "eks-pod-identity-agent"
 )
 
 var Addons = map[string]struct {
 	Version string
 	Builtin bool // provided by k3s: a record
 }{
-	AddonObservability:       {"v4.3.0-eksbuild.1", false},
-	AddonEBSCSI:              {"v1.45.0-eksbuild.2", false},
-	"coredns":                {"v1.12.1-eksbuild.2", true},
-	"kube-proxy":             {"v1.33.0-eksbuild.2", true},
-	"vpc-cni":                {"v1.19.5-eksbuild.1", true},
-	"eks-pod-identity-agent": {"v1.3.7-eksbuild.2", true},
-	"metrics-server":         {"v0.7.2-eksbuild.3", true},
+	AddonObservability: {"v4.3.0-eksbuild.1", false},
+	AddonEBSCSI:        {"v1.45.0-eksbuild.2", false},
+	"coredns":          {"v1.12.1-eksbuild.2", true},
+	"kube-proxy":       {"v1.33.0-eksbuild.2", true},
+	"vpc-cni":          {"v1.19.5-eksbuild.1", true},
+	AddonPodIdentity:   {"v1.3.7-eksbuild.2", false},
+	"metrics-server":   {"v0.7.2-eksbuild.3", true},
+}
+
+// EKS records of who may do what.
+const (
+	// KindEKSPodIdentity is a pod identity association: pods of a service
+	// account get credentials of a role. Its id is "<cluster>/<association
+	// id>", its parent the cluster.
+	KindEKSPodIdentity = "eks-pod-identity-association"
+	// KindEKSAccessEntry is an access entry, a record (every EKS token is
+	// an admin on Cotton Cloud). Its id is "<cluster>|<principal ARN>".
+	KindEKSAccessEntry = "eks-access-entry"
+)
+
+// EKSPodIdentitySpec is a pod identity association.
+type EKSPodIdentitySpec struct {
+	Cluster            string  `json:"cluster"`
+	ID                 string  `json:"id"`
+	ARN                string  `json:"arn"`
+	Namespace          string  `json:"namespace"`
+	ServiceAccount     string  `json:"serviceAccount"`
+	RoleARN            string  `json:"roleArn"`
+	TargetRoleARN      string  `json:"targetRoleArn,omitempty"`
+	DisableSessionTags bool    `json:"disableSessionTags"`
+	CreatedAt          float64 `json:"createdAt"`
+}
+
+// EKSAccessEntrySpec is an access entry with its access policies.
+type EKSAccessEntrySpec struct {
+	Cluster          string               `json:"cluster"`
+	PrincipalARN     string               `json:"principalArn"`
+	ARN              string               `json:"arn"`
+	KubernetesGroups []string             `json:"kubernetesGroups"`
+	Username         string               `json:"username"`
+	Type             string               `json:"type"`
+	Policies         []EKSAccessPolicyRef `json:"policies,omitempty"`
+	CreatedAt        float64              `json:"createdAt"`
+}
+
+// EKSAccessPolicyRef is an access policy associated with an entry.
+type EKSAccessPolicyRef struct {
+	PolicyARN    string   `json:"policyArn"`
+	ScopeType    string   `json:"scopeType"`
+	Namespaces   []string `json:"namespaces,omitempty"`
+	AssociatedAt float64  `json:"associatedAt"`
+}
+
+// EKSAccessPolicies are the access policies EKS offers.
+var EKSAccessPolicies = []string{
+	"AmazonEKSAdminPolicy", "AmazonEKSClusterAdminPolicy", "AmazonEKSEditPolicy", "AmazonEKSViewPolicy",
+	"AmazonEKSAdminViewPolicy", "AmazonEKSAutoNodePolicy", "AmazonEKSBlockStoragePolicy",
+	"AmazonEKSComputePolicy", "AmazonEKSLoadBalancingPolicy", "AmazonEKSNetworkingPolicy",
 }

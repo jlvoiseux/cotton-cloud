@@ -7,6 +7,7 @@ package iam
 
 import (
 	"context"
+	"encoding/json"
 	"encoding/xml"
 	"net/http"
 	"net/url"
@@ -43,6 +44,9 @@ func New(id aws.Identity, st *store.Store) *aws.QueryService {
 			"UntagRole":                   s.untagRole,
 			"ListRoleTags":                s.listRoleTags,
 			"ListRolePolicies":            s.listRolePolicies,
+			"PutRolePolicy":               s.putRolePolicy,
+			"GetRolePolicy":               s.getRolePolicy,
+			"DeleteRolePolicy":            s.deleteRolePolicy,
 			"ListAttachedRolePolicies":    s.listAttachedRolePolicies,
 			"AttachRolePolicy":            s.attachRolePolicy,
 			"DetachRolePolicy":            s.detachRolePolicy,
@@ -164,6 +168,13 @@ func (s *service) deleteRole(ctx context.Context, p aws.Params) (any, error) {
 	if len(attached) > 0 {
 		return nil, &aws.Error{Code: "DeleteConflict", Status: http.StatusConflict, Message: "Cannot delete entity, must detach all policies first."}
 	}
+	inline, err := s.store.ListChildren(model.KindIAMRolePolicy, name)
+	if err != nil {
+		return nil, err
+	}
+	if len(inline) > 0 {
+		return nil, &aws.Error{Code: "DeleteConflict", Status: http.StatusConflict, Message: "Cannot delete entity, must delete policies first."}
+	}
 	return nil, s.store.Remove(model.KindIAMRole, name)
 }
 
@@ -235,17 +246,99 @@ func (s *service) listRoleTags(ctx context.Context, p aws.Params) (any, error) {
 
 type listRolePoliciesResult struct {
 	XMLName     xml.Name `xml:"Result"`
-	PolicyNames struct{} `xml:"PolicyNames"`
+	PolicyNames []string `xml:"PolicyNames>member"`
 	IsTruncated bool     `xml:"IsTruncated"`
+}
+
+type getRolePolicyResult struct {
+	XMLName        xml.Name `xml:"Result"`
+	RoleName       string   `xml:"RoleName"`
+	PolicyName     string   `xml:"PolicyName"`
+	PolicyDocument string   `xml:"PolicyDocument"`
+}
+
+// putRolePolicy records an inline policy. Its document is kept as given
+// (IAM is not enforced) but must be JSON; GetRolePolicy returns it
+// URL-encoded, as AWS does.
+func (s *service) putRolePolicy(ctx context.Context, p aws.Params) (any, error) {
+	role := p.String("RoleName")
+	name, err := p.Required("PolicyName")
+	if err != nil {
+		return nil, err
+	}
+	doc, err := p.Required("PolicyDocument")
+	if err != nil {
+		return nil, err
+	}
+	if !json.Valid([]byte(doc)) {
+		return nil, &aws.Error{Code: "MalformedPolicyDocument", Status: 400, Message: "Syntax errors in policy."}
+	}
+	if _, err := s.getRoleObject(role); err != nil {
+		return nil, err
+	}
+	spec := model.IAMRolePolicySpec{Role: role, Name: name, Document: doc}
+	id := role + "|" + name
+	if _, err := s.store.Get(model.KindIAMRolePolicy, id); err == nil {
+		return nil, s.store.UpdateSpec(model.KindIAMRolePolicy, id, spec)
+	}
+	o, err := s.store.Create(model.KindIAMRolePolicy, id, role, spec, nil)
+	if err != nil {
+		return nil, err
+	}
+	s.store.UpdateStatus(o.Kind, o.ID, store.StatusUpdate{Phase: store.PhaseActive, ObservedGeneration: o.Generation})
+	return nil, nil
+}
+
+func (s *service) rolePolicy(p aws.Params) (*store.Object, model.IAMRolePolicySpec, error) {
+	var spec model.IAMRolePolicySpec
+	role, name := p.String("RoleName"), p.String("PolicyName")
+	if _, err := s.getRoleObject(role); err != nil {
+		return nil, spec, err
+	}
+	o, err := s.store.Get(model.KindIAMRolePolicy, role+"|"+name)
+	if err != nil {
+		return nil, spec, &aws.Error{Code: "NoSuchEntity", Status: http.StatusNotFound,
+			Message: "The role policy with name " + name + " cannot be found."}
+	}
+	o.DecodeSpec(&spec)
+	return o, spec, nil
+}
+
+func (s *service) getRolePolicy(ctx context.Context, p aws.Params) (any, error) {
+	_, spec, err := s.rolePolicy(p)
+	if err != nil {
+		return nil, err
+	}
+	return &getRolePolicyResult{RoleName: spec.Role, PolicyName: spec.Name, PolicyDocument: url.QueryEscape(spec.Document)}, nil
+}
+
+func (s *service) deleteRolePolicy(ctx context.Context, p aws.Params) (any, error) {
+	o, _, err := s.rolePolicy(p)
+	if err != nil {
+		return nil, err
+	}
+	return nil, s.store.Remove(o.Kind, o.ID)
 }
 
 // listRolePolicies lists inline policies: there are none (PutRolePolicy is
 // not implemented).
 func (s *service) listRolePolicies(ctx context.Context, p aws.Params) (any, error) {
-	if _, err := s.getRoleObject(p.String("RoleName")); err != nil {
+	name := p.String("RoleName")
+	if _, err := s.getRoleObject(name); err != nil {
 		return nil, err
 	}
-	return &listRolePoliciesResult{}, nil
+	objs, err := s.store.ListChildren(model.KindIAMRolePolicy, name)
+	if err != nil {
+		return nil, err
+	}
+	res := &listRolePoliciesResult{}
+	for _, o := range objs {
+		var spec model.IAMRolePolicySpec
+		o.DecodeSpec(&spec)
+		res.PolicyNames = append(res.PolicyNames, spec.Name)
+	}
+	sort.Strings(res.PolicyNames)
+	return res, nil
 }
 
 type attachedPolicy struct {

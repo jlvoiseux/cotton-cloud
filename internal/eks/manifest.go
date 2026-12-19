@@ -2,6 +2,8 @@ package eks
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 
@@ -139,3 +141,10 @@ func ptr[T any](v T) *T { return &v }
 // tolerateAll lets a system pod run on any node, tainted or not, as EKS
 // add-ons do.
 var tolerateAll = []corev1.Toleration{{Operator: corev1.TolerationOpExists}}
+
+// hash is a short digest of a configuration, as a pod template
+// annotation: pods restart when it changes.
+func hash(s string) string {
+	sum := sha256.Sum256([]byte(s))
+	return hex.EncodeToString(sum[:8])
+}
