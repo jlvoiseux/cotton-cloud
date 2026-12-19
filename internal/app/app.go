@@ -165,7 +165,10 @@ func New(cfg Config) (*App, error) {
 	a.S3Proxy = server.New(fmt.Sprintf("127.0.0.1:%d", cfg.S3Port), server.Local(s3proxy.New(func() string {
 		st, _ := regional.Endpoint(a.Store, "s3")
 		return st.HostEndpoint
-	}, s3control.BucketTags{Store: st}, &s3proxy.Configs{Store: st})))
+	}, s3control.BucketTags{Store: st}, &s3proxy.Configs{Store: st}, func() string {
+		st, _ := regional.Endpoint(a.Store, "s3")
+		return st.Extra["filer"]
+	})))
 	if cfg.ConsolePort >= 0 {
 		c, err := console.New(console.Deps{
 			Instance: cfg.Instance, Region: cfg.Region, Store: st, Docker: docker, Clusters: a.Clusters,

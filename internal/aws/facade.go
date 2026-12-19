@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/jlvoiseux/cotton_cloud/internal/aws/protocol"
 	"github.com/jlvoiseux/cotton_cloud/internal/metrics"
@@ -25,6 +26,11 @@ type QueryService struct {
 	EC2Style  bool   // EC2's response and error shapes differ from the rest
 	Codes     ErrorCodes
 	Actions   map[string]Action
+
+	// mu runs one operation at a time: operations read, change and write
+	// records, and concurrent ones (Terraform applies in parallel) would
+	// lose each other's changes.
+	mu sync.Mutex
 }
 
 // JSONService is a service on the JSON protocol (X-Amz-Target): ECR.
@@ -32,6 +38,8 @@ type JSONService struct {
 	Name    string
 	Codes   ErrorCodes
 	Actions map[string]Action
+
+	mu sync.Mutex // see QueryService
 }
 
 // RestService is a service on the REST-JSON protocol (EKS). It routes its
@@ -39,6 +47,8 @@ type JSONService struct {
 type RestService struct {
 	Name    string
 	Handler http.Handler
+
+	mu sync.Mutex // see QueryService
 }
 
 type Facade struct {
@@ -102,7 +112,9 @@ func (f *Facade) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if s, ok := f.rest[service]; ok {
 		sw.Header().Set("x-amzn-RequestId", requestID)
+		s.mu.Lock()
 		s.Handler.ServeHTTP(sw, r)
+		s.mu.Unlock()
 		// The service's mux records the route it matched.
 		operation = r.Pattern
 		return
@@ -136,7 +148,9 @@ func (f *Facade) serveQuery(w http.ResponseWriter, r *http.Request, s *QueryServ
 		writeQueryError(w, s, NotImplemented(s.Name, qr.Action), requestID)
 		return
 	}
+	s.mu.Lock()
 	result, err := action(r.Context(), Params(qr.Params))
+	s.mu.Unlock()
 	if err != nil {
 		awsErr := toAWSError(err, s.Codes)
 		log.Debug("request failed", "code", awsErr.Code, "message", awsErr.Message)
@@ -188,7 +202,9 @@ func (f *Facade) serveJSON(w http.ResponseWriter, r *http.Request, s *JSONServic
 		protocol.EncodeJSONError(w, e.Status, e.Code, e.Message)
 		return
 	}
+	s.mu.Lock()
 	result, err := action(r.Context(), Params(jr.Params))
+	s.mu.Unlock()
 	if err != nil {
 		e := toAWSError(err, s.Codes)
 		log.Debug("request failed", "code", e.Code, "message", e.Message)

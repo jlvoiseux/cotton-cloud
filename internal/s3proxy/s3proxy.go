@@ -10,7 +10,11 @@
 // Configs.
 // Workloads on VPC networks talk to the store directly.
 //
-// Path-style addressing only (s3_use_path_style / use_path_style).
+// ListBuckets is answered from the store's filer (see ListBuckets).
+//
+// Path-style addressing, and virtual-hosted style on <bucket>.localhost
+// (what SDKs use by default with an endpoint on localhost), turned into
+// path style for the store.
 package s3proxy
 
 import (
@@ -18,6 +22,7 @@ import (
 	"encoding/xml"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httputil"
 	"net/url"
@@ -39,8 +44,10 @@ type createBucketConfiguration struct {
 
 // New returns a proxy to the store. backend returns the store's current
 // address (it changes if the container is recreated); "" means not ready.
-// configs, when not nil, keeps the sub-resources the store lacks.
-func New(backend func() string, tags Tags, configs *Configs) http.Handler {
+// configs, when not nil, keeps the sub-resources the store lacks. filer,
+// when not nil, returns the store's filer address, which ListBuckets is
+// answered from (see ListBuckets).
+func New(backend func() string, tags Tags, configs *Configs, filer func() string) http.Handler {
 	rp := &httputil.ReverseProxy{
 		Rewrite: func(r *httputil.ProxyRequest) {
 			u, _ := url.Parse(backend())
@@ -53,6 +60,18 @@ func New(backend func() string, tags Tags, configs *Configs) http.Handler {
 		if backend() == "" {
 			http.Error(w, "S3 store not ready", http.StatusServiceUnavailable)
 			return
+		}
+		if b := virtualBucket(r.Host); b != "" {
+			r.URL.Path = "/" + b + r.URL.Path
+			if r.URL.RawPath != "" {
+				r.URL.RawPath = "/" + b + r.URL.RawPath
+			}
+		}
+		if filer != nil && r.Method == http.MethodGet && strings.Trim(r.URL.Path, "/") == "" {
+			if f := filer(); f != "" {
+				serveListBuckets(w, r, f)
+				return
+			}
 		}
 		if configs != nil {
 			if bucket, sub, ok := subResource(r); ok {
@@ -109,6 +128,20 @@ func bucketOnly(r *http.Request) (string, bool) {
 		return "", false
 	}
 	return path, true
+}
+
+// virtualBucket returns the bucket of a virtual-hosted-style request
+// (<bucket>.localhost), or "".
+func virtualBucket(hostport string) string {
+	host := hostport
+	if h, _, err := net.SplitHostPort(hostport); err == nil {
+		host = h
+	}
+	host = strings.ToLower(strings.TrimSuffix(host, "."))
+	if b, ok := strings.CutSuffix(host, ".localhost"); ok {
+		return strings.TrimSuffix(b, ".s3")
+	}
+	return ""
 }
 
 // bucketExists asks the store (unsigned: the store serves the Mac's

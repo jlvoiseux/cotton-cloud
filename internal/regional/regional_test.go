@@ -3,6 +3,7 @@ package regional
 import (
 	"context"
 	"errors"
+	"strconv"
 	"testing"
 
 	"github.com/jlvoiseux/cotton_cloud/internal/runtime"
@@ -78,5 +79,26 @@ func TestFinalizeRemovesContainer(t *testing.T) {
 	r.Reconcile(context.Background(), o)
 	if err := r.Finalize(context.Background(), o); err != nil || d.Container("t-s3") != nil {
 		t.Errorf("finalize: err %v, container %v", err, d.Container("t-s3"))
+	}
+}
+
+func TestReconcilePublishesExtraPorts(t *testing.T) {
+	st, _ := store.Open(":memory:")
+	defer st.Close()
+	set := testSet()
+	svc := set.Services["s3"]
+	svc.ExtraPorts = map[string]int{"filer": 8888}
+	set.Services["s3"] = svc
+	set.Ensure(st)
+	d := runtime.NewFakeDocker()
+	o, _ := st.Get(Kind, "s3")
+	out, err := (&Reconciler{Set: set, Docker: d}).Reconcile(context.Background(), o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := d.Container("t-s3")
+	want := "http://localhost:" + strconv.Itoa(c.Ports["8888/tcp"])
+	if got := out.Status.(Status).Extra["filer"]; c.Ports["8888/tcp"] == 0 || got != want {
+		t.Errorf("filer endpoint = %q, want %q", got, want)
 	}
 }

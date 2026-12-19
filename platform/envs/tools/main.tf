@@ -143,7 +143,10 @@ resource "helm_release" "agent_workspace" {
   chart            = "${path.module}/charts/agent-workspace"
   namespace        = "horde"
   create_namespace = true
-  depends_on       = [module.addons]
+  # The claim binds when the agent's pod first uses it (gp3-retain waits
+  # for its first consumer), so there is nothing to wait for.
+  wait       = false
+  depends_on = [module.addons]
 }
 
 # Private names for the farm's services, answered in the VPC (and, on

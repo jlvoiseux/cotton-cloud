@@ -2,6 +2,8 @@ package ec2_test
 
 import (
 	"context"
+	"fmt"
+	"sync"
 	"testing"
 
 	sdkaws "github.com/aws/aws-sdk-go-v2/aws"
@@ -368,5 +370,36 @@ func TestEgressRouting(t *testing.T) {
 	}
 	if _, err := c.DeleteVpc(ctx, &sdkec2.DeleteVpcInput{VpcId: &vpc}); err != nil {
 		t.Errorf("delete VPC: %v", err)
+	}
+}
+
+// Terraform associates subnets in parallel: none may be lost.
+func TestConcurrentAssociations(t *testing.T) {
+	c, _ := setup(t)
+	ctx := context.Background()
+	vpc := newVPC(t, c, "10.0.0.0/16")
+	rt, err := c.CreateRouteTable(ctx, &sdkec2.CreateRouteTableInput{VpcId: &vpc})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var subnets []string
+	for i := range 8 {
+		subnets = append(subnets, newSubnet(t, c, vpc, fmt.Sprintf("10.0.%d.0/24", i)))
+	}
+	var wg sync.WaitGroup
+	for _, sub := range subnets {
+		wg.Go(func() {
+			if _, err := c.AssociateRouteTable(ctx, &sdkec2.AssociateRouteTableInput{RouteTableId: rt.RouteTable.RouteTableId, SubnetId: &sub}); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	wg.Wait()
+	out, err := c.DescribeRouteTables(ctx, &sdkec2.DescribeRouteTablesInput{RouteTableIds: []string{*rt.RouteTable.RouteTableId}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := len(out.RouteTables[0].Associations); n != len(subnets) {
+		t.Errorf("%d associations, want %d", n, len(subnets))
 	}
 }

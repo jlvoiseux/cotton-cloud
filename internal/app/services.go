@@ -35,6 +35,9 @@ func regionalServices(cfg Config) *regional.Set {
 				Hostname:  "s3.cotton.internal",
 				ProbePath: "/healthz",
 				Mounts:    []string{s3Volume + ":/data"},
+				// The filer, for the S3 proxy's ListBuckets: the store
+				// shows no bucket to requests without an IAM identity.
+				ExtraPorts: map[string]int{"filer": 8888},
 			},
 			"ecr": {
 				Name:  "ecr",

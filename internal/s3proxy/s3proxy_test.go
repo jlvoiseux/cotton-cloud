@@ -41,7 +41,7 @@ func TestProxyPassesThroughAndTracksBucketTags(t *testing.T) {
 	}))
 	defer backend.Close()
 	tags := &memTags{tags: map[string]map[string]string{}}
-	proxy := httptest.NewServer(New(func() string { return backend.URL }, tags, nil))
+	proxy := httptest.NewServer(New(func() string { return backend.URL }, tags, nil, nil))
 	defer proxy.Close()
 
 	do := func(method, path, body string) *http.Response {
@@ -82,7 +82,7 @@ func TestProxyPassesThroughAndTracksBucketTags(t *testing.T) {
 }
 
 func TestProxyNotReady(t *testing.T) {
-	proxy := httptest.NewServer(New(func() string { return "" }, &memTags{}, nil))
+	proxy := httptest.NewServer(New(func() string { return "" }, &memTags{}, nil, nil))
 	defer proxy.Close()
 	resp, err := http.Get(proxy.URL + "/bucket")
 	if err != nil {
@@ -90,5 +90,38 @@ func TestProxyNotReady(t *testing.T) {
 	}
 	if resp.StatusCode != http.StatusServiceUnavailable {
 		t.Errorf("status = %d, want 503", resp.StatusCode)
+	}
+}
+
+func TestVirtualHostedStyle(t *testing.T) {
+	var got []string
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got = append(got, r.Method+" "+r.URL.Path)
+	}))
+	defer backend.Close()
+	tags := &memTags{tags: map[string]map[string]string{}}
+	proxy := httptest.NewServer(New(func() string { return backend.URL }, tags, nil, nil))
+	defer proxy.Close()
+	for _, c := range []struct{ host, path string }{
+		{"cos-backups.localhost:4567", "/"},
+		{"cos-backups.localhost", "/dumps/a.sql"},
+		{"localhost:4567", "/other/key"},
+	} {
+		req, _ := http.NewRequest("PUT", proxy.URL+c.path, nil)
+		req.Host = c.host
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+	}
+	want := []string{"PUT /cos-backups/", "PUT /cos-backups/dumps/a.sql", "PUT /other/key"}
+	for i := range want {
+		if i >= len(got) || got[i] != want[i] {
+			t.Fatalf("store saw %q, want %q", got, want)
+		}
+	}
+	if _, ok := tags.tags["cos-backups"]; !ok {
+		t.Error("virtual-hosted CreateBucket not tracked")
 	}
 }

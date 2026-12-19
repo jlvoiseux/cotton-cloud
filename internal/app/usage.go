@@ -39,14 +39,15 @@ func (a *App) newUsage() {
 // s3Client talks to the S3 store directly, path-style. The store accepts
 // any credentials.
 func (a *App) s3Client() (*sdks3.Client, bool) {
-	ep, ok := regional.Endpoint(a.Store, "s3")
-	if !ok {
+	// Through the proxy, which answers ListBuckets (the store does not).
+	if _, ok := regional.Endpoint(a.Store, "s3"); !ok || a.S3Proxy == nil {
 		return nil, false
 	}
+	endpoint := "http://127.0.0.1:" + portOf(a.S3Proxy.Addr())
 	cfg := sdkaws.Config{Region: a.Config.Region,
 		Credentials: credentials.NewStaticCredentialsProvider("cotton", "cotton", "")}
 	return sdks3.NewFromConfig(cfg, func(o *sdks3.Options) {
-		o.BaseEndpoint = sdkaws.String(ep.HostEndpoint)
+		o.BaseEndpoint = sdkaws.String(endpoint)
 		o.UsePathStyle = true
 	}), true
 }

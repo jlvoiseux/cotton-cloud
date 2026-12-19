@@ -26,7 +26,7 @@ func TestBucketConfigs(t *testing.T) {
 	}))
 	defer backend.Close()
 	configs := &Configs{Store: st}
-	proxy := httptest.NewServer(New(func() string { return backend.URL }, &memTags{tags: map[string]map[string]string{}}, configs))
+	proxy := httptest.NewServer(New(func() string { return backend.URL }, &memTags{tags: map[string]map[string]string{}}, configs, nil))
 	defer proxy.Close()
 	do := func(method, path, body string) (int, string) {
 		req, _ := http.NewRequest(method, proxy.URL+path, strings.NewReader(body))

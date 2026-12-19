@@ -29,6 +29,7 @@ var Args = []string{
 	"--scale-down-unneeded-time=2m",
 	"--scale-down-delay-after-add=2m",
 	"--scale-down-unready-time=5m",
+	"--unremovable-node-recheck-timeout=1m",
 	"--max-node-provision-time=5m",
 	"--skip-nodes-with-local-storage=false",
 	"--skip-nodes-with-system-pods=false",

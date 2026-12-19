@@ -37,6 +37,9 @@ type Service struct {
 	ProbePath string
 	// Memory caps the container (0: no cap).
 	Memory int64
+	// ExtraPorts are more container ports published on the Mac (on free
+	// ports), by name; Status.Extra records where.
+	ExtraPorts map[string]int
 }
 
 // Status is what the reconciler records for a service.
@@ -46,6 +49,8 @@ type Status struct {
 	HostEndpoint string `json:"hostEndpoint"`
 	// NetworkEndpoint is how containers and pods on a VPC network reach it.
 	NetworkEndpoint string `json:"networkEndpoint"`
+	// Extra maps each of the service's ExtraPorts to its Mac endpoint.
+	Extra map[string]string `json:"extra,omitempty"`
 }
 
 type spec struct {
@@ -128,6 +133,10 @@ func (r *Reconciler) Reconcile(ctx context.Context, o *store.Object) (reconcile.
 		return reconcile.Outcome{}, err
 	}
 	mounts := append([]string{}, svc.Mounts...)
+	ports := []runtime.Port{{HostPort: svc.HostPort, ContainerPort: svc.ContainerPort}}
+	for _, name := range sortedKeys(svc.ExtraPorts) {
+		ports = append(ports, runtime.Port{ContainerPort: svc.ExtraPorts[name]})
+	}
 	c, err := r.Docker.EnsureContainer(ctx, runtime.ContainerSpec{
 		Name:    r.Set.ContainerName(svc.Name),
 		Image:   svc.Image,
@@ -136,7 +145,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, o *store.Object) (reconcile.
 		Labels:  runtime.ManagedLabels(r.Set.Instance, Kind, svc.Name),
 		Network: r.Set.NetworkName(),
 		Aliases: []string{svc.Hostname},
-		Ports:   []runtime.Port{{HostPort: svc.HostPort, ContainerPort: svc.ContainerPort}},
+		Ports:   ports,
 		Mounts:  mounts,
 		Memory:  svc.Memory,
 	})
@@ -151,6 +160,16 @@ func (r *Reconciler) Reconcile(ctx context.Context, o *store.Object) (reconcile.
 		Container:       c.Name,
 		HostEndpoint:    fmt.Sprintf("http://localhost:%d", hostPort),
 		NetworkEndpoint: fmt.Sprintf("http://%s:%d", svc.Hostname, svc.ContainerPort),
+	}
+	for name, port := range svc.ExtraPorts {
+		p := c.HostPort(port, "tcp")
+		if p == 0 {
+			return reconcile.Outcome{Phase: store.PhasePending}, fmt.Errorf("%s: port %d not published", c.Name, port)
+		}
+		if status.Extra == nil {
+			status.Extra = map[string]string{}
+		}
+		status.Extra[name] = fmt.Sprintf("http://localhost:%d", p)
 	}
 	if svc.ProbePath != "" && !probe(ctx, fmt.Sprintf("http://127.0.0.1:%d%s", hostPort, svc.ProbePath)) {
 		return reconcile.Outcome{Phase: store.PhasePending, Status: status, RequeueAfter: 2 * time.Second}, nil
@@ -176,4 +195,13 @@ func probe(ctx context.Context, url string) bool {
 // Finalize removes the container; data volumes stay unless purged.
 func (r *Reconciler) Finalize(ctx context.Context, o *store.Object) error {
 	return r.Docker.RemoveContainer(ctx, r.Set.ContainerName(o.ID))
+}
+
+func sortedKeys(m map[string]int) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
 }
