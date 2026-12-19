@@ -50,8 +50,8 @@ type xmlDBCluster struct {
 	ClusterCreateTime            string
 	EnabledCloudwatchLogsExports []string `xml:"EnabledCloudwatchLogsExports>member"`
 	DeletionProtection           bool
-	StorageType                  string   `xml:",omitempty"`
-	TagList                      []xmlTag `xml:"TagList>Tag"`
+	StorageType                  string    `xml:",omitempty"`
+	TagList                      []aws.Tag `xml:"TagList>Tag"`
 }
 
 func (s *service) cluster(o *store.Object) xmlDBCluster {
@@ -87,7 +87,7 @@ func (s *service) cluster(o *store.Object) xmlDBCluster {
 		EnabledCloudwatchLogsExports: spec.LogExports,
 		DeletionProtection:           spec.DeletionProtection,
 		StorageType:                  spec.StorageType,
-		TagList:                      tagList(o.Tags),
+		TagList:                      aws.SortedTags(o.Tags),
 	}
 	if status.Address != "" {
 		// One container serves writer and readers.

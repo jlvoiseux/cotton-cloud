@@ -70,8 +70,8 @@ type xmlDBInstance struct {
 	PerformanceInsightsEnabled       bool
 	EnabledCloudwatchLogsExports     []string `xml:"EnabledCloudwatchLogsExports>member"`
 	DeletionProtection               bool
-	MaxAllocatedStorage              int      `xml:",omitempty"`
-	TagList                          []xmlTag `xml:"TagList>Tag"`
+	MaxAllocatedStorage              int       `xml:",omitempty"`
+	TagList                          []aws.Tag `xml:"TagList>Tag"`
 	CustomerOwnedIpEnabled           bool
 	BackupTarget                     string
 	NetworkType                      string
@@ -124,7 +124,7 @@ func (s *service) instance(o *store.Object) xmlDBInstance {
 		EnabledCloudwatchLogsExports: spec.LogExports,
 		DeletionProtection:           spec.DeletionProtection,
 		MaxAllocatedStorage:          spec.MaxAllocatedStorage,
-		TagList:                      tagList(o.Tags),
+		TagList:                      aws.SortedTags(o.Tags),
 		BackupTarget:                 "region",
 		NetworkType:                  "IPV4",
 	}

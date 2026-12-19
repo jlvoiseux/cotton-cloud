@@ -11,7 +11,6 @@ import (
 	"fmt"
 	"net/http"
 	"regexp"
-	"sort"
 	"strings"
 	"time"
 
@@ -67,24 +66,6 @@ func notImplemented(op string) error {
 }
 
 var identifier = regexp.MustCompile(`^[a-z][a-z0-9]*(-[a-z0-9]+)*$`)
-
-type xmlTag struct {
-	Key   string
-	Value string
-}
-
-func tagList(m map[string]string) []xmlTag {
-	keys := make([]string, 0, len(m))
-	for k := range m {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	out := []xmlTag{}
-	for _, k := range keys {
-		out = append(out, xmlTag{k, m[k]})
-	}
-	return out
-}
 
 // --- subnet groups ---
 
@@ -748,8 +729,8 @@ func (s *service) objectOfARN(arn string) (*store.Object, error) {
 }
 
 type tagListResult struct {
-	XMLName xml.Name `xml:"Result"`
-	TagList []xmlTag `xml:"TagList>Tag"`
+	XMLName xml.Name  `xml:"Result"`
+	TagList []aws.Tag `xml:"TagList>Tag"`
 }
 
 func (s *service) listTags(ctx context.Context, p aws.Params) (any, error) {
@@ -757,7 +738,7 @@ func (s *service) listTags(ctx context.Context, p aws.Params) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	return tagListResult{TagList: tagList(o.Tags)}, nil
+	return tagListResult{TagList: aws.SortedTags(o.Tags)}, nil
 }
 
 func (s *service) addTags(ctx context.Context, p aws.Params) (any, error) {
@@ -765,16 +746,11 @@ func (s *service) addTags(ctx context.Context, p aws.Params) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	if o.Tags == nil {
-		o.Tags = map[string]string{}
-	}
-	for k, v := range p.Tags("Tags") {
-		o.Tags[k] = v
-	}
-	if err := s.store.SetTags(o.Kind, o.ID, o.Tags); err != nil {
+	tags, err := s.store.UpdateTags(o.Kind, o.ID, p.Tags("Tags"), nil)
+	if err != nil {
 		return nil, err
 	}
-	return tagListResult{TagList: tagList(o.Tags)}, nil
+	return tagListResult{TagList: aws.SortedTags(tags)}, nil
 }
 
 func (s *service) removeTags(ctx context.Context, p aws.Params) (any, error) {
@@ -782,11 +758,9 @@ func (s *service) removeTags(ctx context.Context, p aws.Params) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	for _, k := range p.Strings("TagKeys") {
-		delete(o.Tags, k)
-	}
-	if err := s.store.SetTags(o.Kind, o.ID, o.Tags); err != nil {
+	tags, err := s.store.UpdateTags(o.Kind, o.ID, nil, p.Strings("TagKeys"))
+	if err != nil {
 		return nil, err
 	}
-	return tagListResult{TagList: tagList(o.Tags)}, nil
+	return tagListResult{TagList: aws.SortedTags(tags)}, nil
 }

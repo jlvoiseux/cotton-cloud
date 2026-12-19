@@ -259,16 +259,7 @@ func (s *service) listTags(ctx context.Context, p aws.Params) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	keys := make([]string, 0, len(o.Tags))
-	for k := range o.Tags {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	tags := []map[string]string{}
-	for _, k := range keys {
-		tags = append(tags, map[string]string{"Key": k, "Value": o.Tags[k]})
-	}
-	return map[string]any{"tags": tags}, nil
+	return map[string]any{"tags": aws.SortedTags(o.Tags)}, nil
 }
 
 func (s *service) tagResource(ctx context.Context, p aws.Params) (any, error) {
@@ -276,13 +267,8 @@ func (s *service) tagResource(ctx context.Context, p aws.Params) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	if o.Tags == nil {
-		o.Tags = map[string]string{}
-	}
-	for k, v := range p.Tags("tags") {
-		o.Tags[k] = v
-	}
-	return nil, s.store.SetTags(o.Kind, o.ID, o.Tags)
+	_, err = s.store.UpdateTags(o.Kind, o.ID, p.Tags("tags"), nil)
+	return nil, err
 }
 
 func (s *service) untagResource(ctx context.Context, p aws.Params) (any, error) {
@@ -290,10 +276,8 @@ func (s *service) untagResource(ctx context.Context, p aws.Params) (any, error) 
 	if err != nil {
 		return nil, err
 	}
-	for _, k := range p.Strings("tagKeys") {
-		delete(o.Tags, k)
-	}
-	return nil, s.store.SetTags(o.Kind, o.ID, o.Tags)
+	_, err = s.store.UpdateTags(o.Kind, o.ID, nil, p.Strings("tagKeys"))
+	return nil, err
 }
 
 // GetAuthorizationToken returns a token the registry accepts: it has no

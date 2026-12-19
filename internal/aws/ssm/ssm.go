@@ -152,10 +152,7 @@ func (s *service) putParameter(ctx context.Context, p aws.Params) (any, error) {
 			return nil, ssmError("ParameterPatternMismatchException", "Parameter value does not match its AllowedPattern")
 		}
 	}
-	tags := map[string]string{}
-	for _, t := range p.List("Tags") {
-		tags[t.String("Key")] = t.String("Value")
-	}
+	tags := p.Tags("Tags")
 
 	o, spec, err := s.get(name)
 	if err != nil {
@@ -546,14 +543,8 @@ func (s *service) addTags(ctx context.Context, p aws.Params) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	tags := map[string]string{}
-	for k, v := range o.Tags {
-		tags[k] = v
-	}
-	for _, t := range p.List("Tags") {
-		tags[t.String("Key")] = t.String("Value")
-	}
-	return map[string]any{}, s.store.SetTags(o.Kind, o.ID, tags)
+	_, err = s.store.UpdateTags(o.Kind, o.ID, p.Tags("Tags"), nil)
+	return map[string]any{}, err
 }
 
 func (s *service) removeTags(ctx context.Context, p aws.Params) (any, error) {
@@ -561,14 +552,8 @@ func (s *service) removeTags(ctx context.Context, p aws.Params) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	tags := map[string]string{}
-	for k, v := range o.Tags {
-		tags[k] = v
-	}
-	for _, k := range p.Strings("TagKeys") {
-		delete(tags, k)
-	}
-	return map[string]any{}, s.store.SetTags(o.Kind, o.ID, tags)
+	_, err = s.store.UpdateTags(o.Kind, o.ID, nil, p.Strings("TagKeys"))
+	return map[string]any{}, err
 }
 
 func (s *service) listTags(ctx context.Context, p aws.Params) (any, error) {
@@ -576,14 +561,5 @@ func (s *service) listTags(ctx context.Context, p aws.Params) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	keys := make([]string, 0, len(o.Tags))
-	for k := range o.Tags {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	list := []any{}
-	for _, k := range keys {
-		list = append(list, map[string]string{"Key": k, "Value": o.Tags[k]})
-	}
-	return map[string]any{"TagList": list}, nil
+	return map[string]any{"TagList": aws.SortedTags(o.Tags)}, nil
 }

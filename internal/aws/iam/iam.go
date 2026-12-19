@@ -55,35 +55,17 @@ func New(id aws.Identity, st *store.Store) *aws.QueryService {
 	}
 }
 
-type tag struct {
-	Key   string `xml:"Key"`
-	Value string `xml:"Value"`
-}
-
-func toTags(m map[string]string) []tag {
-	keys := make([]string, 0, len(m))
-	for k := range m {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	out := []tag{}
-	for _, k := range keys {
-		out = append(out, tag{k, m[k]})
-	}
-	return out
-}
-
 type role struct {
-	Path                     string   `xml:"Path"`
-	RoleName                 string   `xml:"RoleName"`
-	RoleID                   string   `xml:"RoleId"`
-	Arn                      string   `xml:"Arn"`
-	CreateDate               string   `xml:"CreateDate"`
-	AssumeRolePolicyDocument string   `xml:"AssumeRolePolicyDocument"`
-	Description              string   `xml:"Description,omitempty"`
-	MaxSessionDuration       int      `xml:"MaxSessionDuration"`
-	Tags                     []tag    `xml:"Tags>member,omitempty"`
-	RoleLastUsed             struct{} `xml:"RoleLastUsed"`
+	Path                     string    `xml:"Path"`
+	RoleName                 string    `xml:"RoleName"`
+	RoleID                   string    `xml:"RoleId"`
+	Arn                      string    `xml:"Arn"`
+	CreateDate               string    `xml:"CreateDate"`
+	AssumeRolePolicyDocument string    `xml:"AssumeRolePolicyDocument"`
+	Description              string    `xml:"Description,omitempty"`
+	MaxSessionDuration       int       `xml:"MaxSessionDuration"`
+	Tags                     []aws.Tag `xml:"Tags>member,omitempty"`
+	RoleLastUsed             struct{}  `xml:"RoleLastUsed"`
 }
 
 type roleResult struct {
@@ -104,7 +86,7 @@ func (s *service) role(o *store.Object) role {
 		CreateDate:               spec.CreateDate,
 		Description:              spec.Description,
 		MaxSessionDuration:       spec.MaxSessionDuration,
-		Tags:                     toTags(o.Tags),
+		Tags:                     aws.SortedTags(o.Tags),
 	}
 }
 
@@ -213,10 +195,8 @@ func (s *service) tagRole(ctx context.Context, p aws.Params) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	for k, v := range p.Tags("Tags") {
-		o.Tags[k] = v
-	}
-	return nil, s.store.SetTags(model.KindIAMRole, o.ID, o.Tags)
+	_, err = s.store.UpdateTags(o.Kind, o.ID, p.Tags("Tags"), nil)
+	return nil, err
 }
 
 func (s *service) untagRole(ctx context.Context, p aws.Params) (any, error) {
@@ -224,16 +204,14 @@ func (s *service) untagRole(ctx context.Context, p aws.Params) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	for _, k := range p.Strings("TagKeys") {
-		delete(o.Tags, k)
-	}
-	return nil, s.store.SetTags(model.KindIAMRole, o.ID, o.Tags)
+	_, err = s.store.UpdateTags(o.Kind, o.ID, nil, p.Strings("TagKeys"))
+	return nil, err
 }
 
 type listRoleTagsResult struct {
-	XMLName     xml.Name `xml:"Result"`
-	Tags        []tag    `xml:"Tags>member"`
-	IsTruncated bool     `xml:"IsTruncated"`
+	XMLName     xml.Name  `xml:"Result"`
+	Tags        []aws.Tag `xml:"Tags>member"`
+	IsTruncated bool      `xml:"IsTruncated"`
 }
 
 func (s *service) listRoleTags(ctx context.Context, p aws.Params) (any, error) {
@@ -241,7 +219,7 @@ func (s *service) listRoleTags(ctx context.Context, p aws.Params) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &listRoleTagsResult{Tags: toTags(o.Tags)}, nil
+	return &listRoleTagsResult{Tags: aws.SortedTags(o.Tags)}, nil
 }
 
 type listRolePoliciesResult struct {

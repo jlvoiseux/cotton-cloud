@@ -40,8 +40,8 @@ type xmlDBSnapshot struct {
 	DBSnapshotArn                    string
 	IAMDatabaseAuthenticationEnabled bool
 	DbiResourceId                    string
-	TagList                          []xmlTag `xml:"TagList>Tag"`
-	OriginalSnapshotCreateTime       string   `xml:",omitempty"`
+	TagList                          []aws.Tag `xml:"TagList>Tag"`
+	OriginalSnapshotCreateTime       string    `xml:",omitempty"`
 	SnapshotTarget                   string
 }
 
@@ -63,8 +63,8 @@ type xmlDBClusterSnapshot struct {
 	PercentProgress             int
 	StorageEncrypted            bool
 	DBClusterSnapshotArn        string
-	TagList                     []xmlTag `xml:"TagList>Tag"`
-	StorageType                 string   `xml:",omitempty"`
+	TagList                     []aws.Tag `xml:"TagList>Tag"`
+	StorageType                 string    `xml:",omitempty"`
 }
 
 func snapshotStatus(o *store.Object) (string, int) {
@@ -90,7 +90,7 @@ func (s *service) dbSnapshot(o *store.Object) xmlDBSnapshot {
 		VpcId: spec.VPCID, InstanceCreateTime: spec.SourceCreatedAt, MasterUsername: spec.MasterUsername,
 		EngineVersion: spec.EngineVersion, LicenseModel: licenseModel(spec.Engine), SnapshotType: spec.Type,
 		PercentProgress: progress, StorageType: spec.StorageType, DBSnapshotArn: spec.ARN, Encrypted: spec.StorageEncrypted,
-		DbiResourceId: "db-" + strings.ToUpper(o.ID), TagList: tagList(o.Tags), SnapshotTarget: "region",
+		DbiResourceId: "db-" + strings.ToUpper(o.ID), TagList: aws.SortedTags(o.Tags), SnapshotTarget: "region",
 	}
 	if status == "available" {
 		x.SnapshotCreateTime, x.OriginalSnapshotCreateTime = spec.CreatedAt, spec.CreatedAt
@@ -106,7 +106,7 @@ func (s *service) clusterSnapshot(o *store.Object) xmlDBClusterSnapshot {
 		AvailabilityZones: []string{s.id.Region + "a"}, DBClusterSnapshotIdentifier: o.ID, DBClusterIdentifier: spec.Source,
 		Engine: spec.Engine, Status: status, Port: spec.Port, VpcId: spec.VPCID, ClusterCreateTime: spec.SourceCreatedAt,
 		MasterUsername: spec.MasterUsername, EngineVersion: spec.EngineVersion, LicenseModel: "docdb",
-		SnapshotType: spec.Type, PercentProgress: progress, DBClusterSnapshotArn: spec.ARN, TagList: tagList(o.Tags),
+		SnapshotType: spec.Type, PercentProgress: progress, DBClusterSnapshotArn: spec.ARN, TagList: aws.SortedTags(o.Tags),
 		StorageEncrypted: spec.StorageEncrypted,
 	}
 	if status == "available" {
