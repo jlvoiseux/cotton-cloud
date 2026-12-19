@@ -225,15 +225,15 @@ func (a *App) Run(ctx context.Context) error {
 		a.Store.Close()
 		a.unlock()
 	}()
-	if err := a.Server.Start(); err != nil {
-		return err
-	}
 	defer a.shutdown()
 	if err := a.S3Proxy.Start(); err != nil {
 		return err
 	}
 	// Set before the API serves a request that reads it.
 	a.Facade.S3Endpoint = "http://localhost:" + portOf(a.S3Proxy.Addr())
+	if err := a.Server.Start(); err != nil {
+		return err
+	}
 	if a.Console != nil {
 		if err := a.Console.Start(); err != nil {
 			return err
