@@ -499,7 +499,7 @@ func (s *service) deleteInstance(ctx context.Context, p aws.Params) (any, error)
 	if p.Bool("DeleteAutomatedBackups", true) {
 		s.deleteAutomated(model.KindDBSnapshot, o.ID)
 	}
-	o, _ = s.store.Get(o.Kind, o.ID)
+	o = s.store.Refresh(o)
 	return instanceResult{DBInstance: s.instance(o)}, nil
 }
 

@@ -469,7 +469,7 @@ func (s *service) deleteCluster(r *http.Request) (any, error) {
 	if err := s.store.MarkDeleting(model.KindEKSCluster, name); err != nil {
 		return nil, err
 	}
-	o, _ = s.store.Get(model.KindEKSCluster, name)
+	o = s.store.Refresh(o)
 	return map[string]any{"cluster": s.cluster(o)}, nil
 }
 

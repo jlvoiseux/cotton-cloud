@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/aws/aws-sdk-go-v2/service/ec2"
 	"github.com/aws/aws-sdk-go-v2/service/ecr"
@@ -122,4 +123,25 @@ func TestInternalRoutesBypassAWSRouting(t *testing.T) {
 	if err != nil || resp.StatusCode != 200 {
 		t.Fatalf("health: %v %v", resp, err)
 	}
+}
+
+// Operations of a service run one at a time; one that panics must not
+// leave the service blocked.
+func TestPanickingActionReleasesTheService(t *testing.T) {
+	f, srv := newFacade(t)
+	f.AddQuery(&aws.QueryService{Name: "ec2", EC2Style: true,
+		Actions: map[string]aws.Action{
+			"DeleteVpc": func(ctx context.Context, p aws.Params) (any, error) { panic("boom") },
+			"DescribeVpcs": func(ctx context.Context, p aws.Params) (any, error) {
+				return nil, &aws.Error{Code: "Answered", Message: "still serving", Status: http.StatusBadRequest}
+			},
+		}})
+	cfg := awstest.Config(t, srv)
+	cfg.RetryMaxAttempts = 1
+	client := ec2.NewFromConfig(cfg)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	client.DeleteVpc(ctx, &ec2.DeleteVpcInput{VpcId: new(string)})
+	_, err := client.DescribeVpcs(ctx, &ec2.DescribeVpcsInput{})
+	requireCode(t, err, "Answered", "")
 }

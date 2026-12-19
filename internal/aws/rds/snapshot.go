@@ -311,7 +311,7 @@ func (s *service) deleteDBSnapshot(ctx context.Context, p aws.Params) (any, erro
 	if err := s.store.MarkDeleting(o.Kind, o.ID); err != nil {
 		return nil, err
 	}
-	o, _ = s.store.Get(o.Kind, o.ID)
+	o = s.store.Refresh(o)
 	return dbSnapshotResult{DBSnapshot: s.dbSnapshot(o)}, nil
 }
 
@@ -323,7 +323,7 @@ func (s *service) deleteDBClusterSnapshot(ctx context.Context, p aws.Params) (an
 	if err := s.store.MarkDeleting(o.Kind, o.ID); err != nil {
 		return nil, err
 	}
-	o, _ = s.store.Get(o.Kind, o.ID)
+	o = s.store.Refresh(o)
 	return dbClusterSnapshotResult{DBClusterSnapshot: s.clusterSnapshot(o)}, nil
 }
 

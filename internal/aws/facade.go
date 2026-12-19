@@ -112,9 +112,11 @@ func (f *Facade) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if s, ok := f.rest[service]; ok {
 		sw.Header().Set("x-amzn-RequestId", requestID)
-		s.mu.Lock()
-		s.Handler.ServeHTTP(sw, r)
-		s.mu.Unlock()
+		func() {
+			s.mu.Lock()
+			defer s.mu.Unlock() // a panic must not hold the service
+			s.Handler.ServeHTTP(sw, r)
+		}()
 		// The service's mux records the route it matched.
 		operation = r.Pattern
 		return
@@ -148,9 +150,7 @@ func (f *Facade) serveQuery(w http.ResponseWriter, r *http.Request, s *QueryServ
 		writeQueryError(w, s, NotImplemented(s.Name, qr.Action), requestID)
 		return
 	}
-	s.mu.Lock()
-	result, err := action(r.Context(), Params(qr.Params))
-	s.mu.Unlock()
+	result, err := s.run(r.Context(), action, Params(qr.Params))
 	if err != nil {
 		awsErr := toAWSError(err, s.Codes)
 		log.Debug("request failed", "code", awsErr.Code, "message", awsErr.Message)
@@ -202,9 +202,7 @@ func (f *Facade) serveJSON(w http.ResponseWriter, r *http.Request, s *JSONServic
 		protocol.EncodeJSONError(w, e.Status, e.Code, e.Message)
 		return
 	}
-	s.mu.Lock()
-	result, err := action(r.Context(), Params(jr.Params))
-	s.mu.Unlock()
+	result, err := runLocked(&s.mu, r.Context(), action, Params(jr.Params))
 	if err != nil {
 		e := toAWSError(err, s.Codes)
 		log.Debug("request failed", "code", e.Code, "message", e.Message)
@@ -252,4 +250,15 @@ func (f *Facade) serveUnknownService(w http.ResponseWriter, r *http.Request, ser
 		slog.Warn("not implemented", "service", service, "operation", operation)
 		WriteRestError(w, NotImplemented(service, operation))
 	}
+}
+
+func (s *QueryService) run(ctx context.Context, action Action, p Params) (any, error) {
+	return runLocked(&s.mu, ctx, action, p)
+}
+
+// runLocked runs an action holding mu, released even if it panics.
+func runLocked(mu *sync.Mutex, ctx context.Context, action Action, p Params) (any, error) {
+	mu.Lock()
+	defer mu.Unlock()
+	return action(ctx, p)
 }

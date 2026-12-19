@@ -600,7 +600,7 @@ func (s *service) deleteReplicationGroup(ctx context.Context, p aws.Params) (any
 	if err := s.store.MarkDeleting(o.Kind, o.ID); err != nil {
 		return nil, err
 	}
-	o, _ = s.store.Get(o.Kind, o.ID)
+	o = s.store.Refresh(o)
 	return replicationGroupResult{ReplicationGroup: s.replicationGroup(o)}, nil
 }
 

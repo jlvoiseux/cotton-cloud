@@ -306,7 +306,7 @@ func (s *service) deleteCluster(ctx context.Context, p aws.Params) (any, error) 
 		return nil, err
 	}
 	s.deleteAutomated(model.KindDBClusterSnapshot, o.ID)
-	o, _ = s.store.Get(o.Kind, o.ID)
+	o = s.store.Refresh(o)
 	return clusterResult{DBCluster: s.cluster(o)}, nil
 }
 

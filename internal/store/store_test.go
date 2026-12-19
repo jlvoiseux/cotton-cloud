@@ -198,3 +198,19 @@ func TestConcurrentWriters(t *testing.T) {
 		t.Errorf("List = %d, want 20", len(objs))
 	}
 }
+
+// A delete call reports the object it marked, even once a finalizer
+// removed it.
+func TestRefreshAfterRemoval(t *testing.T) {
+	s, _ := openTemp(t)
+	o, _ := s.Create("rds-instance", "docdb-0", "", vpcSpec{}, nil)
+	s.MarkDeleting(o.Kind, o.ID)
+	if got := s.Refresh(o); !got.Deleting || got.Phase != PhaseDeleting {
+		t.Errorf("marked: %+v", got)
+	}
+	s.Remove(o.Kind, o.ID)
+	got := s.Refresh(o)
+	if got == nil || !got.Deleting || got.Phase != PhaseDeleting || got.ID != "docdb-0" || o.Deleting {
+		t.Errorf("removed: %+v (original %+v)", got, o)
+	}
+}

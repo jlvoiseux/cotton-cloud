@@ -313,6 +313,18 @@ func (s *Store) UpdateStatus(kind, id string, u StatusUpdate) error {
 		u.Phase, u.Message, statusJSON, statusJSON, u.ObservedGeneration, u.ObservedGeneration, now(), kind, id)
 }
 
+// Refresh reads o again. After MarkDeleting the object may already be
+// gone (a reconciler with nothing to tear down finalizes it at once): o is
+// then returned as deleting, which is what the delete call reports.
+func (s *Store) Refresh(o *Object) *Object {
+	if fresh, err := s.Get(o.Kind, o.ID); err == nil {
+		return fresh
+	}
+	gone := *o
+	gone.Deleting, gone.Phase = true, PhaseDeleting
+	return &gone
+}
+
 // MarkDeleting records a delete request. The reconciler tears the object
 // down, then calls Remove. Marking twice is harmless.
 func (s *Store) MarkDeleting(kind, id string) error {
