@@ -9,6 +9,7 @@ package reconcile
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"sync"
 	"time"
@@ -172,6 +173,7 @@ func (m *Manager) process(ctx context.Context, k store.Key) {
 	if o.Deleting {
 		if err := r.Finalize(passCtx, o); err != nil {
 			log.Warn("finalize failed, retrying", "error", err)
+			m.store.Record(k.Kind, k.ID, store.EventWarning, "FinalizeError", err.Error())
 			m.store.UpdateStatus(k.Kind, k.ID, store.StatusUpdate{Phase: store.PhaseDeleting, Message: err.Error()})
 			m.retry(k)
 			return
@@ -194,6 +196,7 @@ func (m *Manager) process(ctx context.Context, k store.Key) {
 			phase = store.PhasePending
 		}
 		log.Warn("reconcile failed, retrying", "error", err)
+		m.store.Record(k.Kind, k.ID, store.EventWarning, "ReconcileError", err.Error())
 		m.store.UpdateStatus(k.Kind, k.ID, store.StatusUpdate{Phase: phase, Status: out.Status, Message: err.Error()})
 		m.retry(k)
 		return
@@ -207,8 +210,9 @@ func (m *Manager) process(ctx context.Context, k store.Key) {
 	update := store.StatusUpdate{Phase: phase, Status: out.Status}
 	if phase == store.PhaseActive {
 		update.ObservedGeneration = o.Generation
-		if o.Phase != store.PhaseActive {
+		if o.Phase != store.PhaseActive || o.ObservedGeneration != o.Generation {
 			log.Info("active")
+			m.store.Record(k.Kind, k.ID, store.EventNormal, "Converged", fmt.Sprintf("generation %d", o.Generation))
 		}
 	}
 	if err := m.store.UpdateStatus(k.Kind, k.ID, update); err != nil {

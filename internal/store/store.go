@@ -78,6 +78,7 @@ type Store struct {
 
 	mu        sync.RWMutex
 	listeners []func(Key)
+	change    chan struct{} // closed on the next change; see Changed
 }
 
 // Open opens (or creates) the store at path. Use ":memory:" in tests.
@@ -120,6 +121,18 @@ var migrations = []string{
 		PRIMARY KEY (kind, id)
 	);
 	CREATE INDEX objects_by_parent ON objects (kind, parent);`,
+	`CREATE TABLE events (
+		seq       INTEGER PRIMARY KEY AUTOINCREMENT,
+		time      TEXT    NOT NULL,
+		last_time TEXT    NOT NULL,
+		kind      TEXT    NOT NULL,
+		id        TEXT    NOT NULL,
+		type      TEXT    NOT NULL,
+		reason    TEXT    NOT NULL,
+		message   TEXT    NOT NULL DEFAULT '',
+		count     INTEGER NOT NULL DEFAULT 1
+	);
+	CREATE INDEX events_by_object ON events (kind, id, seq);`,
 }
 
 func (s *Store) migrate() error {
@@ -184,6 +197,7 @@ func (s *Store) Create(kind, id, parent string, spec any, tags map[string]string
 		}
 		return nil, err
 	}
+	s.Record(kind, id, EventNormal, "Created", "")
 	s.notify(Key{kind, id})
 	return s.Get(kind, id)
 }
@@ -250,6 +264,7 @@ func (s *Store) UpdateSpec(kind, id string, spec any) error {
 		}
 		return nil
 	}
+	s.Record(kind, id, EventNormal, "Updated", "desired state changed")
 	s.notify(Key{kind, id})
 	return nil
 }
@@ -260,7 +275,11 @@ func (s *Store) SetTags(kind, id string, tags map[string]string) error {
 	if err != nil {
 		return err
 	}
-	return s.exec(kind, id, `UPDATE objects SET tags = ?, updated_at = ? WHERE kind = ? AND id = ?`, tagsJSON, now(), kind, id)
+	if err := s.exec(kind, id, `UPDATE objects SET tags = ?, updated_at = ? WHERE kind = ? AND id = ?`, tagsJSON, now(), kind, id); err != nil {
+		return err
+	}
+	s.changed()
+	return nil
 }
 
 // StatusUpdate is what a reconciler reports after a pass.
@@ -282,6 +301,7 @@ func (s *Store) UpdateStatus(kind, id string, u StatusUpdate) error {
 	}
 	// A delete request wins over a reconcile that was still running when it
 	// arrived: the phase stays "deleting".
+	defer s.changed()
 	return s.exec(kind, id, `UPDATE objects SET
 			phase = CASE WHEN deleting = 1 THEN 'deleting' ELSE ? END,
 			message = ?,
@@ -299,13 +319,18 @@ func (s *Store) MarkDeleting(kind, id string) error {
 		PhaseDeleting, now(), kind, id); err != nil {
 		return err
 	}
+	s.Record(kind, id, EventNormal, "DeleteRequested", "")
 	s.notify(Key{kind, id})
 	return nil
 }
 
 // Remove deletes the object from the store for good.
 func (s *Store) Remove(kind, id string) error {
-	return s.exec(kind, id, `DELETE FROM objects WHERE kind = ? AND id = ?`, kind, id)
+	if err := s.exec(kind, id, `DELETE FROM objects WHERE kind = ? AND id = ?`, kind, id); err != nil {
+		return err
+	}
+	s.Record(kind, id, EventNormal, "Deleted", "")
+	return nil
 }
 
 func (s *Store) exec(kind, id, q string, args ...any) error {
