@@ -12,7 +12,6 @@ import (
 func (c *Console) databaseRoutes() {
 	c.mux.HandleFunc("GET /databases", c.handle(c.databases))
 	c.mux.HandleFunc("GET /databases/{kind}/{id}", c.handle(c.database))
-	c.mux.HandleFunc("GET /chart", c.chartHandler)
 }
 
 // dbSpec is what the three database kinds share in their specs.
@@ -65,30 +64,6 @@ func (v dbView) connection(hostPort string, secret bool) string {
 	}
 }
 
-// Charts are a few key series per engine, from its exporter.
-func (v dbView) Charts() []chart {
-	sel := fmt.Sprintf(`{db=%q}`, v.Object.ID)
-	switch v.Service {
-	case "RDS":
-		return []chart{
-			{Title: "Connections", Query: "sum by (state) (pg_stat_activity_count" + sel + ")", Legend: "state"},
-			{Title: "Transactions", Query: "sum(rate(pg_stat_database_xact_commit" + sel + "[5m]))", Unit: "/s"},
-			{Title: "Database size", Query: "sum(pg_database_size_bytes" + sel + ")", Unit: "bytes"},
-		}
-	case "DocumentDB":
-		return []chart{
-			{Title: "Connections", Query: `mongodb_ss_connections{db="` + v.Object.ID + `",conn_type="current"}`},
-			{Title: "Operations", Query: "sum by (legacy_op_type) (rate(mongodb_ss_opcounters" + sel + "[5m]))", Unit: "/s", Legend: "legacy_op_type"},
-		}
-	default:
-		return []chart{
-			{Title: "Clients", Query: "redis_connected_clients" + sel},
-			{Title: "Commands", Query: "sum(rate(redis_commands_processed_total" + sel + "[5m]))", Unit: "/s"},
-			{Title: "Memory", Query: "redis_memory_used_bytes" + sel, Unit: "bytes"},
-		}
-	}
-}
-
 func (c *Console) dbViews() ([]dbView, error) {
 	var out []dbView
 	for _, k := range databaseKinds {
@@ -127,8 +102,7 @@ func (c *Console) database(r *http.Request) (*page, error) {
 				return nil, err
 			}
 			return &page{Name: "database", Title: v.Service + " " + id, Nav: "databases", Data: map[string]any{
-				"D": v, "Events": events, "Obs": c.Observability,
-				"Grafana": c.grafanaLink("cotton-databases", nil),
+				"D": v, "Events": events, "Grafana": c.grafanaLink("cotton-databases", nil),
 			}}, nil
 		}
 	}

@@ -2,16 +2,15 @@ package app
 
 import (
 	"context"
-	"encoding/json"
 	"log/slog"
 	"net"
 	"net/http"
 	"strconv"
-	"time"
 
 	"github.com/jlvoiseux/cotton_cloud/internal/aws/route53"
 	"github.com/jlvoiseux/cotton_cloud/internal/dns"
 	"github.com/jlvoiseux/cotton_cloud/internal/model"
+	"github.com/jlvoiseux/cotton_cloud/internal/server"
 	"github.com/jlvoiseux/cotton_cloud/internal/store"
 )
 
@@ -54,24 +53,12 @@ func (a *App) dnsHandler() http.Handler {
 		for _, n := range names {
 			info.Zones = append(info.Zones, n[:len(n)-1])
 		}
-		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(info)
+		server.WriteJSON(w, info)
 	})
 }
 
-// runCoreDNSSync keeps every running cluster's CoreDNS forwarding the
-// hosted zones to the responder.
-func (a *App) runCoreDNSSync(ctx context.Context) {
-	for {
-		a.syncCoreDNS(ctx)
-		select {
-		case <-ctx.Done():
-			return
-		case <-time.After(15 * time.Second):
-		}
-	}
-}
-
+// syncCoreDNS keeps every running cluster's CoreDNS forwarding the hosted
+// zones to the responder.
 func (a *App) syncCoreDNS(ctx context.Context) {
 	names, err := zoneNames(a.Store)
 	if err != nil {

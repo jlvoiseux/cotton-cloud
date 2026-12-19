@@ -4,7 +4,7 @@
 {{with .Report}}
 {{range .Warnings}}<div class="message">{{.}}</div>{{end}}
 <h2>Budget</h2>
-<p class="muted">Each line against its target, from the resource budget. A line over its target fires the <code>CottonBudgetExceeded</code> alert.
+<p class="muted">Each line against its target, from the resource budget. A line over its target fires the <code>CottonBudgetExceeded</code> alert. Set a target with <code>cotton budget LINE SIZE</code>.
 {{if not .Time.IsZero}}Measured {{ago .Time}}.{{else}}Not measured yet.{{end}}</p>
 <div class="panel">
   <table class="kv">
@@ -12,7 +12,7 @@
   </table>
 </div>
 <table class="list">
-<thead><tr><th>Line</th><th class="num">Used</th><th class="num">Target</th><th></th><th>Set target</th></tr></thead>
+<thead><tr><th>Line</th><th class="num">Used</th><th class="num">Target</th><th></th></tr></thead>
 <tbody>
 {{range .Lines}}
 <tr>
@@ -20,7 +20,6 @@
   <td class="num">{{if .Known}}{{bytes .Used}}{{else}}<span class="muted">unknown</span>{{end}}</td>
   <td class="num">{{bytes .Target}}</td>
   <td>{{if .Known}}<span class="bar{{if .Over}} over{{end}}"><span style="width: {{printf "%.0f" (call $ratio .Used .Target)}}%"></span></span>{{if .Over}} <span class="badge failed">over</span>{{end}}{{end}}</td>
-  <td><form class="inline" method="post" action="/usage/budget/{{.Name}}"><input name="target" size="7" placeholder="40Gi" aria-label="target"> <button>Set</button></form></td>
 </tr>
 {{end}}
 </tbody>
@@ -64,7 +63,7 @@
 </tbody></table>
 {{end}}
 <h2>Containers</h2>
-<p class="muted">From <code>docker stats</code>: what each cluster and database costs the Docker VM. This is the local bill.</p>
+<p class="muted">From <code>docker stats</code> at the last measure: what each cluster and database costs the Docker VM. This is the local bill.</p>
 <div class="panel">
   <table class="kv">
     <tr><th>Memory</th><td>{{bytes .Total}} of {{bytes .Limit}} <span class="bar"><span style="width: {{printf "%.0f" (call $share .Total)}}%"></span></span></td></tr>

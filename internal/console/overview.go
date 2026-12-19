@@ -2,9 +2,7 @@ package console
 
 import (
 	"fmt"
-	"io"
 	"net/http"
-	"net/url"
 	"sort"
 
 	"github.com/jlvoiseux/cotton_cloud/internal/environments"
@@ -130,21 +128,14 @@ func (c *Console) events(r *http.Request) (*page, error) {
 	}}, nil
 }
 
-// setEnvironment stops or starts an environment through the API, as
-// `cotton stop` does.
+// setEnvironment stops or starts an environment, as `cotton stop` does.
 func (c *Console) setEnvironment(r *http.Request) (*page, error) {
 	env, action := r.PathValue("env"), r.PathValue("action")
 	if action != "stop" && action != "start" {
 		return nil, notFound("no action %s", action)
 	}
-	resp, err := http.Post(c.APIURL()+"/_cotton/environments/"+url.PathEscape(env)+"/"+action, "", nil)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		b, _ := io.ReadAll(resp.Body)
-		return nil, fmt.Errorf("%s %s: %s", action, env, b)
+	if err := c.SetEnvironment(env, action == "stop"); err != nil {
+		return nil, fmt.Errorf("%s %s: %w", action, env, err)
 	}
 	return redirect("/"), nil
 }

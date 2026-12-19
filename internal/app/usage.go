@@ -4,13 +4,15 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"time"
 
 	sdkaws "github.com/aws/aws-sdk-go-v2/aws"
-	"github.com/aws/aws-sdk-go-v2/credentials"
 	sdks3 "github.com/aws/aws-sdk-go-v2/service/s3"
 
 	"github.com/jlvoiseux/cotton_cloud/internal/model"
 	"github.com/jlvoiseux/cotton_cloud/internal/regional"
+	"github.com/jlvoiseux/cotton_cloud/internal/sdkclient"
+	"github.com/jlvoiseux/cotton_cloud/internal/server"
 	"github.com/jlvoiseux/cotton_cloud/internal/usage"
 )
 
@@ -36,24 +38,25 @@ func (a *App) newUsage() {
 		Clusters: a.Clusters, VolumesDir: a.Config.VolumesDir}
 }
 
-// s3Client talks to the S3 store directly, path-style. The store accepts
-// any credentials.
+// s3Client talks to the S3 store through the proxy, which answers
+// ListBuckets (the store does not).
 func (a *App) s3Client() (*sdks3.Client, bool) {
-	// Through the proxy, which answers ListBuckets (the store does not).
 	if _, ok := regional.Endpoint(a.Store, "s3"); !ok || a.S3Proxy == nil {
 		return nil, false
 	}
-	endpoint := "http://127.0.0.1:" + portOf(a.S3Proxy.Addr())
-	cfg := sdkaws.Config{Region: a.Config.Region,
-		Credentials: credentials.NewStaticCredentialsProvider("cotton", "cotton", "")}
-	return sdks3.NewFromConfig(cfg, func(o *sdks3.Options) {
-		o.BaseEndpoint = sdkaws.String(endpoint)
-		o.UsePathStyle = true
-	}), true
+	return sdkclient.S3(a.Config.Region, "http://127.0.0.1:"+portOf(a.S3Proxy.Addr())), true
 }
 
-// bucketSizes lists every bucket's objects and sums their sizes.
+// bucketsEvery is how often buckets are measured: listing every object is
+// the costliest measure, and bucket sizes change slowly.
+const bucketsEvery = 30 * time.Minute
+
+// bucketSizes sums every bucket's objects, at most every bucketsEvery.
+// Only the sampler calls it.
 func (a *App) bucketSizes(ctx context.Context) (map[string]int64, error) {
+	if a.buckets.sizes != nil && time.Since(a.buckets.at) < bucketsEvery {
+		return a.buckets.sizes, nil
+	}
 	client, ok := a.s3Client()
 	if !ok {
 		return nil, nil
@@ -77,6 +80,7 @@ func (a *App) bucketSizes(ctx context.Context) (map[string]int64, error) {
 		}
 		sizes[sdkaws.ToString(b.Name)] = total
 	}
+	a.buckets.sizes, a.buckets.at = sizes, time.Now()
 	return sizes, nil
 }
 
@@ -90,8 +94,7 @@ func (a *App) usageHandler() http.Handler {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
-		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(UsageReport{Report: a.Usage.Report(), Orphans: orphans})
+		server.WriteJSON(w, UsageReport{Report: a.Usage.Report(), Orphans: orphans})
 	})
 	mux.HandleFunc("PUT /_cotton/budget/{line}", func(w http.ResponseWriter, r *http.Request) {
 		var body struct {

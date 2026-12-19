@@ -101,11 +101,13 @@ type Report struct {
 	Lines   []Line
 	Volumes map[string]int64
 	Buckets map[string]int64
+	// Containers are the instance's containers, from docker stats.
+	Containers []runtime.ContainerStats
 	// Warnings are problems with the VM's size.
 	Warnings []string
 }
 
-// Sampler measures in the background.
+// Sampler measures on each Sample, which the app calls periodically.
 type Sampler struct {
 	Instance string
 	Store    *store.Store
@@ -119,8 +121,6 @@ type Sampler struct {
 	ST1Size func() int64
 	// MinMemory and MinDisk are what the VM should have.
 	MinMemory, MinDisk int64
-	// Interval between samples (default 2 minutes).
-	Interval time.Duration
 
 	mu     sync.Mutex
 	report Report
@@ -148,6 +148,7 @@ func (s *Sampler) Report() Report {
 	s.mu.Lock()
 	r := s.report
 	r.Lines = append([]Line(nil), s.report.Lines...)
+	r.Containers = append([]runtime.ContainerStats(nil), s.report.Containers...)
 	s.mu.Unlock()
 	if r.Lines == nil {
 		for _, l := range lines {
@@ -172,29 +173,6 @@ func (s *Sampler) target(line string) int64 {
 		}
 	}
 	return 0
-}
-
-// Run samples until ctx is done.
-func (s *Sampler) Run(ctx context.Context) {
-	interval := s.Interval
-	if interval == 0 {
-		interval = 2 * time.Minute
-	}
-	first := true
-	for {
-		s.Sample(ctx)
-		if first {
-			for _, w := range s.Report().Warnings {
-				slog.Warn(w)
-			}
-			first = false
-		}
-		select {
-		case <-ctx.Done():
-			return
-		case <-time.After(interval):
-		}
-	}
 }
 
 // Sample measures everything once.
@@ -228,6 +206,7 @@ func (s *Sampler) Sample(ctx context.Context) {
 			mem += int64(c.MemBytes)
 		}
 		used["vm-memory"], known["vm-memory"] = mem, true
+		r.Containers = stats
 	}
 	if du, err := s.Docker.DiskUsage(ctx); err == nil {
 		var vols, images int64

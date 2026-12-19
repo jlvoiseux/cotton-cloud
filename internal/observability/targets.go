@@ -2,13 +2,11 @@ package observability
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"log/slog"
 	"path/filepath"
 	"sort"
 	"strings"
-	"time"
 
 	"github.com/jlvoiseux/cotton_cloud/internal/model"
 	"github.com/jlvoiseux/cotton_cloud/internal/store"
@@ -51,28 +49,20 @@ func Targets(st *store.Store) ([]byte, error) {
 	return json.MarshalIndent(out, "", "  ")
 }
 
-// SyncTargets keeps the targets file current until ctx is done. Prometheus
-// rereads it on its own.
-func (s *Stack) SyncTargets(ctx context.Context, st *store.Store) {
-	path := filepath.Join(s.Dir, "prometheus", "targets", "databases.json")
-	var last []byte
-	tick := time.NewTicker(5 * time.Second)
-	defer tick.Stop()
-	for {
-		b, err := Targets(st)
-		if err != nil {
-			slog.Warn("list scrape targets", "error", err)
-		} else if !bytes.Equal(b, last) {
-			if err := writeFile(path, string(b)); err != nil {
-				slog.Warn("write scrape targets", "error", err)
-			} else {
-				last = b
-			}
-		}
-		select {
-		case <-ctx.Done():
-			return
-		case <-tick.C:
-		}
+// SyncTargets writes the targets file if the databases changed since
+// the last call. Prometheus rereads it on its own.
+func (s *Stack) SyncTargets(st *store.Store) {
+	b, err := Targets(st)
+	if err != nil {
+		slog.Warn("list scrape targets", "error", err)
+		return
 	}
+	if bytes.Equal(b, s.lastTargets) {
+		return
+	}
+	if err := writeFile(filepath.Join(s.Dir, "prometheus", "targets", "databases.json"), string(b)); err != nil {
+		slog.Warn("write scrape targets", "error", err)
+		return
+	}
+	s.lastTargets = b
 }

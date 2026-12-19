@@ -4,12 +4,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
-	"strconv"
 	"strings"
-
-	sdkaws "github.com/aws/aws-sdk-go-v2/aws"
-	sdkeks "github.com/aws/aws-sdk-go-v2/service/eks"
-	ekstypes "github.com/aws/aws-sdk-go-v2/service/eks/types"
 
 	"github.com/jlvoiseux/cotton_cloud/internal/model"
 	"github.com/jlvoiseux/cotton_cloud/internal/regional"
@@ -20,7 +15,6 @@ func (c *Console) eksRoutes() {
 	c.mux.HandleFunc("GET /eks", c.handle(c.eksClusters))
 	c.mux.HandleFunc("GET /eks/{name}", c.handle(c.eksCluster))
 	c.mux.HandleFunc("GET /eks/{name}/kubeconfig", c.kubeconfig)
-	c.mux.HandleFunc("POST /eks/{name}/nodegroups/{ng}/scale", c.handle(c.scaleNodegroup))
 }
 
 type clusterView struct {
@@ -105,29 +99,6 @@ func (c *Console) eksCluster(r *http.Request) (*page, error) {
 		"Events":  events,
 		"Grafana": c.grafanaLink("cotton-clusters", url.Values{"var-cluster": {name}}),
 	}}, nil
-}
-
-// scaleNodegroup changes a node group's scaling through UpdateNodegroupConfig,
-// as the AWS console does.
-func (c *Console) scaleNodegroup(r *http.Request) (*page, error) {
-	name, ng := r.PathValue("name"), r.PathValue("ng")
-	var sizes [3]int32
-	for i, field := range []string{"min", "desired", "max"} {
-		n, err := strconv.Atoi(r.FormValue(field))
-		if err != nil || n < 0 {
-			return nil, badRequest("%s size must be a whole number", field)
-		}
-		sizes[i] = int32(n)
-	}
-	_, err := sdkeks.NewFromConfig(c.awsConfig()).UpdateNodegroupConfig(r.Context(), &sdkeks.UpdateNodegroupConfigInput{
-		ClusterName:   sdkaws.String(name),
-		NodegroupName: sdkaws.String(ng),
-		ScalingConfig: &ekstypes.NodegroupScalingConfig{MinSize: &sizes[0], DesiredSize: &sizes[1], MaxSize: &sizes[2]},
-	})
-	if err != nil {
-		return nil, badRequest("%s", apiMessage(err))
-	}
-	return redirect("/eks/" + url.PathEscape(name)), nil
 }
 
 // kubeconfig is what `aws eks update-kubeconfig` writes: the cluster's

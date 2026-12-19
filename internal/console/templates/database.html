@@ -22,12 +22,9 @@
 {{if $d.Spec.MasterPassword}}<details><summary>Show with the password</summary><pre>{{$d.WithSecret}}</pre></details>{{end}}
 {{else}}<p class="muted">Not available yet.</p>{{end}}
 
-{{if .Obs}}
+{{if .Grafana}}
 <h2>Metrics</h2>
-<div class="charts">
-{{range $d.Charts}}<div class="chart" hx-get="{{.URL}}" hx-trigger="load, every 30s"><h4>{{.Title}}</h4></div>{{end}}
-</div>
-{{if .Grafana}}<p><a href="{{.Grafana}}" target="_blank">Databases dashboard in Grafana</a></p>{{end}}
+<p><a href="{{.Grafana}}" target="_blank">Databases dashboard in Grafana</a></p>
 {{end}}
 
 <h2>Events</h2>

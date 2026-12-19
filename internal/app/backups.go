@@ -1,7 +1,6 @@
 package app
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -174,16 +173,4 @@ func (a *App) snapshotsHandler() http.Handler {
 		w.WriteHeader(http.StatusCreated)
 	})
 	return mux
-}
-
-func (a *App) runAutomatedSnapshots(ctx context.Context) {
-	id := aws.Identity{AccountID: a.Config.AccountID, Region: a.Config.Region, Partition: "aws"}
-	for {
-		AutomatedSnapshots(a.Store, id, time.Now())
-		select {
-		case <-ctx.Done():
-			return
-		case <-time.After(time.Hour):
-		}
-	}
 }
