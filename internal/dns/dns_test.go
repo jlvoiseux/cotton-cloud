@@ -2,6 +2,7 @@ package dns
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -109,6 +110,32 @@ func TestServe(t *testing.T) {
 		m, _, err := c.Exchange(q, r.Addr)
 		if err != nil || len(m.Answer) != 2 {
 			t.Errorf("%s: %v %v", net, m, err)
+		}
+	}
+}
+
+// A UDP reply too large for the client is truncated; over TCP it is whole.
+func TestTruncate(t *testing.T) {
+	r := setup(t)
+	var many []string
+	for i := range 100 {
+		many = append(many, fmt.Sprintf("10.30.0.%d", i+1))
+	}
+	record(t, r.Store, "Z1", route53.RecordSet{Name: "big.cos.internal.", Type: "A", ResourceRecords: values(many...)})
+	if err := r.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer r.Shutdown(context.Background())
+	for _, net := range []string{"udp", "tcp"} {
+		c := &mdns.Client{Net: net}
+		q := new(mdns.Msg)
+		q.SetQuestion("big.cos.internal.", mdns.TypeA)
+		m, _, err := c.Exchange(q, r.Addr)
+		if err != nil {
+			t.Fatalf("%s: %v", net, err)
+		}
+		if wantTC := net == "udp"; m.Truncated != wantTC || (!wantTC && len(m.Answer) != 100) {
+			t.Errorf("%s: truncated %v, %d answers", net, m.Truncated, len(m.Answer))
 		}
 	}
 }

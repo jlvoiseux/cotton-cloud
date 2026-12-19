@@ -3,7 +3,7 @@
 // The responder listens on the Mac's loopback (UDP and TCP). macOS sends
 // it the queries for each zone through /etc/resolver files (see `cotton
 // resolver`); clusters reach it through their CoreDNS, which forwards the
-// zones to host.k3d.internal over TCP (see Corefile).
+// zones to host.k3d.internal over TCP (see corefile).
 //
 // It is authoritative for the zones and nothing else: queries outside
 // every zone are refused. CNAMEs and alias records are followed within
@@ -62,6 +62,15 @@ func (r *Responder) Shutdown(ctx context.Context) {
 
 func (r *Responder) ServeDNS(w mdns.ResponseWriter, req *mdns.Msg) {
 	m := r.Answer(req)
+	if _, udp := w.RemoteAddr().(*net.UDPAddr); udp {
+		// A reply larger than the client takes is cut and marked
+		// truncated: the client retries over TCP.
+		size := mdns.MinMsgSize
+		if opt := req.IsEdns0(); opt != nil {
+			size = int(opt.UDPSize())
+		}
+		m.Truncate(size)
+	}
 	if err := w.WriteMsg(m); err != nil {
 		slog.Debug("dns write", "error", err)
 	}
@@ -105,7 +114,7 @@ func (r *Responder) Answer(req *mdns.Msg) *mdns.Msg {
 			if len(m.Answer) == 0 {
 				m.Rcode = mdns.RcodeNameError
 			}
-			m.Ns = append(m.Ns, view.soa())
+			m.Ns = append(m.Ns, view.soa()...)
 			return m
 		}
 		if cname, ok := sets["CNAME"]; ok && q.Qtype != mdns.TypeCNAME {
@@ -128,7 +137,7 @@ func (r *Responder) Answer(req *mdns.Msg) *mdns.Msg {
 			}
 		}
 		if len(rrs) == 0 {
-			m.Ns = append(m.Ns, view.soa())
+			m.Ns = append(m.Ns, view.soa()...)
 		}
 		m.Answer = append(m.Answer, rrs...)
 		return m
@@ -202,14 +211,9 @@ func (v *view) lookup(name string) (map[string][]route53.RecordSet, bool) {
 	return nil, false
 }
 
-func (v *view) soa() mdns.RR {
-	for _, rs := range v.names[v.zone.Name]["SOA"] {
-		if rr := v.rrs(v.zone.Name, []route53.RecordSet{rs}, mdns.TypeSOA); len(rr) > 0 {
-			return rr[0]
-		}
-	}
-	rr, _ := mdns.NewRR(v.zone.Name + " 900 IN SOA ns-1.cotton.internal. hostmaster.cotton.internal. 1 7200 900 1209600 86400")
-	return rr
+// soa is the zone's SOA, for the authority section of negative answers.
+func (v *view) soa() []mdns.RR {
+	return v.rrs(v.zone.Name, v.names[v.zone.Name]["SOA"], mdns.TypeSOA)
 }
 
 // rrs turns sets into answers for owner; aliases resolve to their

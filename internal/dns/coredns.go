@@ -24,8 +24,8 @@ const (
 	serverKey       = "cotton-route53.server"
 )
 
-// Corefile is the server block forwarding zones to addr (ip:port).
-func Corefile(zones []string, addr string) string {
+// corefile is the server block forwarding zones to addr (ip:port).
+func corefile(zones []string, addr string) string {
 	if len(zones) == 0 {
 		return ""
 	}
@@ -42,8 +42,8 @@ func Corefile(zones []string, addr string) string {
 `, strings.Join(sorted, " "), addr)
 }
 
-// HostIP reads the address k3d gave host.k3d.internal in CoreDNS's hosts.
-func HostIP(ctx context.Context, kube kubernetes.Interface) (string, error) {
+// hostIP reads the address k3d gave host.k3d.internal in CoreDNS's hosts.
+func hostIP(ctx context.Context, kube kubernetes.Interface) (string, error) {
 	cm, err := kube.CoreV1().ConfigMaps("kube-system").Get(ctx, "coredns", metav1.GetOptions{})
 	if err != nil {
 		return "", err
@@ -63,11 +63,11 @@ func HostIP(ctx context.Context, kube kubernetes.Interface) (string, error) {
 func SyncCoreDNS(ctx context.Context, kube kubernetes.Interface, zones []string, port int) (bool, error) {
 	want := ""
 	if len(zones) > 0 {
-		ip, err := HostIP(ctx, kube)
+		ip, err := hostIP(ctx, kube)
 		if err != nil {
 			return false, err
 		}
-		want = Corefile(zones, net.JoinHostPort(ip, fmt.Sprint(port)))
+		want = corefile(zones, net.JoinHostPort(ip, fmt.Sprint(port)))
 	}
 	cms := kube.CoreV1().ConfigMaps("kube-system")
 	cm, err := cms.Get(ctx, customConfigMap, metav1.GetOptions{})
