@@ -54,6 +54,15 @@ func New(id aws.Identity, st *store.Store) *aws.QueryService {
 			"ListTagsForResource":    s.listTags,
 			"AddTagsToResource":      s.addTags,
 			"RemoveTagsFromResource": s.removeTags,
+
+			"CreateDBSnapshot":                s.createDBSnapshot,
+			"DescribeDBSnapshots":             s.describeDBSnapshots,
+			"DeleteDBSnapshot":                s.deleteDBSnapshot,
+			"RestoreDBInstanceFromDBSnapshot": s.restoreDBInstanceFromDBSnapshot,
+			"CreateDBClusterSnapshot":         s.createDBClusterSnapshot,
+			"DescribeDBClusterSnapshots":      s.describeDBClusterSnapshots,
+			"DeleteDBClusterSnapshot":         s.deleteDBClusterSnapshot,
+			"RestoreDBClusterFromSnapshot":    s.restoreDBClusterFromSnapshot,
 		},
 	}
 }
@@ -159,6 +168,10 @@ func (s *service) objectOfARN(arn string) (*store.Object, error) {
 		kind = model.KindDBCluster
 	case "subgrp":
 		kind = model.KindDBSubnetGroup
+	case "snapshot":
+		kind = model.KindDBSnapshot
+	case "cluster-snapshot":
+		kind = model.KindDBClusterSnapshot
 	default:
 		return nil, notImplemented("tags on " + parts[5] + " resources")
 	}

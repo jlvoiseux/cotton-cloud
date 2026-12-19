@@ -106,6 +106,7 @@ func New(cfg Config) (*App, error) {
 	a.Manager.Register(model.KindVPC, &vpc.Reconciler{Instance: cfg.Instance, Docker: docker, Regional: a.Regional})
 	a.Manager.Register(model.KindEKSCluster, a.clusterReconciler)
 	a.registerDatabases()
+	a.registerSnapshots()
 	a.addonReconciler = &eks.AddonReconciler{Instance: cfg.Instance, Store: st, Clusters: a.Clusters, Observability: cfg.Observability}
 	a.Manager.Register(model.KindEKSAddon, a.addonReconciler)
 	a.Manager.Register(model.KindEKSNodegroup, &eks.NodegroupReconciler{Instance: cfg.Instance, Store: st, Clusters: a.Clusters,
@@ -136,6 +137,10 @@ func New(cfg Config) (*App, error) {
 	a.Facade.HandleInternal("GET /_cotton/metrics", metrics.Handler())
 	envs := environments.Handler(st, a.Manager.Resync)
 	a.Facade.HandleInternal("GET /_cotton/environments", envs)
+	snapshots := a.snapshotsHandler()
+	a.Facade.HandleInternal("GET /_cotton/snapshots", snapshots)
+	a.Facade.HandleInternal("GET /_cotton/snapshots/{kind}/{id}/dump", snapshots)
+	a.Facade.HandleInternal("PUT /_cotton/snapshots/{kind}/{id}", snapshots)
 	usageAPI := a.usageHandler()
 	a.Facade.HandleInternal("GET /_cotton/usage", usageAPI)
 	a.Facade.HandleInternal("PUT /_cotton/budget/{line}", usageAPI)
@@ -209,6 +214,7 @@ func (a *App) Run(ctx context.Context) error {
 	a.podIdentity.Store(podIdentity)
 	a.addonReconciler.PodIdentity = podIdentity
 	go a.Usage.Run(ctx)
+	go a.runAutomatedSnapshots(ctx)
 	done := make(chan struct{})
 	go func() {
 		a.Manager.Run(ctx)

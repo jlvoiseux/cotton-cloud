@@ -227,6 +227,7 @@ func (s *service) createInstance(ctx context.Context, p aws.Params) (any, error)
 		MonitoringInterval:  p.Int("MonitoringInterval", 0),
 		CACertificate:       p.String("CACertificateIdentifier"),
 		CreatedAt:           time.Now().UTC().Format(time.RFC3339),
+		RestoreFrom:         p.String(restoreFromKey),
 	}
 	if spec.BackupWindow == "" {
 		spec.BackupWindow = "03:00-03:30"
@@ -435,13 +436,42 @@ func (s *service) deleteInstance(ctx context.Context, p aws.Params) (any, error)
 			"Cannot delete protected DB Instance, please disable deletion protection and try again.")
 	}
 	if spec.Cluster == "" && !p.Bool("SkipFinalSnapshot", false) {
-		return nil, notImplemented("DeleteDBInstance with a final snapshot (set SkipFinalSnapshot)")
+		// The final snapshot is taken before the container goes: the
+		// database's finalizer waits for it.
+		final := p.String("FinalDBSnapshotIdentifier")
+		if final == "" {
+			return nil, fault("InvalidParameterCombination", http.StatusBadRequest,
+				"FinalDBSnapshotIdentifier is required unless SkipFinalSnapshot is specified.")
+		}
+		if _, err := s.newSnapshot(model.KindDBSnapshot, final, SnapshotOfInstance(s.id, strings.ToLower(final), o.ID, spec, "manual"), o.Tags); err != nil {
+			return nil, err
+		}
+		spec.FinalSnapshot = strings.ToLower(final)
+		if err := s.store.UpdateSpec(o.Kind, o.ID, spec); err != nil {
+			return nil, err
+		}
 	}
 	if err := s.store.MarkDeleting(o.Kind, o.ID); err != nil {
 		return nil, err
 	}
+	if p.Bool("DeleteAutomatedBackups", true) {
+		s.deleteAutomated(model.KindDBSnapshot, o.ID)
+	}
 	o, _ = s.store.Get(o.Kind, o.ID)
 	return instanceResult{DBInstance: s.instance(o)}, nil
+}
+
+// deleteAutomated deletes a database's automated snapshots, as AWS does
+// with the database.
+func (s *service) deleteAutomated(kind, source string) {
+	snaps, _ := s.store.ListChildren(kind, source)
+	for _, o := range snaps {
+		var spec model.DBSnapshotSpec
+		o.DecodeSpec(&spec)
+		if spec.Type == "automated" {
+			s.store.MarkDeleting(o.Kind, o.ID)
+		}
+	}
 }
 
 // --- helpers ---

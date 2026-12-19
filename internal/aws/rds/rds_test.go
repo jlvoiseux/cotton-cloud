@@ -114,8 +114,8 @@ func TestPostgresInstance(t *testing.T) {
 		t.Errorf("delete protected: %v", err)
 	}
 	f.rds.ModifyDBInstance(ctx, &sdkrds.ModifyDBInstanceInput{DBInstanceIdentifier: sdkaws.String("game-db"), DeletionProtection: sdkaws.Bool(false)})
-	if _, err := f.rds.DeleteDBInstance(ctx, &sdkrds.DeleteDBInstanceInput{DBInstanceIdentifier: sdkaws.String("game-db")}); code(err) != aws.NotImplementedCode {
-		t.Errorf("final snapshot: %v", err)
+	if _, err := f.rds.DeleteDBInstance(ctx, &sdkrds.DeleteDBInstanceInput{DBInstanceIdentifier: sdkaws.String("game-db")}); code(err) != "InvalidParameterCombination" {
+		t.Errorf("final snapshot without a name: %v", err)
 	}
 	if _, err := f.rds.DeleteDBSubnetGroup(ctx, &sdkrds.DeleteDBSubnetGroupInput{DBSubnetGroupName: sdkaws.String("db")}); code(err) != "InvalidDBSubnetGroupStateFault" {
 		t.Errorf("subnet group in use: %v", err)
@@ -168,5 +168,102 @@ func TestDocDBCluster(t *testing.T) {
 	tags, err := f.docdb.ListTagsForResource(ctx, &docdb.ListTagsForResourceInput{ResourceName: got.DBClusterArn})
 	if err != nil || len(tags.TagList) != 0 {
 		t.Errorf("tags = %+v, %v", tags, err)
+	}
+}
+
+func TestSnapshots(t *testing.T) {
+	f := setup(t)
+	ctx := context.Background()
+	f.subnetGroup(t, "subnet-a", "subnet-b")
+	f.rds.CreateDBInstance(ctx, &sdkrds.CreateDBInstanceInput{
+		DBInstanceIdentifier: sdkaws.String("prod-db"), Engine: sdkaws.String("postgres"), EngineVersion: sdkaws.String("17"),
+		DBInstanceClass: sdkaws.String("db.t4g.small"), AllocatedStorage: sdkaws.Int32(20), DBName: sdkaws.String("game"),
+		MasterUsername: sdkaws.String("app"), MasterUserPassword: sdkaws.String("secret"), DBSubnetGroupName: sdkaws.String("db"),
+	})
+	snap, err := f.rds.CreateDBSnapshot(ctx, &sdkrds.CreateDBSnapshotInput{DBInstanceIdentifier: sdkaws.String("prod-db"), DBSnapshotIdentifier: sdkaws.String("nightly")})
+	if err != nil || *snap.DBSnapshot.Status != "creating" || *snap.DBSnapshot.DBSnapshotArn != "arn:aws:rds:us-east-1:123456789012:snapshot:nightly" {
+		t.Fatalf("create %+v %v", snap, err)
+	}
+	if _, err := f.rds.CreateDBSnapshot(ctx, &sdkrds.CreateDBSnapshotInput{DBInstanceIdentifier: sdkaws.String("prod-db"), DBSnapshotIdentifier: sdkaws.String("nightly")}); code(err) != "DBSnapshotAlreadyExists" {
+		t.Errorf("duplicate: %v", err)
+	}
+	if _, err := f.rds.RestoreDBInstanceFromDBSnapshot(ctx, &sdkrds.RestoreDBInstanceFromDBSnapshotInput{
+		DBInstanceIdentifier: sdkaws.String("dev-db"), DBSnapshotIdentifier: sdkaws.String("nightly")}); code(err) != "InvalidDBSnapshotState" {
+		t.Errorf("restore before available: %v", err)
+	}
+	f.st.UpdateStatus(model.KindDBSnapshot, "nightly", store.StatusUpdate{Phase: store.PhaseActive, Status: model.DBSnapshotStatus{File: "/x.sql"}})
+	desc, err := f.rds.DescribeDBSnapshots(ctx, &sdkrds.DescribeDBSnapshotsInput{DBInstanceIdentifier: sdkaws.String("prod-db")})
+	if err != nil || len(desc.DBSnapshots) != 1 || *desc.DBSnapshots[0].Status != "available" || *desc.DBSnapshots[0].SnapshotType != "manual" {
+		t.Fatalf("describe %+v %v", desc, err)
+	}
+	restored, err := f.rds.RestoreDBInstanceFromDBSnapshot(ctx, &sdkrds.RestoreDBInstanceFromDBSnapshotInput{
+		DBInstanceIdentifier: sdkaws.String("dev-db"), DBSnapshotIdentifier: sdkaws.String("nightly"), DBInstanceClass: sdkaws.String("db.t4g.micro")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if db := restored.DBInstance; *db.DBInstanceClass != "db.t4g.micro" || *db.MasterUsername != "app" || *db.DBName != "game" {
+		t.Errorf("restored %+v", db)
+	}
+	o, _ := f.st.Get(model.KindDBInstance, "dev-db")
+	var spec model.DBInstanceSpec
+	o.DecodeSpec(&spec)
+	if spec.RestoreFrom != "nightly" || spec.MasterPassword != "secret" {
+		t.Errorf("restore spec %+v", spec)
+	}
+
+	// A final snapshot on delete.
+	if _, err := f.rds.DeleteDBInstance(ctx, &sdkrds.DeleteDBInstanceInput{DBInstanceIdentifier: sdkaws.String("prod-db"),
+		FinalDBSnapshotIdentifier: sdkaws.String("prod-db-final")}); err != nil {
+		t.Fatal(err)
+	}
+	o, _ = f.st.Get(model.KindDBInstance, "prod-db")
+	o.DecodeSpec(&spec)
+	if !o.Deleting || spec.FinalSnapshot != "prod-db-final" {
+		t.Errorf("final snapshot not recorded: %+v", spec)
+	}
+	if _, err := f.st.Get(model.KindDBSnapshot, "prod-db-final"); err != nil {
+		t.Error(err)
+	}
+	if _, err := f.rds.DeleteDBSnapshot(ctx, &sdkrds.DeleteDBSnapshotInput{DBSnapshotIdentifier: sdkaws.String("nightly")}); err != nil {
+		t.Error(err)
+	}
+	if o, _ := f.st.Get(model.KindDBSnapshot, "nightly"); !o.Deleting {
+		t.Error("snapshot not deleting")
+	}
+}
+
+func TestClusterSnapshots(t *testing.T) {
+	f := setup(t)
+	ctx := context.Background()
+	f.subnetGroup(t, "subnet-a", "subnet-b")
+	if _, err := f.docdb.CreateDBCluster(ctx, &docdb.CreateDBClusterInput{DBClusterIdentifier: sdkaws.String("horde"), Engine: sdkaws.String("docdb"),
+		MasterUsername: sdkaws.String("horde"), MasterUserPassword: sdkaws.String("pw"), DBSubnetGroupName: sdkaws.String("db")}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.docdb.CreateDBClusterSnapshot(ctx, &docdb.CreateDBClusterSnapshotInput{DBClusterIdentifier: sdkaws.String("horde"),
+		DBClusterSnapshotIdentifier: sdkaws.String("before-upgrade")}); err != nil {
+		t.Fatal(err)
+	}
+	f.st.UpdateStatus(model.KindDBClusterSnapshot, "before-upgrade", store.StatusUpdate{Phase: store.PhaseActive})
+	out, err := f.docdb.DescribeDBClusterSnapshots(ctx, &docdb.DescribeDBClusterSnapshotsInput{DBClusterIdentifier: sdkaws.String("horde")})
+	if err != nil || len(out.DBClusterSnapshots) != 1 || *out.DBClusterSnapshots[0].Status != "available" {
+		t.Fatalf("describe %+v %v", out, err)
+	}
+	if _, err := f.docdb.RestoreDBClusterFromSnapshot(ctx, &docdb.RestoreDBClusterFromSnapshotInput{DBClusterIdentifier: sdkaws.String("horde-copy"),
+		SnapshotIdentifier: sdkaws.String("before-upgrade"), Engine: sdkaws.String("docdb")}); err != nil {
+		t.Fatal(err)
+	}
+	o, _ := f.st.Get(model.KindDBCluster, "horde-copy")
+	var spec model.DBClusterSpec
+	o.DecodeSpec(&spec)
+	if spec.RestoreFrom != "before-upgrade" || spec.MasterPassword != "pw" || spec.SubnetGroup != "db" {
+		t.Errorf("restored %+v", spec)
+	}
+	if _, err := f.docdb.DeleteDBCluster(ctx, &docdb.DeleteDBClusterInput{DBClusterIdentifier: sdkaws.String("horde"),
+		FinalDBSnapshotIdentifier: sdkaws.String("horde-final")}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.st.Get(model.KindDBClusterSnapshot, "horde-final"); err != nil {
+		t.Error(err)
 	}
 }

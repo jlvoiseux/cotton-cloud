@@ -2,6 +2,8 @@ package app
 
 import (
 	"fmt"
+	"path/filepath"
+	"strings"
 
 	"github.com/jlvoiseux/cotton_cloud/internal/databases"
 	"github.com/jlvoiseux/cotton_cloud/internal/model"
@@ -23,7 +25,10 @@ func (a *App) registerDatabases() {
 				return databases.Desired{}, err
 			}
 			e, err := databases.Postgres(s.EngineVersion, s.MasterUsername, s.MasterPassword, s.DBName, s.Port, size.MemoryBytes)
-			d := databases.Desired{VPCID: s.VPCID, Service: "rds", Engine: e, Size: size}
+			d := databases.Desired{VPCID: s.VPCID, Service: "rds", Engine: e, Size: size,
+				Backup:            databases.PostgresBackup(s.MasterUsername, s.MasterPassword),
+				Restore:           a.restoreSource(model.KindDBSnapshot, s.RestoreFrom, o.Tags),
+				FinalSnapshotKind: model.KindDBSnapshot, FinalSnapshot: s.FinalSnapshot}
 			if a.Config.Observability {
 				d.Exporter = databases.PostgresExporter(model.DBAddress(o.ID, "rds"), s.Port, s.MasterUsername, s.MasterPassword)
 			}
@@ -50,7 +55,10 @@ func (a *App) registerDatabases() {
 				return databases.Desired{}, err
 			}
 			e, err := databases.MongoDB(s.EngineVersion, s.MasterUsername, s.MasterPassword, s.Port, size.MemoryBytes)
-			d := databases.Desired{VPCID: s.VPCID, Service: "docdb", Engine: e, Size: size}
+			d := databases.Desired{VPCID: s.VPCID, Service: "docdb", Engine: e, Size: size,
+				Backup:            databases.MongoBackup(s.MasterUsername, s.MasterPassword),
+				Restore:           a.restoreSource(model.KindDBClusterSnapshot, s.RestoreFrom, o.Tags),
+				FinalSnapshotKind: model.KindDBClusterSnapshot, FinalSnapshot: s.FinalSnapshot}
 			if a.Config.Observability {
 				d.Exporter = databases.MongoExporter(model.DBAddress(o.ID, "docdb"), s.Port, s.MasterUsername, s.MasterPassword)
 			}
@@ -73,6 +81,46 @@ func (a *App) registerDatabases() {
 			}
 			return d, err
 		}})
+}
+
+// snapshotBackup is the dump tool of a snapshot's engine.
+func snapshotBackup(spec model.DBSnapshotSpec) databases.Backup {
+	if spec.Engine == "docdb" {
+		return databases.MongoBackup(spec.MasterUsername, spec.MasterPassword)
+	}
+	return databases.PostgresBackup(spec.MasterUsername, spec.MasterPassword)
+}
+
+func (a *App) registerSnapshots() {
+	for kind, source := range map[string]string{model.KindDBSnapshot: model.KindDBInstance, model.KindDBClusterSnapshot: model.KindDBCluster} {
+		a.Manager.Register(kind, &databases.SnapshotReconciler{Store: a.Store, Docker: a.Docker,
+			Dir: a.snapshotsDir(), SourceKind: source, Backup: snapshotBackup})
+	}
+}
+
+func (a *App) snapshotsDir() string { return filepath.Join(a.Config.DataDir, "snapshots") }
+
+// restoreSource is the dump a new database loads: the snapshot it was
+// restored from, or its seed tag (a snapshot, or a file on the Mac).
+func (a *App) restoreSource(snapshotKind, restoreFrom string, tags map[string]string) *databases.Restore {
+	if restoreFrom == "" {
+		seed := tags[model.TagSeed]
+		if seed == "" {
+			return nil
+		}
+		id, ok := strings.CutPrefix(seed, "snapshot:")
+		if !ok {
+			return &databases.Restore{ID: "seed:" + seed, File: seed}
+		}
+		restoreFrom = id
+	}
+	r := &databases.Restore{ID: restoreFrom}
+	if o, err := a.Store.Get(snapshotKind, restoreFrom); err == nil && o.Phase == store.PhaseActive {
+		var st model.DBSnapshotStatus
+		o.DecodeStatus(&st)
+		r.File = st.File
+	}
+	return r
 }
 
 // dbSize is a database container's cap: its class's memory, scaled, or

@@ -11,7 +11,46 @@ const (
 	KindDBCluster             = "rds-cluster" // DocumentDB clusters
 	KindCacheSubnetGroup      = "cache-subnet-group"
 	KindCacheReplicationGroup = "cache-replication-group"
+	// Snapshots are dumps of a database, kept as files on the Mac.
+	KindDBSnapshot        = "rds-snapshot"         // of an RDS instance
+	KindDBClusterSnapshot = "rds-cluster-snapshot" // of a DocumentDB cluster
 )
+
+// DBSnapshotSpec is a snapshot of an RDS instance or a DocumentDB cluster:
+// what a restore needs to recreate the database, and the dump.
+type DBSnapshotSpec struct {
+	ARN              string `json:"arn"`
+	Source           string `json:"source"` // instance or cluster id
+	Engine           string `json:"engine"`
+	EngineVersion    string `json:"engineVersion"`
+	Type             string `json:"type"` // manual or automated
+	MasterUsername   string `json:"masterUsername"`
+	MasterPassword   string `json:"masterPassword"`
+	DBName           string `json:"dbName,omitempty"`
+	Port             int    `json:"port"`
+	VPCID            string `json:"vpcId"`
+	SubnetGroup      string `json:"subnetGroup"`
+	Class            string `json:"class,omitempty"`
+	AllocatedStorage int    `json:"allocatedStorage"`
+	StorageType      string `json:"storageType"`
+	AvailabilityZone string `json:"availabilityZone,omitempty"`
+	SourceCreatedAt  string `json:"sourceCreatedAt"`
+	CreatedAt        string `json:"createdAt"`
+	// Imported snapshots come from cotton restore: their file is already
+	// there.
+	Imported bool `json:"imported,omitempty"`
+}
+
+// DBSnapshotStatus is where the dump is.
+type DBSnapshotStatus struct {
+	File      string `json:"file"`
+	SizeBytes int64  `json:"sizeBytes"`
+}
+
+// TagSeed seeds a new database once it is up, from a dump on the Mac (a
+// SQL file for Postgres, a mongodump --archive --gzip for DocumentDB) or
+// from a snapshot ("snapshot:<id>").
+const TagSeed = "cotton.cloud/seed"
 
 // SubnetGroupSpec is an RDS/DocumentDB or ElastiCache subnet group: a
 // record naming the VPC its databases join.
@@ -62,6 +101,10 @@ type DBInstanceSpec struct {
 	MonitoringInterval  int      `json:"monitoringInterval"`
 	CACertificate       string   `json:"caCertificate"`
 	CreatedAt           string   `json:"createdAt"`
+	// RestoreFrom is the snapshot the instance was restored from.
+	RestoreFrom string `json:"restoreFrom,omitempty"`
+	// FinalSnapshot is taken before the instance is deleted.
+	FinalSnapshot string `json:"finalSnapshot,omitempty"`
 }
 
 // DBClusterSpec is a DocumentDB cluster, realized as a MongoDB container.
@@ -87,6 +130,8 @@ type DBClusterSpec struct {
 	ParameterGroup     string   `json:"parameterGroup"`
 	LogExports         []string `json:"logExports"`
 	CreatedAt          string   `json:"createdAt"`
+	RestoreFrom        string   `json:"restoreFrom,omitempty"`
+	FinalSnapshot      string   `json:"finalSnapshot,omitempty"`
 }
 
 // CacheReplicationGroupSpec is an ElastiCache replication group (Redis OSS
@@ -131,6 +176,9 @@ type DBStatus struct {
 	Exporter string `json:"exporter,omitempty"`
 	// MemoryBytes is the container's memory cap.
 	MemoryBytes int64 `json:"memoryBytes,omitempty"`
+	// Restored is the dump loaded into the database (a snapshot id or a
+	// seed file), so it is loaded once.
+	Restored string `json:"restored,omitempty"`
 }
 
 // TagMaxMemoryPolicy sets an ElastiCache group's eviction policy

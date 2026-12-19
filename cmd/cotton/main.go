@@ -26,6 +26,8 @@ commands:
   start ENV   start a stopped environment again
   envs        list environments, whether they are stopped, and their bring-up time
   usage       show the budget lines against their targets, and orphaned storage
+  backup DIR  snapshot every database and copy them and every bucket to DIR
+  restore DIR put a backup's objects back and import its snapshots
   budget LINE SIZE
               set a budget line's target (cotton budget volumes 150Gi)
   reset       remove the instance's containers (-purge: also volumes, networks, state)
@@ -52,6 +54,10 @@ func main() {
 		err = listEnvironments(args)
 	case "env":
 		err = env(args)
+	case "backup":
+		err = backup(args)
+	case "restore":
+		err = restore(args)
 	case "usage":
 		err = showUsage(args)
 	case "budget":

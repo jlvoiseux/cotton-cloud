@@ -146,6 +146,7 @@ func (s *service) createCluster(ctx context.Context, p aws.Params) (any, error) 
 		ParameterGroup:     p.String("DBClusterParameterGroupName"),
 		LogExports:         nonNil(p.Strings("EnableCloudwatchLogsExports")),
 		CreatedAt:          time.Now().UTC().Format(time.RFC3339),
+		RestoreFrom:        p.String(restoreFromKey),
 	}
 	if spec.EngineVersion == "" {
 		spec.EngineVersion = databases.DefaultDocDBVersion
@@ -280,11 +281,23 @@ func (s *service) deleteCluster(ctx context.Context, p aws.Params) (any, error) 
 			"Cluster cannot be deleted, it still contains DB instances in non-deleting state.")
 	}
 	if !p.Bool("SkipFinalSnapshot", false) {
-		return nil, notImplemented("DeleteDBCluster with a final snapshot (set SkipFinalSnapshot)")
+		final := p.String("FinalDBSnapshotIdentifier")
+		if final == "" {
+			return nil, fault("InvalidParameterCombination", http.StatusBadRequest,
+				"FinalDBSnapshotIdentifier is required unless SkipFinalSnapshot is specified.")
+		}
+		if _, err := s.newSnapshot(model.KindDBClusterSnapshot, final, SnapshotOfCluster(s.id, strings.ToLower(final), o.ID, spec, "manual"), o.Tags); err != nil {
+			return nil, err
+		}
+		spec.FinalSnapshot = strings.ToLower(final)
+		if err := s.store.UpdateSpec(o.Kind, o.ID, spec); err != nil {
+			return nil, err
+		}
 	}
 	if err := s.store.MarkDeleting(o.Kind, o.ID); err != nil {
 		return nil, err
 	}
+	s.deleteAutomated(model.KindDBClusterSnapshot, o.ID)
 	o, _ = s.store.Get(o.Kind, o.ID)
 	return clusterResult{DBCluster: s.cluster(o)}, nil
 }
