@@ -81,6 +81,7 @@ func New(cfg Config) (*App, error) {
 	a.Manager.Register(model.KindVPC, &vpc.Reconciler{Instance: cfg.Instance, Docker: docker, Regional: a.Regional})
 	a.Manager.Register(model.KindEKSCluster, a.clusterReconciler)
 	a.registerDatabases()
+	a.Manager.Register(model.KindEKSAddon, &eks.AddonReconciler{Instance: cfg.Instance, Store: st, Clusters: a.Clusters, Observability: cfg.Observability})
 	a.Manager.Register(model.KindEKSNodegroup, &eks.NodegroupReconciler{Instance: cfg.Instance, Store: st, Clusters: a.Clusters})
 
 	a.Facade.AddQuery(sts.New(id))

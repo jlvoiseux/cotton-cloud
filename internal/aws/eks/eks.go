@@ -47,6 +47,7 @@ func New(id aws.Identity, st *store.Store) *aws.RestService {
 	route("POST /tags/{arn...}", http.StatusOK, s.tagResource)
 	route("DELETE /tags/{arn...}", http.StatusOK, s.untagResource)
 	s.nodegroupRoutes(route)
+	s.addonRoutes(route)
 	mux.Handle("/", aws.RestNotImplemented("eks"))
 	return &aws.RestService{Name: "eks", Handler: mux}
 }
@@ -370,13 +371,21 @@ func (s *service) deleteCluster(r *http.Request) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	for _, kind := range []string{model.KindEKSNodegroup, model.KindEKSAddon} {
-		children, err := s.store.ListChildren(kind, name)
-		if err != nil {
+	nodegroups, err := s.store.ListChildren(model.KindEKSNodegroup, name)
+	if err != nil {
+		return nil, err
+	}
+	if len(nodegroups) > 0 {
+		return nil, inUse("Cluster has nodegroups attached")
+	}
+	// Add-ons go with their cluster, as on EKS.
+	addons, err := s.store.ListChildren(model.KindEKSAddon, name)
+	if err != nil {
+		return nil, err
+	}
+	for _, a := range addons {
+		if err := s.store.MarkDeleting(a.Kind, a.ID); err != nil {
 			return nil, err
-		}
-		if len(children) > 0 && kind == model.KindEKSNodegroup {
-			return nil, inUse("Cluster has nodegroups attached")
 		}
 	}
 	if err := s.store.MarkDeleting(model.KindEKSCluster, name); err != nil {

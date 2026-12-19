@@ -27,7 +27,7 @@ type FakeCluster struct {
 	Spec    ClusterSpec
 	Running bool
 	Nodes   map[string]*FakeNode
-	Kube    *fake.Clientset
+	Kube    *fake.Clientset // supports server-side apply
 }
 
 type FakeNode struct {
@@ -67,7 +67,7 @@ func (f *FakeClusters) Create(ctx context.Context, spec ClusterSpec) error {
 		return fmt.Errorf("cluster %s exists", spec.Name)
 	}
 	f.Creates[spec.Name]++
-	f.Clusters[spec.Name] = &FakeCluster{Spec: spec, Running: true, Nodes: map[string]*FakeNode{}, Kube: fake.NewSimpleClientset()}
+	f.Clusters[spec.Name] = &FakeCluster{Spec: spec, Running: true, Nodes: map[string]*FakeNode{}, Kube: fake.NewClientset()}
 	return nil
 }
 

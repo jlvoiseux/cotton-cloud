@@ -159,3 +159,32 @@ const (
 	// range to reach it from the Mac.
 	KubeLabelHostPortOffset = "cotton.cloud/host-port-offset"
 )
+
+// EKSAddonSpec is an EKS add-on. Its id is "<cluster>/<addon>", its parent
+// the cluster.
+type EKSAddonSpec struct {
+	ARN                   string  `json:"arn"`
+	Cluster               string  `json:"cluster"`
+	Name                  string  `json:"name"`
+	Version               string  `json:"version"`
+	ConfigurationValues   string  `json:"configurationValues,omitempty"`
+	ServiceAccountRoleARN string  `json:"serviceAccountRoleArn,omitempty"`
+	CreatedAt             float64 `json:"createdAt"`
+}
+
+// Add-ons Cotton Cloud serves. The observability add-on installs the
+// collector shipping to the regional stack; the others name components
+// k3s already runs, so they are records.
+const AddonObservability = "amazon-cloudwatch-observability"
+
+var Addons = map[string]struct {
+	Version string
+	Builtin bool // provided by k3s: a record
+}{
+	AddonObservability:       {"v4.3.0-eksbuild.1", false},
+	"coredns":                {"v1.12.1-eksbuild.2", true},
+	"kube-proxy":             {"v1.33.0-eksbuild.2", true},
+	"vpc-cni":                {"v1.19.5-eksbuild.1", true},
+	"eks-pod-identity-agent": {"v1.3.7-eksbuild.2", true},
+	"metrics-server":         {"v0.7.2-eksbuild.3", true},
+}
