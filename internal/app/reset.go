@@ -12,9 +12,14 @@ import (
 
 // Reset removes every cluster and container of the instance, for when state and runtime
 // have drifted beyond repair or for a clean slate. With purge it also
-// removes the data volumes, the networks and the state database. Cotton
-// Cloud must not be running.
+// removes the data volumes, the networks and the state database. It is
+// refused while Cotton Cloud runs on the same data directory.
 func Reset(ctx context.Context, cfg Config, purge bool) error {
+	unlock, err := lockDataDir(cfg.DataDir)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	docker, err := runtime.NewDocker()
 	if err != nil {
 		return err

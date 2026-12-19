@@ -64,7 +64,3 @@ resource "helm_release" "agones" {
     }
   })]
 }
-
-output "version" {
-  value = helm_release.agones.version
-}

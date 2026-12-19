@@ -8,12 +8,14 @@
 package environments
 
 import (
-	"encoding/json"
+	"errors"
 	"net/http"
 	"sort"
 	"time"
 
+	"github.com/jlvoiseux/cotton_cloud/internal/apierr"
 	"github.com/jlvoiseux/cotton_cloud/internal/model"
+	"github.com/jlvoiseux/cotton_cloud/internal/server"
 	"github.com/jlvoiseux/cotton_cloud/internal/store"
 )
 
@@ -39,51 +41,75 @@ type Environment struct {
 	Stopped   bool     `json:"stopped"`
 	Clusters  []string `json:"clusters"`
 	Databases []string `json:"databases"`
-	// BringUp is how long its objects took to converge, from the first
-	// one's creation to the last one's first convergence; 0 while some
-	// object has never converged.
+	// BringUp is how long its objects took to converge after its last
+	// start or first apply; 0 until they all have.
 	BringUp time.Duration `json:"bringUpNanos"`
 }
 
-// BringUp measures an environment's bring-up from its objects' events:
-// the time from the first object created to the last one converged, and
-// whether every object has converged.
-func BringUp(st *store.Store, env string) (time.Duration, bool, error) {
+// status is an environment record's status: its last bring-up.
+type status struct {
+	// Since is when the environment was last started; zero if never.
+	Since time.Time `json:"since,omitzero"`
+	// ConvergedAt is when all its objects last converged together, and
+	// BringUp how long that took.
+	ConvergedAt time.Time     `json:"convergedAt,omitzero"`
+	BringUp     time.Duration `json:"bringUpNanos,omitempty"`
+}
+
+// Converged records the bring-up of o's environment if o was the last of
+// its objects to converge since the environment was started or first
+// applied. Objects of kinds without a reconciler (reconciled false) are
+// plain records and do not count. The reconcilers call it on each
+// convergence.
+func Converged(st *store.Store, o *store.Object, reconciled func(kind string) bool) error {
+	env := model.Env(o.Tags)
+	if env == "" {
+		return nil
+	}
+	var s status
+	var spec model.EnvironmentSpec
+	rec, err := st.Get(model.KindEnvironment, env)
+	if err == nil {
+		rec.DecodeSpec(&spec)
+		rec.DecodeStatus(&s)
+		if spec.Stopped {
+			return nil
+		}
+	}
 	objs, err := st.ListAll()
 	if err != nil {
-		return 0, false, err
+		return err
 	}
-	var first, last time.Time
-	n := 0
-	for _, o := range objs {
-		if model.Env(o.Tags) != env || o.Kind == model.KindEnvironment {
+	// The bring-up starts at the later of the last start and the oldest
+	// object: one destroyed and applied again starts afresh.
+	var oldest time.Time
+	for _, m := range objs {
+		if model.Env(m.Tags) != env || !reconciled(m.Kind) || m.Deleting {
 			continue
 		}
-		n++
-		if first.IsZero() || o.CreatedAt.Before(first) {
-			first = o.CreatedAt
+		if m.Phase != store.PhaseActive {
+			return nil
 		}
-		events, err := st.Events(store.EventFilter{Kind: o.Kind, ID: o.ID, Limit: 1000})
-		if err != nil {
-			return 0, false, err
-		}
-		var converged time.Time
-		for _, e := range events { // newest first: keep the earliest
-			if e.Reason == "Converged" && !e.Time.Before(o.CreatedAt) {
-				converged = e.Time
-			}
-		}
-		if converged.IsZero() {
-			return 0, false, nil
-		}
-		if converged.After(last) {
-			last = converged
+		if oldest.IsZero() || m.CreatedAt.Before(oldest) {
+			oldest = m.CreatedAt
 		}
 	}
-	if n == 0 {
-		return 0, false, nil
+	start := oldest
+	if s.Since.After(start) {
+		start = s.Since
 	}
-	return last.Sub(first), true, nil
+	if start.IsZero() || !s.ConvergedAt.Before(start) {
+		return nil // nothing to measure, or measured already
+	}
+	now := time.Now()
+	s.ConvergedAt, s.BringUp = now, now.Sub(start)
+	if rec == nil {
+		var exists *apierr.AlreadyExistsError
+		if _, err := st.Create(model.KindEnvironment, env, "", model.EnvironmentSpec{}, nil); err != nil && !errors.As(err, &exists) {
+			return err
+		}
+	}
+	return st.UpdateStatus(model.KindEnvironment, env, store.StatusUpdate{Phase: store.PhaseActive, Status: s})
 }
 
 // members are the kinds stopping an environment acts on directly. Node
@@ -131,13 +157,19 @@ func List(st *store.Store) ([]Environment, error) {
 	for _, o := range records {
 		var spec model.EnvironmentSpec
 		o.DecodeSpec(&spec)
-		get(o.ID).Stopped = spec.Stopped
+		if envs[o.ID] == nil && !spec.Stopped {
+			continue // destroyed: only its last bring-up is left
+		}
+		var s status
+		o.DecodeStatus(&s)
+		e := get(o.ID)
+		e.Stopped = spec.Stopped
+		if !spec.Stopped && !s.ConvergedAt.Before(s.Since) {
+			e.BringUp = s.BringUp
+		}
 	}
 	var out []Environment
 	for _, e := range envs {
-		if d, ok, err := BringUp(st, e.Name); err == nil && ok {
-			e.BringUp = d
-		}
 		sort.Strings(e.Clusters)
 		sort.Strings(e.Databases)
 		out = append(out, *e)
@@ -146,25 +178,24 @@ func List(st *store.Store) ([]Environment, error) {
 	return out, nil
 }
 
-// Set stops or starts an environment.
+// Set stops or starts an environment. Starting one starts the measure of
+// its bring-up.
 func Set(st *store.Store, env string, stopped bool) error {
 	_, err := st.Get(model.KindEnvironment, env)
 	exists := err == nil
 	switch {
-	case !stopped:
-		// Running is the default: a started environment leaves no record,
-		// so destroying everything leaves nothing behind.
-		if exists {
-			if err := st.Remove(model.KindEnvironment, env); err != nil {
-				return err
-			}
-		}
 	case exists:
-		if err := st.UpdateSpec(model.KindEnvironment, env, model.EnvironmentSpec{Stopped: true}); err != nil {
+		if err := st.UpdateSpec(model.KindEnvironment, env, model.EnvironmentSpec{Stopped: stopped}); err != nil {
 			return err
 		}
-	default:
+	case stopped:
 		if _, err := st.Create(model.KindEnvironment, env, "", model.EnvironmentSpec{Stopped: true}, nil); err != nil {
+			return err
+		}
+	}
+	// Running is the default: an environment never stopped needs no record.
+	if !stopped && exists {
+		if err := st.UpdateStatus(model.KindEnvironment, env, store.StatusUpdate{Phase: store.PhaseActive, Status: status{Since: time.Now()}}); err != nil {
 			return err
 		}
 	}
@@ -187,7 +218,7 @@ func Handler(st *store.Store, resync func()) http.Handler {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
-		writeJSON(w, envs)
+		server.WriteJSON(w, envs)
 	})
 	set := func(stopped bool) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
@@ -197,15 +228,10 @@ func Handler(st *store.Store, resync func()) http.Handler {
 				return
 			}
 			resync()
-			writeJSON(w, map[string]any{"name": env, "stopped": stopped})
+			server.WriteJSON(w, map[string]any{"name": env, "stopped": stopped})
 		}
 	}
 	mux.HandleFunc("POST /_cotton/environments/{env}/stop", set(true))
 	mux.HandleFunc("POST /_cotton/environments/{env}/start", set(false))
 	return mux
-}
-
-func writeJSON(w http.ResponseWriter, v any) {
-	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(v)
 }

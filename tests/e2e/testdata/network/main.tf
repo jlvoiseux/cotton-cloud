@@ -17,17 +17,15 @@ provider "aws" {
 }
 
 module "dev" {
-  source       = "../../../../platform/modules/network"
-  name         = "e2e-dev"
-  cidr         = "10.10.0.0/16"
-  cluster_name = "e2e-dev"
+  source = "../../../../platform/modules/network"
+  name   = "e2e-dev"
+  cidr   = "10.10.0.0/16"
 }
 
 module "prod" {
-  source       = "../../../../platform/modules/network"
-  name         = "e2e-prod"
-  cidr         = "10.20.0.0/16"
-  cluster_name = "e2e-prod"
+  source = "../../../../platform/modules/network"
+  name   = "e2e-prod"
+  cidr   = "10.20.0.0/16"
 }
 
 data "aws_iam_policy_document" "eks_assume" {

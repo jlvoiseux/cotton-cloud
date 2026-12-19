@@ -69,10 +69,9 @@ provider "helm" {
 }
 
 module "network" {
-  source       = "../../modules/network"
-  name         = local.env
-  cidr         = local.cidr
-  cluster_name = local.env
+  source = "../../modules/network"
+  name   = local.env
+  cidr   = local.cidr
 }
 
 module "eks" {

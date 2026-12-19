@@ -119,20 +119,11 @@ resource "aws_eks_node_group" "this" {
     } : {},
   )
 
-  # The cluster autoscaler (and the console) change desired_size; a plan
-  # must not undo them.
+  # The cluster autoscaler changes desired_size; a plan must not undo it.
   lifecycle {
     ignore_changes = [scaling_config[0].desired_size]
   }
 
   # Nodes need their role's policies to join, and to leave cleanly.
   depends_on = [aws_iam_role_policy_attachment.node]
-}
-
-output "node_role_arn" {
-  value = aws_iam_role.node.arn
-}
-
-output "names" {
-  value = { for k, ng in aws_eks_node_group.this : k => ng.node_group_name }
 }

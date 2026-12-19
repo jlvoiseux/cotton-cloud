@@ -41,9 +41,6 @@ func setup(t *testing.T) *fixture {
 	id := aws.Identity{AccountID: "123456789012", Region: "us-east-1", Partition: "aws"}
 	facade := aws.NewFacade()
 	facade.AddRest(awseks.New(id, st))
-	envs := environments.Handler(st, func() {})
-	facade.HandleInternal("GET /_cotton/environments", envs)
-	facade.HandleInternal("POST /_cotton/environments/{env}/stop", envs)
 	api := httptest.NewServer(facade)
 	t.Cleanup(api.Close)
 
@@ -87,11 +84,14 @@ func setup(t *testing.T) *fixture {
 	sampler.Sample(ctx)
 
 	c, err := New(Deps{
-		Instance: "t", Region: "us-east-1", Store: st, Docker: docker, Clusters: runtime.NewFakeClusters(),
+		Instance: "t", Region: "us-east-1", Store: st,
 		APIURL:  func() string { return api.URL },
 		S3URL:   func() string { return "http://127.0.0.1:1" },
 		Usage:   sampler,
 		Orphans: &usage.Orphans{Instance: "t", Store: st, Docker: docker},
+		SetEnvironment: func(env string, stopped bool) error {
+			return environments.Set(st, env, stopped)
+		},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -117,14 +117,14 @@ func TestPages(t *testing.T) {
 	for path, want := range map[string][]string{
 		"/":                               {"dev", "game-db", "container exited"},
 		"/eks":                            {`href="/eks/dev"`, "OpenTofu"},
-		"/eks/dev":                        {"https://127.0.0.1:6550", "7000-7099 → 17000-17199", "hx-confirm", "game"},
+		"/eks/dev":                        {"https://127.0.0.1:6550", "7000-7099 → 17000-17199", "1 / 1 / 2", "game"},
 		"/vpc":                            {"vpc-1", "10.10.0.0/16"},
 		"/vpc/vpc-1":                      {"subnet-a", "game-db"},
 		"/databases":                      {"game-db", "127.0.0.1:15432"},
 		"/databases/rds-instance/game-db": {"postgres://admin@127.0.0.1:15432/game", "postgres://admin:s3cret@", "game-db.rds.cotton.internal:5432"},
 		"/events?type=warning":            {"container exited"},
-		"/usage":                          {"cluster dev", "700.0 MiB", "RDS game-db", "node-memory", "t-gone-ebs-retain", "Bring-up"},
-		"/cloudwatch":                     {"stack is off"},
+		"/usage":                          {"cluster dev", "700 MiB", "RDS game-db", "node-memory", "t-gone-ebs-retain", "Bring-up"},
+		"/monitoring":                     {"stack is off"},
 		"/ecr":                            {"No repositories"},
 	} {
 		code, body := f.get(t, path)
@@ -140,36 +140,6 @@ func TestPages(t *testing.T) {
 	}
 	if code, _ := f.get(t, "/eks/nope"); code != http.StatusNotFound {
 		t.Errorf("unknown cluster: %d", code)
-	}
-}
-
-func TestScaleGoesThroughTheAPI(t *testing.T) {
-	f := setup(t)
-	resp, err := http.PostForm(f.console.URL+"/eks/dev/nodegroups/game/scale", url.Values{"min": {"1"}, "desired": {"2"}, "max": {"2"}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	resp.Body.Close()
-	o, _ := f.st.Get(model.KindEKSNodegroup, "dev/game")
-	var spec model.EKSNodegroupSpec
-	o.DecodeSpec(&spec)
-	if spec.DesiredSize != 2 || o.Generation != 2 {
-		t.Errorf("desired = %d, generation %d", spec.DesiredSize, o.Generation)
-	}
-
-	// The API's validation applies: desired above max is refused, and the
-	// error comes back to htmx as a toast.
-	req, _ := http.NewRequest(http.MethodPost, f.console.URL+"/eks/dev/nodegroups/game/scale", strings.NewReader("min=1&desired=5&max=2"))
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	req.Header.Set("HX-Request", "true")
-	resp, err = http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	b, _ := io.ReadAll(resp.Body)
-	resp.Body.Close()
-	if resp.Header.Get("HX-Retarget") != "#toast" || !strings.Contains(string(b), "toast error") {
-		t.Errorf("refused scale: %s %q", resp.Header, b)
 	}
 }
 
@@ -237,20 +207,29 @@ func TestStopEnvironment(t *testing.T) {
 	}
 }
 
-func TestUsageOwnersAndBudget(t *testing.T) {
+func TestUsageOwnersAndOrphans(t *testing.T) {
 	f := setup(t)
 	_, body := f.get(t, "/usage")
 	if i := strings.Index(body, "regional services"); i >= 0 && strings.Contains(body[i:], "t-dev-game-0") {
 		t.Error("a node group's node is listed under the regional services")
 	}
-	resp, err := http.PostForm(f.console.URL+"/usage/budget/volumes", url.Values{"target": {"12Gi"}})
-	if err != nil || resp.StatusCode != http.StatusOK {
-		t.Fatalf("set target: %v %v", resp, err)
+	if err := usage.SetTarget(f.st, "volumes", 12*model.GiB); err != nil {
+		t.Fatal(err)
 	}
-	if _, body := f.get(t, "/usage"); !strings.Contains(body, "12.0 GiB") {
+	if _, body := f.get(t, "/usage"); !strings.Contains(body, "12 GiB") {
 		t.Error("target not shown")
 	}
-	resp, _ = http.PostForm(f.console.URL+"/usage/orphans/delete", url.Values{"kind": {usage.OrphanRetainVolume}, "name": {"t-gone-ebs-retain"}})
+	for _, path := range []string{"/s3/b/upload", "/eks/dev/nodegroups/game/scale", "/usage/budget/volumes"} {
+		resp, err := http.Post(f.console.URL+path, "", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode/100 == 2 {
+			t.Errorf("POST %s served: the console only reads these", path)
+		}
+	}
+	resp, _ := http.PostForm(f.console.URL+"/usage/orphans/delete", url.Values{"kind": {usage.OrphanRetainVolume}, "name": {"t-gone-ebs-retain"}})
 	if resp.StatusCode != http.StatusOK || f.docker.Volumes["t-gone-ebs-retain"] {
 		t.Errorf("orphan not deleted: %d", resp.StatusCode)
 	}

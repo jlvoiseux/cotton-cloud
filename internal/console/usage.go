@@ -13,19 +13,7 @@ import (
 
 func (c *Console) usageRoutes() {
 	c.mux.HandleFunc("GET /usage", c.handle(c.usage))
-	c.mux.HandleFunc("POST /usage/budget/{line}", c.handle(c.setBudget))
 	c.mux.HandleFunc("POST /usage/orphans/delete", c.handle(c.deleteOrphan))
-}
-
-func (c *Console) setBudget(r *http.Request) (*page, error) {
-	target, err := model.ParseBytes(r.FormValue("target"))
-	if err != nil || target <= 0 {
-		return nil, badRequest("target %q: give a size such as 40Gi", r.FormValue("target"))
-	}
-	if err := usage.SetTarget(c.Store, r.PathValue("line"), target); err != nil {
-		return nil, badRequest("%v", err)
-	}
-	return redirect("/usage"), nil
 }
 
 func (c *Console) deleteOrphan(r *http.Request) (*page, error) {
@@ -49,10 +37,12 @@ type usageGroup struct {
 	MemBytes   uint64
 }
 
+// usage shows the sampler's latest report: budget lines, then what each
+// container costs.
 func (c *Console) usage(r *http.Request) (*page, error) {
-	stats, err := c.Docker.Stats(r.Context(), []string{c.Instance + "-", "k3d-" + c.Instance + "-"})
-	if err != nil {
-		return nil, err
+	var rep usage.Report
+	if c.Usage != nil {
+		rep = c.Usage.Report()
 	}
 	owners, err := c.containerOwners()
 	if err != nil {
@@ -61,7 +51,7 @@ func (c *Console) usage(r *http.Request) (*page, error) {
 	groups := map[string]*usageGroup{}
 	var total, limit uint64
 	var cpu float64
-	for _, s := range stats {
+	for _, s := range rep.Containers {
 		o := owners.find(s.Name)
 		g := groups[o.Name]
 		if g == nil {
@@ -96,7 +86,6 @@ func (c *Console) usage(r *http.Request) (*page, error) {
 		},
 	}
 	if c.Usage != nil {
-		rep := c.Usage.Report()
 		data["Report"] = rep
 		data["Volumes"] = usage.SortedSizes(rep.Volumes)
 		data["Buckets"] = usage.SortedSizes(rep.Buckets)

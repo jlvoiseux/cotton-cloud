@@ -2,7 +2,6 @@ package main
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -20,18 +19,35 @@ import (
 	"github.com/jlvoiseux/cotton_cloud/internal/model"
 )
 
-// fetchEndpoints asks a running instance where its services are.
-func fetchEndpoints(cfg app.Config) (*app.Endpoints, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	req, _ := http.NewRequestWithContext(ctx, "GET", "http://"+cfg.Listen+"/_cotton/endpoints", nil)
-	resp, err := http.DefaultClient.Do(req)
+// apiClient bounds calls to the internal API, which all answer at once.
+var apiClient = &http.Client{Timeout: 30 * time.Second}
+
+// call sends a request to a running instance's internal API at path, and
+// decodes the JSON answer into out, unless out is nil.
+func call(cfg app.Config, method, path string, body io.Reader, out any) error {
+	req, err := http.NewRequest(method, "http://"+cfg.Listen+path, body)
 	if err != nil {
-		return nil, fmt.Errorf("is cotton serve running on %s? %w", cfg.Listen, err)
+		return err
+	}
+	resp, err := apiClient.Do(req)
+	if err != nil {
+		return fmt.Errorf("is cotton serve running on %s? %w", cfg.Listen, err)
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode/100 != 2 {
+		b, _ := io.ReadAll(resp.Body)
+		return fmt.Errorf("%s: %s", resp.Status, strings.TrimSpace(string(b)))
+	}
+	if out == nil {
+		return nil
+	}
+	return json.NewDecoder(resp.Body).Decode(out)
+}
+
+// fetchEndpoints asks a running instance where its services are.
+func fetchEndpoints(cfg app.Config) (*app.Endpoints, error) {
 	var e app.Endpoints
-	if err := json.NewDecoder(resp.Body).Decode(&e); err != nil {
+	if err := call(cfg, http.MethodGet, "/_cotton/endpoints", nil, &e); err != nil {
 		return nil, err
 	}
 	return &e, nil
@@ -72,8 +88,9 @@ func env(args []string) error {
 	if err != nil {
 		return err
 	}
-	// localhost, not 127.0.0.1: S3 Control prefixes the host with the
-	// account ID, and 123456789012.localhost resolves where an IP cannot.
+	// localhost, not 127.0.0.1: the S3 Control client prefixes the host
+	// with the account ID, and 123456789012.localhost resolves to the
+	// loopback where 123456789012.127.0.0.1 resolves nowhere.
 	api, err := url.Parse(e.API.Host)
 	if err != nil {
 		return err
@@ -99,14 +116,8 @@ func setEnvironment(cmd string, args []string) error {
 	if err != nil {
 		return err
 	}
-	resp, err := http.Post("http://"+cfg.Listen+"/_cotton/environments/"+url.PathEscape(env)+"/"+cmd, "", nil)
-	if err != nil {
-		return fmt.Errorf("is cotton serve running on %s? %w", cfg.Listen, err)
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		b, _ := io.ReadAll(resp.Body)
-		return fmt.Errorf("%s: %s", resp.Status, b)
+	if err := call(cfg, http.MethodPost, "/_cotton/environments/"+url.PathEscape(env)+"/"+cmd, nil, nil); err != nil {
+		return err
 	}
 	verb := map[string]string{"stop": "stopping", "start": "starting"}[cmd]
 	fmt.Printf("%s %s: see cotton envs, or the console\n", verb, env)
@@ -118,13 +129,8 @@ func listEnvironments(args []string) error {
 	if err != nil {
 		return err
 	}
-	resp, err := http.Get("http://" + cfg.Listen + "/_cotton/environments")
-	if err != nil {
-		return fmt.Errorf("is cotton serve running on %s? %w", cfg.Listen, err)
-	}
-	defer resp.Body.Close()
 	var envs []environments.Environment
-	if err := json.NewDecoder(resp.Body).Decode(&envs); err != nil {
+	if err := call(cfg, http.MethodGet, "/_cotton/environments", nil, &envs); err != nil {
 		return err
 	}
 	w := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
@@ -148,17 +154,8 @@ func showUsage(args []string) error {
 	if err != nil {
 		return err
 	}
-	resp, err := http.Get("http://" + cfg.Listen + "/_cotton/usage")
-	if err != nil {
-		return fmt.Errorf("is cotton serve running on %s? %w", cfg.Listen, err)
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		b, _ := io.ReadAll(resp.Body)
-		return fmt.Errorf("%s: %s", resp.Status, b)
-	}
 	var rep app.UsageReport
-	if err := json.NewDecoder(resp.Body).Decode(&rep); err != nil {
+	if err := call(cfg, http.MethodGet, "/_cotton/usage", nil, &rep); err != nil {
 		return err
 	}
 	for _, warning := range rep.Warnings {
@@ -206,15 +203,8 @@ func setBudget(args []string) error {
 		return err
 	}
 	body, _ := json.Marshal(map[string]string{"target": args[1]})
-	req, _ := http.NewRequest(http.MethodPut, "http://"+cfg.Listen+"/_cotton/budget/"+url.PathEscape(args[0]), bytes.NewReader(body))
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		return fmt.Errorf("is cotton serve running on %s? %w", cfg.Listen, err)
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusNoContent {
-		b, _ := io.ReadAll(resp.Body)
-		return fmt.Errorf("%s: %s", resp.Status, strings.TrimSpace(string(b)))
+	if err := call(cfg, http.MethodPut, "/_cotton/budget/"+url.PathEscape(args[0]), bytes.NewReader(body), nil); err != nil {
+		return err
 	}
 	fmt.Printf("%s: target %s\n", args[0], args[1])
 	return nil

@@ -1,0 +1,29 @@
+{{define "content"}}
+{{if not .Enabled}}
+<p class="muted">The monitoring stack is off. Start Cotton Cloud without <code>-observability=false</code> to run Prometheus, Loki, Alertmanager and Grafana.</p>
+{{else}}
+<p class="muted">One Prometheus, Loki, Alertmanager and Grafana stack for every environment. Every series carries <code>cluster</code> and <code>env</code> labels.</p>
+
+<h2>Dashboards and alerts</h2>
+{{if .Dashboards}}<p>Grafana: {{range .Dashboards}}<a href="{{.URL}}" target="_blank">{{.Title}}</a> · {{end}}<span class="muted">(anonymous access)</span></p>{{else}}<p class="muted">Grafana is not running yet.</p>{{end}}
+{{if .Alertmanager}}<p><a href="{{.Alertmanager}}" target="_blank">Firing alerts in Alertmanager</a></p>{{end}}
+
+<h2>Stack</h2>
+<table class="list">
+<thead><tr><th>Service</th><th>Status</th><th>From the Mac</th><th>From VPCs</th></tr></thead>
+<tbody>{{range .Stack}}<tr><td>{{.Name}}</td><td>{{template "phase" .Object}}</td><td><a href="{{.Status.HostEndpoint}}" target="_blank"><code>{{.Status.HostEndpoint}}</code></a></td><td><code>{{.Status.NetworkEndpoint}}</code></td></tr>{{end}}</tbody>
+</table>
+
+<h2>Collection per cluster</h2>
+{{if .Addons}}
+<table class="list">
+<thead><tr><th>Cluster</th><th>Env</th><th>Observability add-on</th></tr></thead>
+<tbody>{{range .Addons}}<tr>
+  <td><a href="/eks/{{.Cluster.ID}}">{{.Cluster.ID}}</a></td>
+  <td>{{env .Cluster.Tags}}</td>
+  <td>{{if .Addon}}{{template "phase" .Addon}}{{template "message" .Addon}}{{else}}<span class="muted">not installed: no node, pod or log data from this cluster</span>{{end}}</td>
+</tr>{{end}}</tbody>
+</table>
+{{else}}<p class="muted">No clusters.</p>{{end}}
+{{end}}
+{{end}}

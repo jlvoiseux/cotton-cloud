@@ -1,11 +1,10 @@
-// Package console is Cotton Cloud's web console: one page per service, in
-// the AWS console's spirit, served on its own localhost port.
+// Package console is Cotton Cloud's web console: one page per service,
+// served on its own localhost port.
 //
-// It reads the store and acts through the AWS API, with the same SDK calls
-// Tofu's provider makes: an action in the console is a change of desired
-// state like any other, which the reconcilers then converge. Nothing here
-// touches Docker or the clusters directly, except to read usage and to
-// download a kubeconfig.
+// It reads the store, the API (with the SDK calls Tofu's provider makes)
+// and the usage sampler's last report. Infrastructure changes belong to
+// Tofu: the console's only actions are stopping and starting environments
+// and deleting orphaned storage.
 //
 // Pages are Go templates with htmx; a server-sent event tells open pages to
 // refresh their live region whenever the store changes.
@@ -18,11 +17,9 @@ import (
 	"io/fs"
 	"log/slog"
 	"net/http"
-	"path"
 	"strings"
 	"time"
 
-	"github.com/jlvoiseux/cotton_cloud/internal/runtime"
 	"github.com/jlvoiseux/cotton_cloud/internal/store"
 	"github.com/jlvoiseux/cotton_cloud/internal/usage"
 )
@@ -38,18 +35,18 @@ type Deps struct {
 	Instance string
 	Region   string
 	Store    *store.Store
-	Docker   runtime.Docker
-	Clusters runtime.Clusters
 	// APIURL and S3URL are the AWS API and S3 endpoints on the Mac, known
 	// once the servers listen.
 	APIURL func() string
 	S3URL  func() string
-	// Observability is true when the CloudWatch stack runs.
+	// Observability is true when the monitoring stack runs.
 	Observability bool
 	// Usage measures the budget lines; Orphans finds orphaned storage.
 	// Either may be nil.
 	Usage   *usage.Sampler
 	Orphans *usage.Orphans
+	// SetEnvironment stops or starts an environment.
+	SetEnvironment func(env string, stopped bool) error
 }
 
 // Console serves the web console.
@@ -94,7 +91,7 @@ func (c *Console) routes() {
 	c.s3Routes()
 	c.ecrRoutes()
 	c.databaseRoutes()
-	c.cloudwatchRoutes()
+	c.monitoringRoutes()
 	c.usageRoutes()
 }
 
@@ -224,7 +221,3 @@ func (c *Console) live(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 }
-
-// joinPath joins URL path elements, keeping slashes in each (S3 keys, ECR
-// repository names).
-func joinPath(elem ...string) string { return path.Join(elem...) }

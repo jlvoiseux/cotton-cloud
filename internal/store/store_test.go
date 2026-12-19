@@ -214,3 +214,36 @@ func TestRefreshAfterRemoval(t *testing.T) {
 		t.Errorf("removed: %+v (original %+v)", got, o)
 	}
 }
+
+func TestUnchangedStatusWakesNoWatcher(t *testing.T) {
+	s, _ := Open(":memory:")
+	defer s.Close()
+	s.Create("vpc", "a", "", map[string]string{}, nil)
+	u := StatusUpdate{Phase: PhaseActive, Status: map[string]int{"n": 1}, ObservedGeneration: 1}
+	if err := s.UpdateStatus("vpc", "a", u); err != nil {
+		t.Fatal(err)
+	}
+	before, _ := s.Get("vpc", "a")
+	changed := s.Changed()
+	if err := s.UpdateStatus("vpc", "a", u); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-changed:
+		t.Error("an unchanged status woke watchers")
+	default:
+	}
+	if after, _ := s.Get("vpc", "a"); !after.UpdatedAt.Equal(before.UpdatedAt) {
+		t.Error("an unchanged status was written")
+	}
+	u.Message = "boom"
+	s.UpdateStatus("vpc", "a", u)
+	select {
+	case <-changed:
+	default:
+		t.Error("a changed status woke no watcher")
+	}
+	if err := s.UpdateStatus("vpc", "missing", u); err == nil {
+		t.Error("no error for a missing object")
+	}
+}

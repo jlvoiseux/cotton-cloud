@@ -4,12 +4,11 @@ package app
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"log/slog"
 	"net/http"
-	"os"
 	"path/filepath"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -72,6 +71,17 @@ type App struct {
 	podIdentity       atomic.Pointer[eks.PodIdentityConfig]
 	// VM is the Docker VM's capacity, read at startup.
 	VM runtime.VM
+
+	// unlock releases the data directory's lock.
+	unlock func()
+	// background are the loops Run starts; Run waits for them before
+	// closing the store.
+	background sync.WaitGroup
+	// buckets caches bucketSizes.
+	buckets struct {
+		at    time.Time
+		sizes map[string]int64
+	}
 }
 
 // vmCPUs bounds CPU quotas: the VM's CPUs, or none when unknown.
@@ -79,10 +89,18 @@ func (a *App) vmCPUs() float64 { return float64(a.VM.CPUs) }
 
 // New opens the store, connects to Docker and builds every component,
 // without starting them.
-func New(cfg Config) (*App, error) {
-	if err := os.MkdirAll(cfg.DataDir, 0o755); err != nil {
+// It holds the data directory's lock until Run returns: one instance
+// per data directory, and no reset under a running one.
+func New(cfg Config) (a *App, err error) {
+	unlock, err := lockDataDir(cfg.DataDir)
+	if err != nil {
 		return nil, err
 	}
+	defer func() {
+		if err != nil {
+			unlock()
+		}
+	}()
 	docker, err := runtime.NewDocker()
 	if err != nil {
 		return nil, err
@@ -97,7 +115,8 @@ func New(cfg Config) (*App, error) {
 	}
 	id := aws.Identity{AccountID: cfg.AccountID, Region: cfg.Region, Partition: "aws"}
 
-	a := &App{
+	a = &App{
+		unlock:   unlock,
 		Config:   cfg,
 		Store:    st,
 		Manager:  reconcile.NewManager(st, reconcile.Options{}),
@@ -125,6 +144,11 @@ func New(cfg Config) (*App, error) {
 	a.Manager.Register(model.KindEKSAddon, a.addonReconciler)
 	a.Manager.Register(model.KindEKSNodegroup, &eks.NodegroupReconciler{Instance: cfg.Instance, Store: st, Clusters: a.Clusters,
 		Docker: docker, MemoryScale: cfg.MemoryScale, VolumesDir: cfg.VolumesDir, MaxCPUs: a.vmCPUs})
+	a.Manager.OnConverged = func(o *store.Object) {
+		if err := environments.Converged(st, o, a.Manager.Handles); err != nil {
+			slog.Warn("record bring-up", "error", err)
+		}
+	}
 
 	a.Facade.AddQuery(sts.New(id))
 	a.Facade.AddQuery(ec2.New(id, st))
@@ -157,7 +181,6 @@ func New(cfg Config) (*App, error) {
 	envs := environments.Handler(st, a.Manager.Resync)
 	a.Facade.HandleInternal("GET /_cotton/environments", envs)
 	snapshots := a.snapshotsHandler()
-	a.Facade.HandleInternal("GET /_cotton/snapshots", snapshots)
 	a.Facade.HandleInternal("GET /_cotton/snapshots/{kind}/{id}/dump", snapshots)
 	a.Facade.HandleInternal("PUT /_cotton/snapshots/{kind}/{id}", snapshots)
 	usageAPI := a.usageHandler()
@@ -175,11 +198,18 @@ func New(cfg Config) (*App, error) {
 	})))
 	if cfg.ConsolePort >= 0 {
 		c, err := console.New(console.Deps{
-			Instance: cfg.Instance, Region: cfg.Region, Store: st, Docker: docker, Clusters: a.Clusters,
+			Instance: cfg.Instance, Region: cfg.Region, Store: st,
 			APIURL:        func() string { return "http://127.0.0.1:" + portOf(a.Server.Addr()) },
 			S3URL:         func() string { return "http://127.0.0.1:" + portOf(a.S3Proxy.Addr()) },
 			Observability: cfg.Observability,
 			Usage:         a.Usage, Orphans: a.Orphans,
+			SetEnvironment: func(env string, stopped bool) error {
+				if err := environments.Set(st, env, stopped); err != nil {
+					return err
+				}
+				a.Manager.Resync()
+				return nil
+			},
 		})
 		if err != nil {
 			return nil, fmt.Errorf("console: %w", err)
@@ -189,12 +219,23 @@ func New(cfg Config) (*App, error) {
 	return a, nil
 }
 
-// Run serves the API and reconciles until ctx is cancelled.
+// Run serves the API and reconciles until ctx is cancelled. It closes the
+// store and releases the data directory when it returns.
 func (a *App) Run(ctx context.Context) error {
-	if err := a.Server.Start(); err != nil {
+	ctx, cancel := context.WithCancel(ctx)
+	defer func() {
+		cancel()
+		a.background.Wait()
+		a.Store.Close()
+		a.unlock()
+	}()
+	defer a.shutdown()
+	if err := a.S3Proxy.Start(); err != nil {
 		return err
 	}
-	if err := a.S3Proxy.Start(); err != nil {
+	// Set before the API serves a request that reads it.
+	a.Facade.S3Endpoint = "http://localhost:" + portOf(a.S3Proxy.Addr())
+	if err := a.Server.Start(); err != nil {
 		return err
 	}
 	if a.Console != nil {
@@ -217,12 +258,11 @@ func (a *App) Run(ctx context.Context) error {
 		for name, svc := range a.Stack.Services(hash) {
 			a.Regional.Services[name] = svc
 		}
-		go a.Stack.SyncTargets(ctx, a.Store)
+		a.every(ctx, 5*time.Second, func(context.Context) { a.Stack.SyncTargets(a.Store) })
 	}
 	if err := a.Regional.Ensure(a.Store); err != nil {
 		return err
 	}
-	a.Facade.S3Endpoint = "http://localhost:" + portOf(a.S3Proxy.Addr())
 	// Cluster nodes reach the API on the host through host.k3d.internal,
 	// which k3d maps to the host on every platform.
 	a.clusterReconciler.WebhookURL = "http://host.k3d.internal:" + portOf(a.Server.Addr()) + "/_cotton/eks/authenticate"
@@ -238,34 +278,69 @@ func (a *App) Run(ctx context.Context) error {
 	}
 	a.podIdentity.Store(podIdentity)
 	a.addonReconciler.PodIdentity = podIdentity
-	go a.Usage.Run(ctx)
-	go a.runAutomatedSnapshots(ctx)
-	go a.runRetention(ctx)
-	go a.runCoreDNSSync(ctx)
-	go a.runAutoscalerSync(ctx)
-	done := make(chan struct{})
-	go func() {
-		a.Manager.Run(ctx)
-		close(done)
-	}()
+
+	warned := false
+	a.every(ctx, 2*time.Minute, func(ctx context.Context) {
+		a.Usage.Sample(ctx)
+		if !warned {
+			for _, w := range a.Usage.Report().Warnings {
+				slog.Warn(w)
+			}
+			warned = true
+		}
+	})
+	id := aws.Identity{AccountID: a.Config.AccountID, Region: a.Config.Region, Partition: "aws"}
+	a.every(ctx, time.Hour, func(context.Context) { AutomatedSnapshots(a.Store, id, time.Now()) })
+	a.every(ctx, 15*time.Second, a.syncCoreDNS)
+	a.spawn(func() { a.runRetention(ctx) })
+	a.spawn(func() { a.runAutoscalerSync(ctx) })
+	a.spawn(func() { a.Manager.Run(ctx) })
+
 	log := []any{"api", "http://" + a.Server.Addr(), "dns", a.DNS.Addr, "data", a.Config.DataDir}
 	if a.Console != nil {
 		log = append(log, "console", "http://"+a.Console.Addr())
 	}
 	slog.Info("cotton cloud ready", log...)
-
 	<-ctx.Done()
-	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	return nil
+}
+
+// shutdown stops the servers, which may not all have started.
+func (a *App) shutdown() {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	a.Server.Shutdown(shutdownCtx)
-	a.S3Proxy.Shutdown(shutdownCtx)
-	a.Webhooks.Shutdown(shutdownCtx)
-	a.DNS.Shutdown(shutdownCtx)
+	a.Server.Shutdown(ctx)
+	a.S3Proxy.Shutdown(ctx)
+	a.Webhooks.Shutdown(ctx)
+	a.DNS.Shutdown(ctx)
 	if a.Console != nil {
-		a.Console.Shutdown(shutdownCtx)
+		a.Console.Shutdown(ctx)
 	}
-	<-done
-	return a.Store.Close()
+}
+
+// spawn runs fn in the background; Run waits for it before it returns.
+func (a *App) spawn(fn func()) {
+	a.background.Add(1)
+	go func() {
+		defer a.background.Done()
+		fn()
+	}()
+}
+
+// every runs fn now, then every interval until ctx is done.
+func (a *App) every(ctx context.Context, interval time.Duration, fn func(context.Context)) {
+	a.spawn(func() {
+		t := time.NewTicker(interval)
+		defer t.Stop()
+		for {
+			fn(ctx)
+			select {
+			case <-ctx.Done():
+				return
+			case <-t.C:
+			}
+		}
+	})
 }
 
 // Endpoints is what /_cotton/endpoints reports: where things are, from the
@@ -306,8 +381,7 @@ func (a *App) Endpoints() Endpoints {
 }
 
 func (a *App) serveEndpoints(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(a.Endpoints())
+	server.WriteJSON(w, a.Endpoints())
 }
 
 func portOf(addr string) string {

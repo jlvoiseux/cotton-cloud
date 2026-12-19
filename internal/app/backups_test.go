@@ -1,6 +1,11 @@
 package app
 
 import (
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -43,5 +48,35 @@ func TestAutomatedSnapshots(t *testing.T) {
 	}
 	if live, deleting := count(); live != 3 || deleting != 1 { // the day-1 snapshot is exactly 2 days old
 		t.Errorf("live %d, deleting %d; want what is at most 2 days old kept", live, deleting)
+	}
+}
+
+func TestSnapshotImportRefusesPaths(t *testing.T) {
+	st, _ := store.Open(":memory:")
+	defer st.Close()
+	a := &App{Store: st, Config: Config{DataDir: t.TempDir()}}
+	srv := httptest.NewServer(a.snapshotsHandler())
+	defer srv.Close()
+	for _, path := range []string{
+		"/_cotton/snapshots/rds-snapshot/..%2F..%2Fevil",
+		"/_cotton/snapshots/..%2F..%2Fevil/snap",
+		"/_cotton/snapshots/rds-snapshot/rds:automated",
+	} {
+		req, _ := http.NewRequest(http.MethodPut, srv.URL+path, strings.NewReader("dump"))
+		req.Header.Set("X-Cotton-Snapshot", `{"engine":"postgres"}`)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusBadRequest {
+			t.Errorf("PUT %s: %d", path, resp.StatusCode)
+		}
+	}
+	if entries, _ := os.ReadDir(a.Config.DataDir); len(entries) > 0 {
+		t.Errorf("files written: %v", entries)
+	}
+	if _, err := os.Stat(filepath.Join(a.Config.DataDir, "..", "evil.dump")); err == nil {
+		t.Error("wrote outside the data dir")
 	}
 }

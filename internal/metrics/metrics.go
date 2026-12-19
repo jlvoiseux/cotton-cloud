@@ -30,15 +30,10 @@ var (
 		Help:    "Duration of reconcile passes, by kind.",
 		Buckets: []float64{0.01, 0.05, 0.1, 0.5, 1, 5, 15, 30, 60, 180},
 	}, []string{"kind"})
-
-	ReconcileRetries = prometheus.NewCounterVec(prometheus.CounterOpts{
-		Name: "cotton_reconcile_retries_total",
-		Help: "Passes scheduled again after an error, by kind.",
-	}, []string{"kind"})
 )
 
 func init() {
-	Registry.MustRegister(APIRequests, ReconcilePasses, ReconcileDuration, ReconcileRetries,
+	Registry.MustRegister(APIRequests, ReconcilePasses, ReconcileDuration,
 		collectors.NewGoCollector(), collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}))
 }
 

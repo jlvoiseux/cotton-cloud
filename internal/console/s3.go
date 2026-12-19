@@ -2,32 +2,27 @@ package console
 
 import (
 	"fmt"
-	"github.com/jlvoiseux/cotton_cloud/internal/aws/s3control"
 	"io"
 	"net/http"
-	"net/url"
 	"path"
 	"strings"
 	"time"
 
 	sdkaws "github.com/aws/aws-sdk-go-v2/aws"
 	sdks3 "github.com/aws/aws-sdk-go-v2/service/s3"
+
+	"github.com/jlvoiseux/cotton_cloud/internal/aws/s3control"
+	"github.com/jlvoiseux/cotton_cloud/internal/sdkclient"
 )
 
 func (c *Console) s3Routes() {
 	c.mux.HandleFunc("GET /s3", c.handle(c.buckets))
 	c.mux.HandleFunc("GET /s3/{bucket}", c.handle(c.objects))
 	c.mux.HandleFunc("GET /s3/{bucket}/download", c.download)
-	c.mux.HandleFunc("POST /s3/{bucket}/upload", c.handle(c.upload))
-	c.mux.HandleFunc("POST /s3/{bucket}/delete", c.handle(c.deleteObject))
 }
 
-// s3Client talks to the S3 endpoint the Mac uses, path-style.
-func (c *Console) s3Client() *sdks3.Client {
-	cfg := c.awsConfig()
-	cfg.BaseEndpoint = sdkaws.String(c.S3URL())
-	return sdks3.NewFromConfig(cfg, func(o *sdks3.Options) { o.UsePathStyle = true })
-}
+// s3Client talks to the S3 endpoint the Mac uses.
+func (c *Console) s3Client() *sdks3.Client { return sdkclient.S3(c.Region, c.S3URL()) }
 
 type bucketView struct {
 	Name    string
@@ -110,40 +105,4 @@ func (c *Console) download(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", path.Base(key)))
 	io.Copy(w, out.Body)
-}
-
-func (c *Console) upload(r *http.Request) (*page, error) {
-	bucket, prefix := r.PathValue("bucket"), r.FormValue("prefix")
-	f, h, err := r.FormFile("file")
-	if err != nil {
-		return nil, badRequest("choose a file to upload")
-	}
-	defer f.Close()
-	_, err = c.s3Client().PutObject(r.Context(), &sdks3.PutObjectInput{
-		Bucket:        sdkaws.String(bucket),
-		Key:           sdkaws.String(prefix + h.Filename),
-		Body:          f,
-		ContentLength: sdkaws.Int64(h.Size),
-		ContentType:   sdkaws.String(h.Header.Get("Content-Type")),
-	})
-	if err != nil {
-		return nil, badRequest("upload: %s", apiMessage(err))
-	}
-	return redirect(bucketURL(bucket, prefix)), nil
-}
-
-func (c *Console) deleteObject(r *http.Request) (*page, error) {
-	bucket, key := r.PathValue("bucket"), r.FormValue("key")
-	if _, err := c.s3Client().DeleteObject(r.Context(), &sdks3.DeleteObjectInput{Bucket: sdkaws.String(bucket), Key: sdkaws.String(key)}); err != nil {
-		return nil, badRequest("delete: %s", apiMessage(err))
-	}
-	return redirect(bucketURL(bucket, r.FormValue("prefix"))), nil
-}
-
-func bucketURL(bucket, prefix string) string {
-	u := "/s3/" + url.PathEscape(bucket)
-	if prefix != "" {
-		u += "?prefix=" + url.QueryEscape(prefix)
-	}
-	return u
 }

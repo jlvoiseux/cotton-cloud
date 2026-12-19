@@ -20,7 +20,6 @@
 
 <h2>Node groups</h2>
 {{if $c.Nodegroups}}
-{{if tofu $c.Object.Tags}}<div class="note">This cluster is managed by OpenTofu. Scaling here changes the node group, and the next <code>tofu plan</code> will want to set it back unless the configuration ignores <code>desired_size</code>.</div>{{end}}
 <table class="list">
 <thead><tr><th>Name</th><th>Status</th><th>Nodes</th><th>Labels</th><th>Taints</th><th>UDP ports (node → Mac)</th><th>Scaling (min / desired / max)</th></tr></thead>
 <tbody>
@@ -32,16 +31,7 @@
   <td>{{range sortedTag .Spec.Labels}}<code>{{.Key}}={{.Value}}</code><br>{{end}}</td>
   <td>{{range .Spec.Taints}}<code>{{.Key}}={{.Value}}:{{.Effect}}</code><br>{{end}}</td>
   <td>{{if .HostPorts}}<code>{{.HostPorts}}</code>{{end}}</td>
-  <td>
-    <form class="inline" id="scale-{{.Spec.Name}}" hx-preserve="true"
-          hx-post="/eks/{{$c.Object.ID}}/nodegroups/{{.Spec.Name}}/scale"
-          {{if tofu .Object.Tags}}hx-confirm="{{.Spec.Name}} is managed by OpenTofu: the next plan will show this change as drift. Scale anyway?"{{end}}>
-      <input type="number" name="min" min="0" value="{{.Spec.MinSize}}" aria-label="min">
-      <input type="number" name="desired" min="0" value="{{.Spec.DesiredSize}}" aria-label="desired">
-      <input type="number" name="max" min="1" value="{{.Spec.MaxSize}}" aria-label="max">
-      <button>Scale</button>
-    </form>
-  </td>
+  <td>{{.Spec.MinSize}} / {{.Spec.DesiredSize}} / {{.Spec.MaxSize}}</td>
 </tr>
 {{end}}
 </tbody>
@@ -54,7 +44,7 @@
 <thead><tr><th>Name</th><th>Status</th></tr></thead>
 <tbody>{{range $c.Addons}}<tr><td>{{.ID}}</td><td>{{template "phase" .}}{{template "message" .}}</td></tr>{{end}}</tbody>
 </table>
-{{else}}<p class="muted">No add-ons. <code>amazon-cloudwatch-observability</code> ships metrics and logs to the CloudWatch stack (platform/modules/observability).</p>{{end}}
+{{else}}<p class="muted">No add-ons. <code>amazon-cloudwatch-observability</code> ships metrics and logs to the monitoring stack (platform/modules/observability).</p>{{end}}
 
 <h2>Events</h2>
 {{template "eventsTable" .Events}}

@@ -1,4 +1,4 @@
-// Package observability is the "CloudWatch" service: a regional Prometheus,
+// Package observability is the monitoring stack: a regional Prometheus,
 // Loki, Alertmanager and Grafana run as regional services, exporters next
 // to managed databases, and a per-cluster add-on that ships metrics and
 // logs to them. Cotton Cloud stores no metrics or logs itself; it writes the
@@ -104,6 +104,8 @@ type Stack struct {
 	// Dir holds the generated configuration, mounted into the containers.
 	Dir         string
 	GrafanaPort int
+
+	lastTargets []byte // what SyncTargets last wrote
 }
 
 // Services are the stack's regional services. Config is the hash of the
@@ -281,7 +283,7 @@ groups:
         annotations:
           summary: "{{ $labels.service }} database {{ $labels.db }} is not answering its exporter"
       - alert: ReconcileErrors
-        expr: sum by (kind) (rate(cotton_reconcile_retries_total[5m])) > 0
+        expr: sum by (kind) (rate(cotton_reconcile_passes_total{result="error"}[5m])) > 0
         for: 10m
         labels: {severity: warning}
         annotations:

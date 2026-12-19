@@ -1,16 +1,17 @@
 package app
 
 import (
-	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
-	"strings"
+	"regexp"
 	"time"
 
+	"github.com/jlvoiseux/cotton_cloud/internal/apierr"
 	"github.com/jlvoiseux/cotton_cloud/internal/aws"
 	"github.com/jlvoiseux/cotton_cloud/internal/aws/rds"
 	"github.com/jlvoiseux/cotton_cloud/internal/databases"
@@ -22,15 +23,6 @@ import (
 // whose backup retention period is above zero, and deletes automated
 // snapshots older than that period, as RDS does.
 func AutomatedSnapshots(st *store.Store, id aws.Identity, now time.Time) {
-	type source struct {
-		kind, snapKind string
-		retention      int
-		spec           func(snap string) model.DBSnapshotSpec
-	}
-	var sources []struct {
-		o *store.Object
-		source
-	}
 	instances, _ := st.List(model.KindDBInstance)
 	for _, o := range instances {
 		var s model.DBInstanceSpec
@@ -38,106 +30,65 @@ func AutomatedSnapshots(st *store.Store, id aws.Identity, now time.Time) {
 		if s.Cluster != "" {
 			continue // DocumentDB members: their cluster is snapshotted
 		}
-		id, o := id, o
-		sources = append(sources, struct {
-			o *store.Object
-			source
-		}{o, source{model.KindDBInstance, model.KindDBSnapshot, s.BackupRetention, func(snap string) model.DBSnapshotSpec {
+		automate(st, o, model.KindDBSnapshot, s.BackupRetention, now, func(snap string) model.DBSnapshotSpec {
 			return rds.SnapshotOfInstance(id, snap, o.ID, s, "automated")
-		}}})
+		})
 	}
 	clusters, _ := st.List(model.KindDBCluster)
 	for _, o := range clusters {
 		var s model.DBClusterSpec
 		o.DecodeSpec(&s)
-		id, o := id, o
-		sources = append(sources, struct {
-			o *store.Object
-			source
-		}{o, source{model.KindDBCluster, model.KindDBClusterSnapshot, s.BackupRetention, func(snap string) model.DBSnapshotSpec {
+		automate(st, o, model.KindDBClusterSnapshot, s.BackupRetention, now, func(snap string) model.DBSnapshotSpec {
 			return rds.SnapshotOfCluster(id, snap, o.ID, s, "automated")
-		}}})
+		})
 	}
-	for _, src := range sources {
-		if src.o.Deleting {
+}
+
+// automate expires a database's automated snapshots past retention days,
+// and takes one if the latest is a day old.
+func automate(st *store.Store, o *store.Object, snapKind string, retention int, now time.Time, spec func(snap string) model.DBSnapshotSpec) {
+	if o.Deleting {
+		return
+	}
+	snaps, _ := st.ListChildren(snapKind, o.ID)
+	var latest time.Time
+	for _, sn := range snaps {
+		var s model.DBSnapshotSpec
+		sn.DecodeSpec(&s)
+		if s.Type != "automated" || sn.Deleting {
 			continue
 		}
-		snaps, _ := st.ListChildren(src.snapKind, src.o.ID)
-		var latest time.Time
-		for _, sn := range snaps {
-			var spec model.DBSnapshotSpec
-			sn.DecodeSpec(&spec)
-			if spec.Type != "automated" || sn.Deleting {
-				continue
-			}
-			created, _ := time.Parse(time.RFC3339, spec.CreatedAt)
-			if now.Sub(created) > time.Duration(src.retention)*24*time.Hour {
-				st.MarkDeleting(sn.Kind, sn.ID)
-				continue
-			}
-			if created.After(latest) {
-				latest = created
-			}
-		}
-		if src.retention <= 0 || src.o.Phase != store.PhaseActive || now.Sub(latest) < 24*time.Hour {
+		created, _ := time.Parse(time.RFC3339, s.CreatedAt)
+		if now.Sub(created) > time.Duration(retention)*24*time.Hour {
+			st.MarkDeleting(sn.Kind, sn.ID)
 			continue
 		}
-		snap := databases.AutomatedID(src.o.ID, now)
-		spec := src.spec(snap)
-		spec.CreatedAt = now.UTC().Format(time.RFC3339)
-		if _, err := st.Create(src.snapKind, snap, src.o.ID, spec, src.o.Tags); err != nil && !strings.Contains(err.Error(), "exists") {
-			slog.Warn("automated snapshot", "database", src.o.ID, "error", err)
+		if created.After(latest) {
+			latest = created
 		}
+	}
+	if retention <= 0 || o.Phase != store.PhaseActive || now.Sub(latest) < 24*time.Hour {
+		return
+	}
+	snap := databases.AutomatedID(o.ID, now)
+	s := spec(snap)
+	s.CreatedAt = now.UTC().Format(time.RFC3339)
+	var exists *apierr.AlreadyExistsError
+	if _, err := st.Create(snapKind, snap, o.ID, s, o.Tags); err != nil && !errors.As(err, &exists) {
+		slog.Warn("automated snapshot", "database", o.ID, "error", err)
 	}
 }
 
-func (a *App) runAutomatedSnapshots(ctx context.Context) {
-	id := aws.Identity{AccountID: a.Config.AccountID, Region: a.Config.Region, Partition: "aws"}
-	for {
-		AutomatedSnapshots(a.Store, id, time.Now())
-		select {
-		case <-ctx.Done():
-			return
-		case <-time.After(time.Hour):
-		}
-	}
-}
+// snapshotID is an identifier as RDS accepts it for a manual snapshot.
+var snapshotID = regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9-]{0,254}$`)
 
-// SnapshotInfo is a snapshot as /_cotton/snapshots lists it.
-type SnapshotInfo struct {
-	Kind   string                 `json:"kind"`
-	ID     string                 `json:"id"`
-	Phase  string                 `json:"phase"`
-	Spec   model.DBSnapshotSpec   `json:"spec"`
-	Status model.DBSnapshotStatus `json:"status"`
-}
-
-// snapshotsHandler serves GET /_cotton/snapshots, GET
-// /_cotton/snapshots/{kind}/{id}/dump (the dump) and PUT
+// snapshotsHandler serves GET /_cotton/snapshots/{kind}/{id}/dump (the
+// dump) and PUT
 // /_cotton/snapshots/{kind}/{id} (an import: the spec in the
 // X-Cotton-Snapshot header as JSON, the dump as the body).
 func (a *App) snapshotsHandler() http.Handler {
 	mux := http.NewServeMux()
 	kinds := map[string]bool{model.KindDBSnapshot: true, model.KindDBClusterSnapshot: true}
-	mux.HandleFunc("GET /_cotton/snapshots", func(w http.ResponseWriter, r *http.Request) {
-		out := []SnapshotInfo{}
-		for kind := range kinds {
-			objs, err := a.Store.List(kind)
-			if err != nil {
-				http.Error(w, err.Error(), http.StatusInternalServerError)
-				return
-			}
-			for _, o := range objs {
-				info := SnapshotInfo{Kind: o.Kind, ID: o.ID, Phase: o.Phase}
-				o.DecodeSpec(&info.Spec)
-				o.DecodeStatus(&info.Status)
-				info.Spec.MasterPassword = "" // not over the wire twice: the import sends it
-				out = append(out, info)
-			}
-		}
-		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(out)
-	})
 	mux.HandleFunc("GET /_cotton/snapshots/{kind}/{id}/dump", func(w http.ResponseWriter, r *http.Request) {
 		o, err := a.Store.Get(r.PathValue("kind"), r.PathValue("id"))
 		if err != nil || !kinds[o.Kind] || o.Phase != store.PhaseActive {
@@ -154,9 +105,14 @@ func (a *App) snapshotsHandler() http.Handler {
 	})
 	mux.HandleFunc("PUT /_cotton/snapshots/{kind}/{id}", func(w http.ResponseWriter, r *http.Request) {
 		kind, id := r.PathValue("kind"), r.PathValue("id")
+		// Both name a file on the Mac below.
+		if !kinds[kind] || !snapshotID.MatchString(id) {
+			http.Error(w, "want a snapshot kind and a snapshot identifier", http.StatusBadRequest)
+			return
+		}
 		var spec model.DBSnapshotSpec
-		if !kinds[kind] || json.Unmarshal([]byte(r.Header.Get("X-Cotton-Snapshot")), &spec) != nil {
-			http.Error(w, "want a snapshot kind and its spec in X-Cotton-Snapshot", http.StatusBadRequest)
+		if json.Unmarshal([]byte(r.Header.Get("X-Cotton-Snapshot")), &spec) != nil {
+			http.Error(w, "want the snapshot's spec in X-Cotton-Snapshot", http.StatusBadRequest)
 			return
 		}
 		if _, err := a.Store.Get(kind, id); err == nil {
