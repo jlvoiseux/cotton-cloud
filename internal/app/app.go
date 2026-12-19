@@ -22,6 +22,7 @@ import (
 	"github.com/jlvoiseux/cotton_cloud/internal/aws/s3control"
 	"github.com/jlvoiseux/cotton_cloud/internal/aws/sts"
 	"github.com/jlvoiseux/cotton_cloud/internal/eks"
+	"github.com/jlvoiseux/cotton_cloud/internal/metrics"
 	"github.com/jlvoiseux/cotton_cloud/internal/model"
 	"github.com/jlvoiseux/cotton_cloud/internal/reconcile"
 	"github.com/jlvoiseux/cotton_cloud/internal/regional"
@@ -93,6 +94,7 @@ func New(cfg Config) (*App, error) {
 	a.Facade.HandleInternal("POST /_cotton/eks/authenticate", eks.WebhookHandler(cfg.AccountID))
 	a.Facade.SetS3Control(s3control.New(st))
 	a.Facade.HandleInternal("GET /_cotton/endpoints", http.HandlerFunc(a.serveEndpoints))
+	a.Facade.HandleInternal("GET /_cotton/metrics", metrics.Handler())
 	a.Server = server.New(cfg.Listen, a.Facade)
 	a.S3Proxy = server.New(fmt.Sprintf("127.0.0.1:%d", cfg.S3Port), s3proxy.New(func() string {
 		st, _ := regional.Endpoint(a.Store, "s3")

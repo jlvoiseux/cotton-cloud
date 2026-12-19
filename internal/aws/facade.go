@@ -7,9 +7,11 @@ import (
 	"context"
 	"log/slog"
 	"net/http"
+	"strconv"
 	"strings"
 
 	"github.com/jlvoiseux/cotton_cloud/internal/aws/protocol"
+	"github.com/jlvoiseux/cotton_cloud/internal/metrics"
 )
 
 // Action handles one operation of a query or JSON protocol service.
@@ -84,29 +86,49 @@ func (f *Facade) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	requestID := protocol.GenerateRequestID()
 	service := protocol.ParseSigV4(r).Service
+	sw := &statusWriter{ResponseWriter: w, status: http.StatusOK}
+	operation := "unknown"
+	defer func() {
+		metrics.APIRequests.WithLabelValues(service, operation, strconv.Itoa(sw.status)).Inc()
+	}()
 
 	if s, ok := f.query[service]; ok {
-		f.serveQuery(w, r, s, requestID)
+		operation = f.serveQuery(sw, r, s, requestID)
 		return
 	}
 	if s, ok := f.json[service]; ok {
-		f.serveJSON(w, r, s, requestID)
+		operation = f.serveJSON(sw, r, s, requestID)
 		return
 	}
 	if s, ok := f.rest[service]; ok {
-		w.Header().Set("x-amzn-RequestId", requestID)
-		s.Handler.ServeHTTP(w, r)
+		sw.Header().Set("x-amzn-RequestId", requestID)
+		s.Handler.ServeHTTP(sw, r)
+		// The service's mux records the route it matched.
+		operation = r.Pattern
 		return
 	}
-	f.serveUnknownService(w, r, service, requestID)
+	f.serveUnknownService(sw, r, service, requestID)
 }
 
-func (f *Facade) serveQuery(w http.ResponseWriter, r *http.Request, s *QueryService, requestID string) {
+// statusWriter remembers the status code, for metrics.
+type statusWriter struct {
+	http.ResponseWriter
+	status int
+}
+
+func (w *statusWriter) WriteHeader(code int) {
+	w.status = code
+	w.ResponseWriter.WriteHeader(code)
+}
+
+// serveQuery answers a query protocol request and returns its operation.
+func (f *Facade) serveQuery(w http.ResponseWriter, r *http.Request, s *QueryService, requestID string) (op string) {
 	qr, err := protocol.DecodeQueryRequest(r)
 	if err != nil {
 		writeQueryError(w, s, &Error{Code: "MalformedQueryString", Message: err.Error(), Status: http.StatusBadRequest}, requestID)
-		return
+		return "unknown"
 	}
+	op = qr.Action
 	log := slog.With("service", s.Name, "action", qr.Action)
 	action, ok := s.Actions[qr.Action]
 	if !ok {
@@ -136,6 +158,7 @@ func (f *Facade) serveQuery(w http.ResponseWriter, r *http.Request, s *QueryServ
 	}
 	w.Header().Set("Content-Type", "text/xml")
 	w.Write(body)
+	return
 }
 
 func writeQueryError(w http.ResponseWriter, s *QueryService, e *Error, requestID string) {
@@ -148,13 +171,15 @@ func writeQueryError(w http.ResponseWriter, s *QueryService, e *Error, requestID
 	}
 }
 
-func (f *Facade) serveJSON(w http.ResponseWriter, r *http.Request, s *JSONService, requestID string) {
+// serveJSON answers a JSON protocol request and returns its operation.
+func (f *Facade) serveJSON(w http.ResponseWriter, r *http.Request, s *JSONService, requestID string) (op string) {
 	protocol.SetJSONRequestID(w, requestID)
 	jr, err := protocol.DecodeJSONRequest(r)
 	if err != nil {
 		protocol.EncodeJSONError(w, s.Name, http.StatusBadRequest, "SerializationException", err.Error())
-		return
+		return "unknown"
 	}
+	op = jr.Action
 	log := slog.With("service", s.Name, "action", jr.Action)
 	action, ok := s.Actions[jr.Action]
 	if !ok {
@@ -175,6 +200,7 @@ func (f *Facade) serveJSON(w http.ResponseWriter, r *http.Request, s *JSONServic
 		result = struct{}{}
 	}
 	protocol.EncodeJSONResponse(w, s.Name, result)
+	return
 }
 
 // serveUnknownService answers a service Cotton Cloud does not serve, in the

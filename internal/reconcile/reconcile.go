@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jlvoiseux/cotton_cloud/internal/metrics"
 	"github.com/jlvoiseux/cotton_cloud/internal/store"
 )
 
@@ -161,6 +162,12 @@ func (m *Manager) process(ctx context.Context, k store.Key) {
 	passCtx, cancel := context.WithTimeout(ctx, m.opts.PassTimeout)
 	defer cancel()
 	log := slog.With("kind", k.Kind, "id", k.ID)
+	start := time.Now()
+	result := "error"
+	defer func() {
+		metrics.ReconcileDuration.WithLabelValues(k.Kind).Observe(time.Since(start).Seconds())
+		metrics.ReconcilePasses.WithLabelValues(k.Kind, result).Inc()
+	}()
 
 	if o.Deleting {
 		if err := r.Finalize(passCtx, o); err != nil {
@@ -173,6 +180,7 @@ func (m *Manager) process(ctx context.Context, k store.Key) {
 			log.Error("remove after finalize", "error", err)
 		}
 		log.Info("deleted")
+		result = "deleted"
 		m.forget(k)
 		return
 	}
@@ -195,6 +203,7 @@ func (m *Manager) process(ctx context.Context, k store.Key) {
 	if phase == "" {
 		phase = store.PhaseActive
 	}
+	result = phase
 	update := store.StatusUpdate{Phase: phase, Status: out.Status}
 	if phase == store.PhaseActive {
 		update.ObservedGeneration = o.Generation
@@ -212,6 +221,7 @@ func (m *Manager) process(ctx context.Context, k store.Key) {
 }
 
 func (m *Manager) retry(k store.Key) {
+	metrics.ReconcileRetries.WithLabelValues(k.Kind).Inc()
 	m.mu.Lock()
 	n := m.failures[k]
 	m.failures[k] = n + 1
