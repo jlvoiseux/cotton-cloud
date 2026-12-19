@@ -19,7 +19,6 @@ import (
 type fakeObject struct {
 	size int64
 	mod  time.Time
-	tags map[string]string
 }
 
 type fakeS3 struct {
@@ -39,14 +38,6 @@ func (f *fakeS3) ListObjectsV2(_ context.Context, in *sdks3.ListObjectsV2Input, 
 	for _, k := range keys {
 		o := f.objects[*in.Bucket+"/"+k]
 		out.Contents = append(out.Contents, types.Object{Key: aws.String(k), Size: aws.Int64(o.size), LastModified: aws.Time(o.mod)})
-	}
-	return out, nil
-}
-
-func (f *fakeS3) GetObjectTagging(_ context.Context, in *sdks3.GetObjectTaggingInput, _ ...func(*sdks3.Options)) (*sdks3.GetObjectTaggingOutput, error) {
-	out := &sdks3.GetObjectTaggingOutput{}
-	for k, v := range f.objects[*in.Bucket+"/"+*in.Key].tags {
-		out.TagSet = append(out.TagSet, types.Tag{Key: aws.String(k), Value: aws.String(v)})
 	}
 	return out, nil
 }
@@ -82,19 +73,19 @@ func TestS3Expiry(t *testing.T) {
 	old, recent := now.AddDate(0, 0, -10), now.Add(-time.Hour)
 	f := &fakeS3{
 		objects: map[string]fakeObject{
-			"logs/app/a.log":  {10, old, nil},
-			"logs/app/b.log":  {10, recent, nil},
-			"logs/keep.txt":   {10, old, nil},
-			"logs/tmp/t":      {10, old, map[string]string{"ttl": "short"}},
-			"logs/tmp/u":      {10, old, map[string]string{"ttl": "long"}},
-			"other/app/a.log": {10, old, nil}, // no lifecycle
+			"logs/app/a.log":  {10, old},
+			"logs/app/b.log":  {10, recent},
+			"logs/keep.txt":   {10, old},
+			"logs/tmp/t":      {10, old},
+			"logs/tmp/u":      {10, recent},
+			"other/app/a.log": {10, old}, // no lifecycle
 		},
 		uploads: map[string]time.Time{"logs/big": old, "logs/fresh": recent},
 	}
 	configs := s3proxy.Configs{Store: st}
 	configs.Put("logs", "lifecycle", `<LifecycleConfiguration>
 <Rule><ID>app</ID><Status>Enabled</Status><Filter><Prefix>app/</Prefix></Filter><Expiration><Days>7</Days></Expiration></Rule>
-<Rule><ID>tmp</ID><Status>Enabled</Status><Filter><Tag><Key>ttl</Key><Value>short</Value></Tag></Filter><Expiration><Days>1</Days></Expiration></Rule>
+<Rule><ID>tmp</ID><Status>Enabled</Status><Prefix>tmp/</Prefix><Expiration><Days>1</Days></Expiration></Rule>
 <Rule><ID>off</ID><Status>Disabled</Status><Filter><Prefix>keep</Prefix></Filter><Expiration><Days>1</Days></Expiration></Rule>
 <Rule><ID>mpu</ID><Status>Enabled</Status><Filter><Prefix></Prefix></Filter><AbortIncompleteMultipartUpload><DaysAfterInitiation>3</DaysAfterInitiation></AbortIncompleteMultipartUpload></Rule>
 </LifecycleConfiguration>`)

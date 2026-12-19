@@ -9,6 +9,8 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/jlvoiseux/cotton_cloud/internal/apierr"
+	"github.com/jlvoiseux/cotton_cloud/internal/aws"
 	"github.com/jlvoiseux/cotton_cloud/internal/store"
 )
 
@@ -167,6 +169,10 @@ func serveSubResource(w http.ResponseWriter, r *http.Request, configs Configs, b
 			return
 		}
 		if err := validate(sub, info.Root, b); err != nil {
+			if apierr.IsNotImplemented(err) {
+				s3Error(w, http.StatusNotImplemented, aws.NotImplementedCode, err.Error(), "/"+bucket)
+				return
+			}
 			code := "MalformedXML"
 			if sub == "policy" {
 				code = "MalformedPolicy"

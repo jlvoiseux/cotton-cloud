@@ -13,3 +13,9 @@ func IsAlreadyExists(err error) bool {
 	var ae *AlreadyExistsError
 	return errors.As(err, &ae)
 }
+
+// IsNotImplemented reports whether err is, or wraps, a NotImplementedError.
+func IsNotImplemented(err error) bool {
+	var ni *NotImplementedError
+	return errors.As(err, &ni)
+}
