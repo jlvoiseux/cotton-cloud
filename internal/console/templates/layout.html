@@ -29,6 +29,7 @@
   <a href="/monitoring" {{if eq $nav "monitoring"}}class="active"{{end}}>Monitoring</a>
   <a href="/events" {{if eq $nav "events"}}class="active"{{end}}>Events</a>
   <a href="/usage" {{if eq $nav "usage"}}class="active"{{end}}>Usage</a>
+  {{if .Headlamp}}<a href="{{.Headlamp}}" target="_blank">Headlamp ↗</a>{{end}}
 </nav>
 <main>
   <h1>{{.Page.Title}}</h1>

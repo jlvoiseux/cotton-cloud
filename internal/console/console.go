@@ -79,6 +79,14 @@ func New(d Deps) (*Console, error) {
 	return c, nil
 }
 
+// headlampURL is Headlamp on the Mac, "" when it is off.
+func (c *Console) headlampURL() string {
+	if c.HeadlampURL == nil {
+		return ""
+	}
+	return c.HeadlampURL()
+}
+
 func (c *Console) ServeHTTP(w http.ResponseWriter, r *http.Request) { c.mux.ServeHTTP(w, r) }
 
 func (c *Console) routes() {
@@ -141,6 +149,7 @@ func (c *Console) render(w http.ResponseWriter, r *http.Request, code int, p *pa
 		"Instance": c.Instance,
 		"Region":   c.Region,
 		"Obs":      c.Observability,
+		"Headlamp": c.headlampURL(),
 	})
 	if err != nil {
 		slog.Error("render console page", "page", p.Name, "error", err)

@@ -1,4 +1,5 @@
 {{define "content"}}
+{{if .Headlamp}}<p>Pods, deployments, services, logs and events of every running cluster: <a href="{{.Headlamp}}" target="_blank">Headlamp</a> <span class="muted">(no login)</span>.</p>{{end}}
 {{if not .Enabled}}
 <p class="muted">The monitoring stack is off. Start Cotton Cloud without <code>-observability=false</code> to run Prometheus, Loki, Alertmanager and Grafana.</p>
 {{else}}

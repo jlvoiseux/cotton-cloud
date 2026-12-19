@@ -85,10 +85,11 @@ func setup(t *testing.T) *fixture {
 
 	c, err := New(Deps{
 		Instance: "t", Region: "us-east-1", Store: st,
-		APIURL:  func() string { return api.URL },
-		S3URL:   func() string { return "http://127.0.0.1:1" },
-		Usage:   sampler,
-		Orphans: &usage.Orphans{Instance: "t", Store: st, Docker: docker},
+		APIURL:      func() string { return api.URL },
+		S3URL:       func() string { return "http://127.0.0.1:1" },
+		HeadlampURL: func() string { return "http://127.0.0.1:4573" },
+		Usage:       sampler,
+		Orphans:     &usage.Orphans{Instance: "t", Store: st, Docker: docker},
 		SetEnvironment: func(env string, stopped bool) error {
 			return environments.Set(st, env, stopped)
 		},
@@ -117,14 +118,14 @@ func TestPages(t *testing.T) {
 	for path, want := range map[string][]string{
 		"/":                               {"dev", "game-db", "container exited"},
 		"/eks":                            {`href="/eks/dev"`, "OpenTofu"},
-		"/eks/dev":                        {"https://127.0.0.1:6550", "7000-7099 → 17000-17199", "1 / 1 / 2", "game"},
+		"/eks/dev":                        {`href="http://127.0.0.1:4573/c/dev/"`, "https://127.0.0.1:6550", "7000-7099 → 17000-17199", "1 / 1 / 2", "game"},
 		"/vpc":                            {"vpc-1", "10.10.0.0/16"},
 		"/vpc/vpc-1":                      {"subnet-a", "game-db"},
 		"/databases":                      {"game-db", "127.0.0.1:15432"},
 		"/databases/rds-instance/game-db": {"postgres://admin@127.0.0.1:15432/game", "postgres://admin:s3cret@", "game-db.rds.cotton.internal:5432"},
 		"/events?type=warning":            {"container exited"},
 		"/usage":                          {"cluster dev", "700 MiB", "RDS game-db", "node-memory", "t-gone-ebs-retain", "Bring-up"},
-		"/monitoring":                     {"stack is off"},
+		"/monitoring":                     {"stack is off", `href="http://127.0.0.1:4573"`},
 		"/ecr":                            {"No repositories"},
 	} {
 		code, body := f.get(t, path)
@@ -140,6 +141,21 @@ func TestPages(t *testing.T) {
 	}
 	if code, _ := f.get(t, "/eks/nope"); code != http.StatusNotFound {
 		t.Errorf("unknown cluster: %d", code)
+	}
+}
+
+// Without Headlamp, no page links to it.
+func TestNoHeadlamp(t *testing.T) {
+	st, _ := store.Open(":memory:")
+	defer st.Close()
+	c, err := New(Deps{Instance: "t", Region: "us-east-1", Store: st})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := httptest.NewRecorder()
+	c.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/monitoring", nil))
+	if rec.Code != http.StatusOK || strings.Contains(rec.Body.String(), "Headlamp") {
+		t.Errorf("/monitoring (%d) links to Headlamp", rec.Code)
 	}
 }
 

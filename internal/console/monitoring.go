@@ -30,7 +30,7 @@ type addonRow struct {
 // its services, what each cluster ships to it, and links to its UIs.
 func (c *Console) monitoring(r *http.Request) (*page, error) {
 	p := &page{Name: "monitoring", Title: "Monitoring", Nav: "monitoring"}
-	data := map[string]any{"Enabled": c.Observability}
+	data := map[string]any{"Enabled": c.Observability, "Headlamp": c.headlampURL()}
 	p.Data = data
 	if !c.Observability {
 		return p, nil

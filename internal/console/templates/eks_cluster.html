@@ -13,9 +13,10 @@
   {{template "message" $c.Object}}
   <p>
     {{if $c.Status.Endpoint}}<a class="button" href="/eks/{{$c.Object.ID}}/kubeconfig">Download kubeconfig</a>{{end}}
+    {{if .Headlamp}}<a class="button" href="{{.Headlamp}}" target="_blank">Workloads in Headlamp</a>{{end}}
     {{if .Grafana}}<a class="button" href="{{.Grafana}}" target="_blank">Cluster dashboard in Grafana</a>{{end}}
   </p>
-  <p class="muted">The kubeconfig authenticates with <code>aws eks get-token</code>, as on EKS. Open it in kubectl, k9s or Headlamp.</p>
+  <p class="muted">The kubeconfig authenticates with <code>aws eks get-token</code>, as on EKS. Open it in kubectl or k9s.</p>
 </div>
 
 <h2>Node groups</h2>

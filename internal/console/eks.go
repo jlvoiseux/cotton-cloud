@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"strings"
 
+	"github.com/jlvoiseux/cotton-cloud/internal/headlamp"
 	"github.com/jlvoiseux/cotton-cloud/internal/model"
 	"github.com/jlvoiseux/cotton-cloud/internal/regional"
 	"github.com/jlvoiseux/cotton-cloud/internal/store"
@@ -94,11 +95,16 @@ func (c *Console) eksCluster(r *http.Request) (*page, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &page{Name: "eks_cluster", Title: "Cluster " + name, Nav: "eks", Data: map[string]any{
+	data := map[string]any{
 		"C":       v,
 		"Events":  events,
 		"Grafana": c.grafanaLink("cotton-clusters", url.Values{"var-cluster": {name}}),
-	}}, nil
+	}
+	// Headlamp lists active clusters only.
+	if u := c.headlampURL(); u != "" && o.Phase == store.PhaseActive {
+		data["Headlamp"] = headlamp.ClusterURL(u, name)
+	}
+	return &page{Name: "eks_cluster", Title: "Cluster " + name, Nav: "eks", Data: data}, nil
 }
 
 // kubeconfig is what `aws eks update-kubeconfig` writes: the cluster's
