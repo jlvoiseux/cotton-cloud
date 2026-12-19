@@ -40,6 +40,8 @@ type Config struct {
 	MemoryScale float64
 	// VolumesDir holds the Mac folders behind the st1 volume class.
 	VolumesDir string
+	// SeedDir holds the files cotton.cloud/seed tags may name.
+	SeedDir string
 	// ServerMemory caps each cluster's control plane node.
 	ServerMemory string
 	// MinVMMemory and MinVMDisk are what the Docker VM should have; less is
@@ -98,7 +100,8 @@ func ParseFlags(name string, args []string) (Config, error) {
 	fs.IntVar(&c.GrafanaPort, "grafana-port", envInt("GRAFANA_PORT", 4569), "Grafana port on the Mac")
 	fs.IntVar(&c.ConsolePort, "console-port", envInt("CONSOLE_PORT", 4570), "web console port on the Mac (-1: off)")
 	fs.Float64Var(&c.MemoryScale, "memory-scale", envFloat("MEMORY_SCALE", 0.5), "share of an instance's AWS memory its container gets")
-	fs.StringVar(&c.VolumesDir, "volumes-dir", env("VOLUMES_DIR", filepath.Join(home, "CottonData")), "Mac folder behind the st1 volume class")
+	fs.StringVar(&c.SeedDir, "seed-dir", env("SEED_DIR", ""), "folder of the files cotton.cloud/seed tags may name (default DATA_DIR/seeds)")
+	fs.StringVar(&c.VolumesDir, "volumes-dir", env("VOLUMES_DIR", ""), "Mac folder behind the st1 volume class (default DATA_DIR/volumes)")
 	fs.StringVar(&c.ServerMemory, "server-memory", env("SERVER_MEMORY", "2g"), "memory cap of each cluster's control plane node")
 	fs.IntVar(&c.DNSPort, "dns-port", envInt("DNS_PORT", 4572), "DNS port on the Mac for the Route 53 zones (UDP and TCP)")
 	fs.IntVar(&c.WebhookPort, "webhook-port", envInt("WEBHOOK_PORT", 4571), "admission webhook (TLS) port on the Mac")
@@ -120,6 +123,12 @@ func ParseFlags(name string, args []string) (Config, error) {
 	}
 	if fs.NArg() > 0 {
 		return c, fmt.Errorf("unexpected arguments: %s", strings.Join(fs.Args(), " "))
+	}
+	if c.SeedDir == "" {
+		c.SeedDir = filepath.Join(c.DataDir, "seeds")
+	}
+	if c.VolumesDir == "" {
+		c.VolumesDir = filepath.Join(c.DataDir, "volumes")
 	}
 	if err := loopback(c.Listen); err != nil {
 		return c, fmt.Errorf("-listen: %w", err)

@@ -2,6 +2,7 @@ package databases
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -71,6 +72,17 @@ func TestSnapshotAndRestore(t *testing.T) {
 	r.Reconcile(ctx, copyDB)
 	if len(docker.Execs["t-rds-copy"]) != before+1 { // only the readiness probe
 		t.Errorf("restored twice: %v", docker.Execs["t-rds-copy"][before:])
+	}
+
+	// A seed refused by the app is never loaded, and the database waits.
+	restore = &Restore{ID: "seed:/etc/passwd", Err: errors.New("outside the seed directory")}
+	seeded, _ := st.Create(model.KindDBInstance, "seeded", "", model.DBInstanceSpec{}, nil)
+	out, err = r.Reconcile(ctx, seeded)
+	if err == nil || !strings.Contains(err.Error(), "outside the seed directory") || out.Phase != store.PhasePending {
+		t.Errorf("refused seed: %+v %v", out, err)
+	}
+	if _, ok := docker.Files["t-rds-seeded:"+RestorePath]; ok {
+		t.Error("refused seed copied in")
 	}
 
 	// Deleting waits for the final snapshot.

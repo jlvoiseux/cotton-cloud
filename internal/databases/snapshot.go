@@ -65,6 +65,7 @@ func shellQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''
 type Restore struct {
 	ID   string // what Status.Restored records
 	File string // on the Mac
+	Err  error  // why the dump cannot be loaded (a seed outside the seed directory)
 }
 
 // TakeSnapshot dumps a database's container into a file on the Mac.

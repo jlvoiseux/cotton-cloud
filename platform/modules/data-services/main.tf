@@ -7,8 +7,8 @@
 #
 # A database can start from a snapshot (snapshot_identifier: an ephemeral
 # dev restored from a prod snapshot) or, on Cotton Cloud, be seeded from a
-# dump on the Mac (seed: a SQL file for PostgreSQL, a mongodump archive
-# for DocumentDB), through the cotton.cloud/seed tag.
+# dump in its seed directory (seed: a SQL file for PostgreSQL, a mongodump
+# archive for DocumentDB), through the cotton.cloud/seed tag.
 
 terraform {
   required_providers {

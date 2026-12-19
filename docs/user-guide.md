@@ -135,7 +135,7 @@ The EBS CSI add-on installs three storage classes:
 - `gp3`: a Docker volume, deleted with its claim.
 - `gp3-retain`: a Docker volume kept when the claim is deleted. Kept volumes appear as
   orphaned storage on the Usage page until you delete them.
-- `st1`: a folder under `~/CottonData` on the Mac, for large data you want to see from the
+- `st1`: a folder under `~/.cotton/volumes` on the Mac, for large data you want to see from the
   Mac.
 
 ### Networking
@@ -174,7 +174,7 @@ the VPC; `cotton endpoints` also lists the port each one has on the Mac.
 
 | Tag | Effect |
 |---|---|
-| `cotton.cloud/seed` = `/path/to/fixture.sql` | data loaded when an RDS instance or DocumentDB cluster is first created |
+| `cotton.cloud/seed` = `fixture.sql` | data loaded when an RDS instance or DocumentDB cluster is first created, from a file in the seed directory (`~/.cotton/seeds`, `-seed-dir`) |
 | `cotton.cloud/seed` = `snapshot:<snapshot id>` | the same, from a snapshot |
 | `cotton.cloud/maxmemory-policy` = `allkeys-lru` | eviction policy of a cache |
 
@@ -315,7 +315,8 @@ Every flag of `cotton serve` can also be set with an environment variable: `-dat
 | `-observability` | `true` | run the monitoring stack and database exporters |
 | `-memory-scale` | `0.5` | share of an instance type's memory its container gets |
 | `-server-memory` | `2g` | memory cap of each cluster's control plane |
-| `-volumes-dir` | `~/CottonData` | Mac folder behind the `st1` storage class |
+| `-volumes-dir` | `~/.cotton/volumes` | Mac folder behind the `st1` storage class |
+| `-seed-dir` | `~/.cotton/seeds` | the only folder `cotton.cloud/seed` files are read from |
 | `-mirror` | `true` | cache public images pulled by cluster nodes |
 | `-min-vm-memory` | `32Gi` | Docker VM memory below which a warning is shown |
 | `-min-vm-disk` | `300Gi` | Docker VM disk below which a warning is shown |
@@ -330,8 +331,7 @@ cotton reset -purge   # also remove volumes, networks and the state database
 ```
 
 Both refuse while `cotton serve` is running on the same data directory. After `-purge`, remove
-`~/CottonData` and the files `cotton resolver` added under `/etc/resolver/` if you no longer
-want them.
+`~/.cotton` and run `cotton resolver remove | sudo sh` if you no longer want them.
 
 ## Troubleshooting
 

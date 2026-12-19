@@ -12,7 +12,7 @@ S3-native locking:
   Route 53 zone.
 - `dev`: ephemeral, brought up and destroyed as needed. A single-node
   cluster with an autoscaled game server node group, PostgreSQL (empty,
-  seeded with `-var postgres_seed=/path/fixture.sql`, or restored with
+  seeded with `-var postgres_seed=fixture.sql` from `~/.cotton/seeds`, or restored with
   `-var postgres_snapshot=<prod snapshot>`), a cache, observability and
   Agones, and the one-way peering that lets tools reach it.
 - `prod`: one EKS cluster with its VPC, node groups, databases, the

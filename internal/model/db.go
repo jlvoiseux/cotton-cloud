@@ -53,9 +53,9 @@ type DBSnapshotStatus struct {
 	Failures int `json:"failures,omitempty"`
 }
 
-// TagSeed seeds a new database once it is up, from a dump on the Mac (a
-// SQL file for Postgres, a mongodump --archive --gzip for DocumentDB) or
-// from a snapshot ("snapshot:<id>").
+// TagSeed seeds a new database once it is up, from a dump in the seed
+// directory (a SQL file for Postgres, a mongodump --archive --gzip for
+// DocumentDB) or from a snapshot ("snapshot:<id>").
 const TagSeed = "cotton.cloud/seed"
 
 // SubnetGroupSpec is an RDS/DocumentDB or ElastiCache subnet group: a

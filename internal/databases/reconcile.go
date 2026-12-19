@@ -127,6 +127,9 @@ func (r *Reconciler) Reconcile(ctx context.Context, o *store.Object) (reconcile.
 		return reconcile.Outcome{Phase: store.PhasePending, Status: status}, err
 	}
 	if d.Restore != nil && status.Restored != d.Restore.ID {
+		if d.Restore.Err != nil {
+			return reconcile.Outcome{Phase: store.PhasePending, Status: status}, fmt.Errorf("restore %s: %w", d.Restore.ID, d.Restore.Err)
+		}
 		if d.Restore.File == "" {
 			// The snapshot is not taken yet.
 			return reconcile.Outcome{Phase: store.PhasePending, Status: status, RequeueAfter: reconcile.DefaultPoll}, nil

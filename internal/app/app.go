@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"os"
 	"path/filepath"
 	"sync"
 	"sync/atomic"
@@ -108,6 +109,12 @@ func New(cfg Config) (a *App, err error) {
 	clusters, err := runtime.NewClusters(docker)
 	if err != nil {
 		return nil, err
+	}
+	if cfg.SeedDir == "" {
+		cfg.SeedDir = filepath.Join(cfg.DataDir, "seeds")
+	}
+	if err := os.MkdirAll(cfg.SeedDir, 0o700); err != nil {
+		return nil, fmt.Errorf("seed directory: %w", err)
 	}
 	token, err := server.LoadOrCreateToken(cfg.DataDir)
 	if err != nil {

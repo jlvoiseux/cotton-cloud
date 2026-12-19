@@ -43,7 +43,7 @@ variable "postgres_snapshot" {
 }
 
 variable "postgres_seed" {
-  description = "Cotton Cloud: seed PostgreSQL from this SQL file on the Mac once it is up."
+  description = "Cotton Cloud: seed PostgreSQL once it is up from this SQL file, in the seed directory (~/.cotton/seeds)."
   type        = string
   default     = null
 }

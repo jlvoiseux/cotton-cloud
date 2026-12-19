@@ -2,6 +2,7 @@ package app
 
 import (
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 
@@ -112,7 +113,8 @@ func (a *App) restoreSource(snapshotKind, restoreFrom string, tags map[string]st
 		}
 		id, ok := strings.CutPrefix(seed, "snapshot:")
 		if !ok {
-			return &databases.Restore{ID: "seed:" + seed, File: seed}
+			file, err := seedFile(a.Config.SeedDir, seed)
+			return &databases.Restore{ID: "seed:" + seed, File: file, Err: err}
 		}
 		restoreFrom = id
 	}
@@ -123,6 +125,34 @@ func (a *App) restoreSource(snapshotKind, restoreFrom string, tags map[string]st
 		r.File = st.File
 	}
 	return r
+}
+
+// seedFile resolves a seed tag's file, which must be in the seed
+// directory: any client of the API, so any container on the Mac, can set
+// the tag, and the file ends up in a database it holds the password of. A
+// relative name is taken in the directory; symbolic links are followed
+// before the check.
+func seedFile(dir, seed string) (string, error) {
+	root, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		return "", fmt.Errorf("seed directory %s: %w (create it and put seed files there)", dir, err)
+	}
+	path := seed
+	if !filepath.IsAbs(path) {
+		path = filepath.Join(root, path)
+	}
+	real, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return "", fmt.Errorf("seed %s: %w", seed, err)
+	}
+	rel, err := filepath.Rel(root, real)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return "", fmt.Errorf("seed %s is outside the seed directory %s (-seed-dir)", seed, dir)
+	}
+	if fi, err := os.Stat(real); err != nil || !fi.Mode().IsRegular() {
+		return "", fmt.Errorf("seed %s is not a file", seed)
+	}
+	return real, nil
 }
 
 // dbSize is a database container's cap: its class's memory, scaled, or
