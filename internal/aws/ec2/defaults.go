@@ -3,6 +3,7 @@ package ec2
 import (
 	"context"
 	"encoding/xml"
+	"slices"
 
 	"github.com/jlvoiseux/cotton_cloud/internal/aws"
 	"github.com/jlvoiseux/cotton_cloud/internal/model"
@@ -79,7 +80,7 @@ func (s *service) describeRouteTables(ctx context.Context, p aws.Params) (any, e
 		assoc := routeTableAssociation{RouteTableAssociationID: "rtbassoc-" + suffix(vpc.ID), RouteTableID: rt.RouteTableID, Main: true}
 		assoc.AssociationState.State = "associated"
 		rt.AssociationSet.Items = []routeTableAssociation{assoc}
-		if len(ids) > 0 && !contains(ids, rt.RouteTableID) {
+		if len(ids) > 0 && !slices.Contains(ids, rt.RouteTableID) {
 			continue
 		}
 		match, err := aws.Match(p.Filters(), map[string][]string{
@@ -169,7 +170,7 @@ func (s *service) describeSecurityGroups(ctx context.Context, p aws.Params) (any
 	found := map[string]bool{}
 	for _, vpc := range vpcs {
 		sg := s.defaultSecurityGroup(vpc.ID)
-		if (len(ids) > 0 && !contains(ids, sg.GroupID)) || (len(names) > 0 && !contains(names, sg.GroupName)) {
+		if (len(ids) > 0 && !slices.Contains(ids, sg.GroupID)) || (len(names) > 0 && !slices.Contains(names, sg.GroupName)) {
 			continue
 		}
 		match, err := aws.Match(p.Filters(), map[string][]string{
@@ -235,7 +236,7 @@ func (s *service) describeNetworkAcls(ctx context.Context, p aws.Params) (any, e
 				aclEntry{RuleNumber: 100, Protocol: "-1", RuleAction: "allow", Egress: egress, CidrBlock: "0.0.0.0/0"},
 				aclEntry{RuleNumber: 32767, Protocol: "-1", RuleAction: "deny", Egress: egress, CidrBlock: "0.0.0.0/0"})
 		}
-		if len(ids) > 0 && !contains(ids, acl.NetworkACLID) {
+		if len(ids) > 0 && !slices.Contains(ids, acl.NetworkACLID) {
 			continue
 		}
 		match, err := aws.Match(p.Filters(), map[string][]string{

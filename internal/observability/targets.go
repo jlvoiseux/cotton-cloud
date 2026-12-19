@@ -26,10 +26,6 @@ var services = map[string]string{
 	model.KindCacheReplicationGroup: "cache",
 }
 
-// Env is an object's environment, for the env label every series carries:
-// its "env" or "Environment" tag.
-func Env(tags map[string]string) string { return model.Env(tags) }
-
 // Targets lists the database exporters as Prometheus file_sd targets.
 func Targets(st *store.Store) ([]byte, error) {
 	out := []target{}
@@ -47,7 +43,7 @@ func Targets(st *store.Store) ([]byte, error) {
 				continue
 			}
 			out = append(out, target{Targets: []string{s.Exporter}, Labels: map[string]string{
-				"service": service, "db": o.ID, "env": Env(o.Tags),
+				"service": service, "db": o.ID, "env": model.Env(o.Tags),
 			}})
 		}
 	}

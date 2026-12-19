@@ -6,7 +6,6 @@ import (
 	"strings"
 
 	"github.com/jlvoiseux/cotton_cloud/internal/model"
-	"github.com/jlvoiseux/cotton_cloud/internal/observability"
 	"github.com/jlvoiseux/cotton_cloud/internal/runtime"
 )
 
@@ -99,7 +98,7 @@ func (c *Console) containerOwners() (owners, error) {
 		return nil, err
 	}
 	for _, cl := range clusters {
-		add("k3d-"+model.K3dClusterName(c.Instance, cl.ID)+"-", owner{Name: "cluster " + cl.ID, Env: observability.Env(cl.Tags), Link: "/eks/" + cl.ID})
+		add("k3d-"+model.K3dClusterName(c.Instance, cl.ID)+"-", owner{Name: "cluster " + cl.ID, Env: model.Env(cl.Tags), Link: "/eks/" + cl.ID})
 	}
 	for _, k := range databaseKinds {
 		dbs, err := c.Store.List(k.Kind)
@@ -108,7 +107,7 @@ func (c *Console) containerOwners() (owners, error) {
 		}
 		svc := map[string]string{"RDS": "rds", "DocumentDB": "docdb", "ElastiCache": "cache"}[k.Service]
 		for _, db := range dbs {
-			add(model.DBContainerName(c.Instance, svc, db.ID), owner{Name: k.Service + " " + db.ID, Env: observability.Env(db.Tags), Link: "/databases/" + db.Kind + "/" + db.ID})
+			add(model.DBContainerName(c.Instance, svc, db.ID), owner{Name: k.Service + " " + db.ID, Env: model.Env(db.Tags), Link: "/databases/" + db.Kind + "/" + db.ID})
 		}
 	}
 	return out, nil

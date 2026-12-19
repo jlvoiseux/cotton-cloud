@@ -9,7 +9,6 @@ import (
 
 	"github.com/jlvoiseux/cotton_cloud/internal/environments"
 	"github.com/jlvoiseux/cotton_cloud/internal/model"
-	"github.com/jlvoiseux/cotton_cloud/internal/observability"
 	"github.com/jlvoiseux/cotton_cloud/internal/regional"
 	"github.com/jlvoiseux/cotton_cloud/internal/store"
 )
@@ -57,7 +56,7 @@ func (c *Console) overview(r *http.Request) (*page, error) {
 			return err
 		}
 		for _, o := range objs {
-			e := get(observability.Env(o.Tags))
+			e := get(model.Env(o.Tags))
 			put(e, o)
 			if o.Phase == store.PhaseFailed {
 				e.Problems++

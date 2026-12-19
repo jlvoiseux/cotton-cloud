@@ -3,6 +3,7 @@ package ec2
 import (
 	"context"
 	"encoding/xml"
+	"slices"
 	"strings"
 
 	"github.com/jlvoiseux/cotton_cloud/internal/apierr"
@@ -109,7 +110,7 @@ func (s *service) describeVpcs(ctx context.Context, p aws.Params) (any, error) {
 	res := &describeVpcsResult{}
 	found := map[string]bool{}
 	for _, o := range objs {
-		if o.Deleting || (len(ids) > 0 && !contains(ids, o.ID)) {
+		if o.Deleting || (len(ids) > 0 && !slices.Contains(ids, o.ID)) {
 			continue
 		}
 		item := s.vpcItem(o)

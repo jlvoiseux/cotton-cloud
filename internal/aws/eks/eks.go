@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -283,7 +284,7 @@ func (s *service) cluster(o *store.Object) map[string]any {
 	allTypes := []string{"api", "audit", "authenticator", "controllerManager", "scheduler"}
 	var enabled, disabled []string
 	for _, t := range allTypes {
-		if contains(spec.LoggingTypes, t) {
+		if slices.Contains(spec.LoggingTypes, t) {
 			enabled = append(enabled, t)
 		} else {
 			disabled = append(disabled, t)
@@ -561,13 +562,4 @@ func nonNilMap(m map[string]string) map[string]string {
 		return map[string]string{}
 	}
 	return m
-}
-
-func contains(list []string, s string) bool {
-	for _, x := range list {
-		if x == s {
-			return true
-		}
-	}
-	return false
 }

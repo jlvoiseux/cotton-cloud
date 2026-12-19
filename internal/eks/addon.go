@@ -63,7 +63,7 @@ func (r *AddonReconciler) Reconcile(ctx context.Context, o *store.Object) (recon
 	if err != nil {
 		return reconcile.Outcome{}, err
 	}
-	for _, obj := range observability.AddonObjects(spec.Cluster, observability.Env(cluster.Tags)) {
+	for _, obj := range observability.AddonObjects(spec.Cluster, model.Env(cluster.Tags)) {
 		if err := apply(ctx, kube, obj); err != nil {
 			return reconcile.Outcome{}, err
 		}

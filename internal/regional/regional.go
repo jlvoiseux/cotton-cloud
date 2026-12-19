@@ -35,9 +35,6 @@ type Service struct {
 	// ProbePath is fetched over HTTP from the Mac; the service is active once
 	// it answers with a status below 500.
 	ProbePath string
-	// Volumes are the named volumes holding the service's data. They survive
-	// restarts and recreation; only a purge removes them.
-	Volumes []string
 }
 
 // Status is what the reconciler records for a service.

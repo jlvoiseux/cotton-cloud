@@ -34,7 +34,6 @@ func regionalServices(cfg Config) *regional.Set {
 				Hostname:  "s3.cotton.internal",
 				ProbePath: "/healthz",
 				Mounts:    []string{s3Volume + ":/data"},
-				Volumes:   []string{s3Volume},
 			},
 			"ecr": {
 				Name:  "ecr",
@@ -50,7 +49,6 @@ func regionalServices(cfg Config) *regional.Set {
 				Hostname:      registryHostname,
 				ProbePath:     "/v2/",
 				Mounts:        []string{ecrVolume + ":/var/lib/registry"},
-				Volumes:       []string{ecrVolume},
 			},
 		},
 	}

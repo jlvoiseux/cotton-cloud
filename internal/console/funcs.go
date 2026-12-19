@@ -1,9 +1,8 @@
 package console
 
 import (
-	"bytes"
-	"encoding/json"
 	"fmt"
+	"github.com/jlvoiseux/cotton_cloud/internal/model"
 	"html/template"
 	"sort"
 	"strings"
@@ -12,7 +11,6 @@ import (
 	sdkaws "github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/credentials"
 
-	"github.com/jlvoiseux/cotton_cloud/internal/observability"
 	"github.com/jlvoiseux/cotton_cloud/internal/store"
 )
 
@@ -21,10 +19,9 @@ var funcs = template.FuncMap{
 	"bytes":     humanBytes,
 	"phase":     phaseClass,
 	"tofu":      managedByTofu,
-	"env":       observability.Env,
+	"env":       model.Env,
 	"join":      strings.Join,
 	"hasSuffix": strings.HasSuffix,
-	"pretty":    prettyJSON,
 	"percent":   func(f float64) string { return fmt.Sprintf("%.1f%%", f) },
 	"sortedTag": sortedTags,
 	"short":     shortTime,
@@ -98,14 +95,6 @@ func managedByTofu(tags map[string]string) bool {
 		}
 	}
 	return false
-}
-
-func prettyJSON(raw json.RawMessage) string {
-	var b bytes.Buffer
-	if json.Indent(&b, raw, "", "  ") != nil {
-		return string(raw)
-	}
-	return b.String()
 }
 
 type tag struct{ Key, Value string }

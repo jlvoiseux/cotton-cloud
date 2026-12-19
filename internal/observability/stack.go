@@ -67,7 +67,6 @@ func (s *Stack) Services(configHash string) map[string]regional.Service {
 			Hostname:      PrometheusHost,
 			ProbePath:     "/-/ready",
 			Mounts:        []string{filepath.Join(s.Dir, "prometheus") + ":/etc/prometheus:ro", vol("prometheus") + ":/prometheus"},
-			Volumes:       []string{vol("prometheus")},
 		},
 		"loki": {
 			Name:          "loki",
@@ -78,7 +77,6 @@ func (s *Stack) Services(configHash string) map[string]regional.Service {
 			Hostname:      LokiHost,
 			ProbePath:     "/ready",
 			Mounts:        []string{vol("loki") + ":/loki"},
-			Volumes:       []string{vol("loki")},
 		},
 		"alertmanager": {
 			Name:          "alertmanager",
@@ -89,7 +87,6 @@ func (s *Stack) Services(configHash string) map[string]regional.Service {
 			Hostname:      AlertmanagerHost,
 			ProbePath:     "/-/ready",
 			Mounts:        []string{filepath.Join(s.Dir, "alertmanager") + ":/etc/alertmanager:ro", vol("alertmanager") + ":/alertmanager"},
-			Volumes:       []string{vol("alertmanager")},
 		},
 		"grafana": {
 			Name:  "grafana",
@@ -112,7 +109,6 @@ func (s *Stack) Services(configHash string) map[string]regional.Service {
 				filepath.Join(s.Dir, "grafana", "dashboards") + ":/etc/grafana/dashboards:ro",
 				vol("grafana") + ":/var/lib/grafana",
 			},
-			Volumes: []string{vol("grafana")},
 		},
 	}
 }

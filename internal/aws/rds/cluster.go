@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/xml"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -175,7 +176,7 @@ func (s *service) createCluster(ctx context.Context, p aws.Params) (any, error) 
 	sg := s.subnetGroup(g)
 	spec.SubnetGroup, spec.VPCID = g.ID, sg.VpcId
 	for _, sub := range sg.Subnets {
-		if !contains(spec.AvailabilityZones, sub.SubnetAvailabilityZone.Name) {
+		if !slices.Contains(spec.AvailabilityZones, sub.SubnetAvailabilityZone.Name) {
 			spec.AvailabilityZones = append(spec.AvailabilityZones, sub.SubnetAvailabilityZone.Name)
 		}
 	}
@@ -286,15 +287,6 @@ func (s *service) deleteCluster(ctx context.Context, p aws.Params) (any, error) 
 	}
 	o, _ = s.store.Get(o.Kind, o.ID)
 	return clusterResult{DBCluster: s.cluster(o)}, nil
-}
-
-func contains(list []string, s string) bool {
-	for _, x := range list {
-		if x == s {
-			return true
-		}
-	}
-	return false
 }
 
 type globalClustersResult struct {

@@ -11,7 +11,7 @@ import (
 
 func testSet() *Set {
 	return &Set{Instance: "t", Services: map[string]Service{
-		"s3": {Name: "s3", Image: "seaweed", ContainerPort: 8333, Hostname: "s3.cotton.internal", Volumes: []string{"t-s3-data"}},
+		"s3": {Name: "s3", Image: "seaweed", ContainerPort: 8333, Hostname: "s3.cotton.internal"},
 	}}
 }
 

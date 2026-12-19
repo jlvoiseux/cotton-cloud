@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/xml"
 	"net/netip"
+	"slices"
 
 	"github.com/jlvoiseux/cotton_cloud/internal/apierr"
 	"github.com/jlvoiseux/cotton_cloud/internal/aws"
@@ -142,7 +143,7 @@ func (s *service) describeSubnets(ctx context.Context, p aws.Params) (any, error
 	res := &describeSubnetsResult{}
 	found := map[string]bool{}
 	for _, o := range objs {
-		if len(ids) > 0 && !contains(ids, o.ID) {
+		if len(ids) > 0 && !slices.Contains(ids, o.ID) {
 			continue
 		}
 		item := s.subnetItem(o)

@@ -101,7 +101,7 @@ func (m *Manager) Register(kind string, r Reconciler) {
 // once at start, which is how state is picked up again after a restart.
 func (m *Manager) Run(ctx context.Context) {
 	m.store.Subscribe(m.enqueue)
-	m.resync()
+	m.Resync()
 
 	var wg sync.WaitGroup
 	for i := 0; i < m.opts.Workers; i++ {
@@ -128,14 +128,10 @@ func (m *Manager) Run(ctx context.Context) {
 			wg.Wait()
 			return
 		case <-ticker.C:
-			m.resync()
+			m.Resync()
 		}
 	}
 }
-
-// Resync queues every object, for changes that concern many objects at
-// once (an environment stopped or started).
-func (m *Manager) Resync() { m.resync() }
 
 func (m *Manager) enqueue(k store.Key) {
 	if _, ok := m.reconcilers[k.Kind]; ok {
@@ -143,7 +139,9 @@ func (m *Manager) enqueue(k store.Key) {
 	}
 }
 
-func (m *Manager) resync() {
+// Resync queues every object: periodically, at start, and for changes that
+// concern many objects at once (an environment stopped or started).
+func (m *Manager) Resync() {
 	objs, err := m.store.ListAll()
 	if err != nil {
 		slog.Error("resync: list objects", "error", err)

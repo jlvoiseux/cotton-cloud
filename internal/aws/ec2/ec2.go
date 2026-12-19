@@ -9,6 +9,7 @@ package ec2
 import (
 	"context"
 	"encoding/xml"
+	"slices"
 	"sort"
 	"strings"
 
@@ -207,10 +208,10 @@ func (s *service) describeAvailabilityZones(ctx context.Context, p aws.Params) (
 	ids := p.Strings("ZoneId")
 	res := &azSet{}
 	for _, z := range s.zones() {
-		if len(names) > 0 && !contains(names, z.ZoneName) {
+		if len(names) > 0 && !slices.Contains(names, z.ZoneName) {
 			continue
 		}
-		if len(ids) > 0 && !contains(ids, z.ZoneID) {
+		if len(ids) > 0 && !slices.Contains(ids, z.ZoneID) {
 			continue
 		}
 		match, err := aws.Match(p.Filters(), map[string][]string{
@@ -230,15 +231,6 @@ func (s *service) describeAvailabilityZones(ctx context.Context, p aws.Params) (
 		}
 	}
 	return res, nil
-}
-
-func contains(list []string, s string) bool {
-	for _, x := range list {
-		if x == s {
-			return true
-		}
-	}
-	return false
 }
 
 // --- network interfaces ---
