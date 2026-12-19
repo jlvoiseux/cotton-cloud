@@ -24,6 +24,10 @@ type Config struct {
 	// random port, which docker push cannot reach on Docker Desktop (the
 	// port differs inside its VM): for tests of the API only.
 	RegistryPort int
+	// Observability runs the CloudWatch stack (Prometheus, Loki,
+	// Alertmanager, Grafana) and database exporters.
+	Observability bool
+	GrafanaPort   int // Grafana on the Mac (0 picks a free port)
 }
 
 // ParseFlags reads flags, with COTTON_<FLAG> environment variables as
@@ -40,6 +44,8 @@ func ParseFlags(name string, args []string) (Config, error) {
 	fs.StringVar(&c.LogLevel, "log-level", env("LOG_LEVEL", "info"), "debug, info, warn or error")
 	fs.IntVar(&c.S3Port, "s3-port", envInt("S3_PORT", 4567), "S3 store port on the Mac")
 	fs.IntVar(&c.RegistryPort, "registry-port", envInt("REGISTRY_PORT", 4568), "ECR registry port on the Mac")
+	fs.BoolVar(&c.Observability, "observability", env("OBSERVABILITY", "true") == "true", "run the observability stack and database exporters")
+	fs.IntVar(&c.GrafanaPort, "grafana-port", envInt("GRAFANA_PORT", 4569), "Grafana port on the Mac")
 	if err := fs.Parse(args); err != nil {
 		return c, err
 	}

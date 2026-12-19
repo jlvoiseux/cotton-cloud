@@ -126,6 +126,9 @@ type DBStatus struct {
 	Port    int    `json:"port"`
 	// HostPort is the port published on the Mac's 127.0.0.1.
 	HostPort int `json:"hostPort"`
+	// Exporter is the Prometheus exporter's address on the VPC network, if
+	// one runs.
+	Exporter string `json:"exporter,omitempty"`
 }
 
 // DBAddress is a database's hostname on its VPC network, by service

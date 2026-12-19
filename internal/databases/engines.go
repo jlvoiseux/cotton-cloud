@@ -115,3 +115,40 @@ func Valkey(engine, version, authToken string, port int) (Engine, error) {
 		ReadyOutput: "PONG",
 	}, nil
 }
+
+// Exporter is a Prometheus exporter run next to a database, on its VPC
+// network.
+type Exporter struct {
+	Image string
+	Cmd   []string
+	Env   []string
+	Port  int
+}
+
+func PostgresExporter(address string, port int, user, password string) *Exporter {
+	return &Exporter{
+		Image: "quay.io/prometheuscommunity/postgres-exporter:v0.17.1",
+		Env: []string{
+			fmt.Sprintf("DATA_SOURCE_URI=%s:%d/postgres?sslmode=disable", address, port),
+			"DATA_SOURCE_USER=" + user, "DATA_SOURCE_PASS=" + password,
+		},
+		Port: 9187,
+	}
+}
+
+func ValkeyExporter(address string, port int, authToken string) *Exporter {
+	env := []string{fmt.Sprintf("REDIS_ADDR=redis://%s:%d", address, port)}
+	if authToken != "" {
+		env = append(env, "REDIS_PASSWORD="+authToken)
+	}
+	return &Exporter{Image: "oliver006/redis_exporter:v1.75.0", Env: env, Port: 9121}
+}
+
+func MongoExporter(address string, port int, user, password string) *Exporter {
+	return &Exporter{
+		Image: "percona/mongodb_exporter:0.47.0",
+		Cmd:   []string{"--collect-all", "--compatible-mode"},
+		Env:   []string{fmt.Sprintf("MONGODB_URI=mongodb://%s:%s@%s:%d/admin", user, password, address, port)},
+		Port:  9216,
+	}
+}

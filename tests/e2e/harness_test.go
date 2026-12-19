@@ -33,6 +33,14 @@ type harness struct {
 // services.
 func start(t *testing.T) *harness {
 	t.Helper()
+	return startWith(t, nil)
+}
+
+// startWith starts Cotton Cloud with a changed configuration. The
+// observability stack is off unless a test turns it on: it costs every
+// test four containers.
+func startWith(t *testing.T, configure func(*app.Config)) *harness {
+	t.Helper()
 	if _, err := exec.LookPath("tofu"); err != nil {
 		t.Skip("tofu not in PATH")
 	}
@@ -48,6 +56,10 @@ func start(t *testing.T) *harness {
 		// Docker Desktop publishes a random port under another number inside
 		// its VM, where docker push runs.
 		RegistryPort: freePort(t),
+		GrafanaPort:  0,
+	}
+	if configure != nil {
+		configure(&cfg)
 	}
 	if err := app.Reset(context.Background(), cfg, true); err != nil {
 		t.Fatalf("reset before: %v", err)

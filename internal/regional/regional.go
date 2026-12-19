@@ -75,8 +75,21 @@ func (s *Set) Names() []string {
 	return names
 }
 
-// Ensure records every service in the store; existing ones are left alone.
+// Ensure records every service in the store; existing ones are left
+// alone, and services no longer in the set (observability turned off) are
+// removed.
 func (s *Set) Ensure(st *store.Store) error {
+	existing, err := st.List(Kind)
+	if err != nil {
+		return err
+	}
+	for _, o := range existing {
+		if _, ok := s.Services[o.ID]; !ok && !o.Deleting {
+			if err := st.MarkDeleting(Kind, o.ID); err != nil {
+				return err
+			}
+		}
+	}
 	for _, name := range s.Names() {
 		if _, err := st.Get(Kind, name); err == nil {
 			continue
@@ -110,7 +123,7 @@ var _ reconcile.Reconciler = (*Reconciler)(nil)
 func (r *Reconciler) Reconcile(ctx context.Context, o *store.Object) (reconcile.Outcome, error) {
 	svc, ok := r.Set.Services[o.ID]
 	if !ok {
-		return reconcile.Outcome{}, fmt.Errorf("unknown regional service %q", o.ID)
+		return reconcile.Outcome{}, fmt.Errorf("regional service %q is not configured", o.ID)
 	}
 	if err := r.Docker.EnsureNetwork(ctx, r.Set.NetworkName(), runtime.ManagedLabels(r.Set.Instance, Kind, "network")); err != nil {
 		return reconcile.Outcome{}, err

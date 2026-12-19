@@ -43,6 +43,9 @@ func Reset(ctx context.Context, cfg Config, purge bool) error {
 		return nil
 	}
 	set := regionalServices(cfg)
+	for name, svc := range observabilityStack(cfg).Services("") {
+		set.Services[name] = svc
+	}
 	for _, svc := range set.Services {
 		for _, v := range svc.Volumes {
 			if err := docker.RemoveVolume(ctx, v); err != nil {

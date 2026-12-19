@@ -18,6 +18,8 @@ type Desired struct {
 	VPCID   string
 	Service string
 	Engine  Engine
+	// Exporter, if set, runs next to the database once it is available.
+	Exporter *Exporter
 }
 
 // Reconciler runs one kind of database. Desired reads an object's spec.
@@ -63,8 +65,26 @@ func (r *Reconciler) Reconcile(ctx context.Context, o *store.Object) (reconcile.
 	if err != nil || code != 0 || !strings.Contains(out, d.Engine.ReadyOutput) {
 		return reconcile.Outcome{Phase: store.PhasePending, Status: status, RequeueAfter: 2 * time.Second}, nil
 	}
+	if e := d.Exporter; e != nil {
+		exporter := exporterAlias(address)
+		if _, err := r.Docker.EnsureContainer(ctx, runtime.ContainerSpec{
+			Name:    name + "-exporter",
+			Image:   e.Image,
+			Cmd:     e.Cmd,
+			Env:     e.Env,
+			Labels:  runtime.ManagedLabels(r.Instance, o.Kind, o.ID),
+			Network: model.VPCNetworkName(r.Instance, d.VPCID),
+			Aliases: []string{exporter},
+		}); err != nil {
+			return reconcile.Outcome{}, fmt.Errorf("exporter: %w", err)
+		}
+		status.Exporter = fmt.Sprintf("%s:%d", exporter, e.Port)
+	}
 	return reconcile.Outcome{Status: status}, nil
 }
+
+// exporterAlias is the exporter's hostname on the VPC network.
+func exporterAlias(address string) string { return "exporter." + address }
 
 // Finalize removes the container and its data, as deleting a database
 // without a final snapshot does.
@@ -74,6 +94,9 @@ func (r *Reconciler) Finalize(ctx context.Context, o *store.Object) error {
 		return err
 	}
 	name := model.DBContainerName(r.Instance, d.Service, o.ID)
+	if err := r.Docker.RemoveContainer(ctx, name+"-exporter"); err != nil {
+		return err
+	}
 	if err := r.Docker.RemoveContainer(ctx, name); err != nil {
 		return err
 	}

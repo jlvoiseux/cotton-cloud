@@ -19,7 +19,11 @@ func (a *App) registerDatabases() {
 				return databases.Desired{}, err
 			}
 			e, err := databases.Postgres(s.EngineVersion, s.MasterUsername, s.MasterPassword, s.DBName, s.Port)
-			return databases.Desired{VPCID: s.VPCID, Service: "rds", Engine: e}, err
+			d := databases.Desired{VPCID: s.VPCID, Service: "rds", Engine: e}
+			if a.Config.Observability {
+				d.Exporter = databases.PostgresExporter(model.DBAddress(o.ID, "rds"), s.Port, s.MasterUsername, s.MasterPassword)
+			}
+			return d, err
 		}}
 	docdbMember := &databases.MemberReconciler{Store: a.Store, ParentKind: model.KindDBCluster,
 		Parent: func(o *store.Object) string { return o.Parent }}
@@ -38,7 +42,11 @@ func (a *App) registerDatabases() {
 				return databases.Desired{}, err
 			}
 			e, err := databases.MongoDB(s.EngineVersion, s.MasterUsername, s.MasterPassword, s.Port)
-			return databases.Desired{VPCID: s.VPCID, Service: "docdb", Engine: e}, err
+			d := databases.Desired{VPCID: s.VPCID, Service: "docdb", Engine: e}
+			if a.Config.Observability {
+				d.Exporter = databases.MongoExporter(model.DBAddress(o.ID, "docdb"), s.Port, s.MasterUsername, s.MasterPassword)
+			}
+			return d, err
 		}})
 	a.Manager.Register(model.KindCacheReplicationGroup, &databases.Reconciler{Instance: a.Config.Instance, Store: a.Store, Docker: a.Docker,
 		Desired: func(o *store.Object) (databases.Desired, error) {
@@ -47,7 +55,11 @@ func (a *App) registerDatabases() {
 				return databases.Desired{}, err
 			}
 			e, err := databases.Valkey(s.Engine, s.EngineVersion, s.AuthToken, s.Port)
-			return databases.Desired{VPCID: s.VPCID, Service: "cache", Engine: e}, err
+			d := databases.Desired{VPCID: s.VPCID, Service: "cache", Engine: e}
+			if a.Config.Observability {
+				d.Exporter = databases.ValkeyExporter(model.DBAddress(o.ID, "cache"), s.Port, s.AuthToken)
+			}
+			return d, err
 		}})
 }
 

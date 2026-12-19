@@ -24,6 +24,7 @@ import (
 	"github.com/jlvoiseux/cotton_cloud/internal/eks"
 	"github.com/jlvoiseux/cotton_cloud/internal/metrics"
 	"github.com/jlvoiseux/cotton_cloud/internal/model"
+	"github.com/jlvoiseux/cotton_cloud/internal/observability"
 	"github.com/jlvoiseux/cotton_cloud/internal/reconcile"
 	"github.com/jlvoiseux/cotton_cloud/internal/regional"
 	"github.com/jlvoiseux/cotton_cloud/internal/registry"
@@ -44,6 +45,7 @@ type App struct {
 	Docker   runtime.Docker
 	Clusters runtime.Clusters
 	Regional *regional.Set
+	Stack    *observability.Stack
 
 	clusterReconciler *eks.ClusterReconciler
 }
@@ -72,6 +74,7 @@ func New(cfg Config) (*App, error) {
 		Docker:   docker,
 		Clusters: runtime.NewClusters(),
 		Regional: regionalServices(cfg),
+		Stack:    observabilityStack(cfg),
 	}
 	a.clusterReconciler = &eks.ClusterReconciler{Instance: cfg.Instance, Store: st, Clusters: a.Clusters, Registries: a.registriesConfig}
 	a.Manager.Register(regional.Kind, &regional.Reconciler{Set: a.Regional, Docker: docker})
@@ -105,13 +108,24 @@ func New(cfg Config) (*App, error) {
 
 // Run serves the API and reconciles until ctx is cancelled.
 func (a *App) Run(ctx context.Context) error {
-	if err := a.Regional.Ensure(a.Store); err != nil {
-		return err
-	}
 	if err := a.Server.Start(); err != nil {
 		return err
 	}
 	if err := a.S3Proxy.Start(); err != nil {
+		return err
+	}
+	if a.Config.Observability {
+		// Prometheus scrapes the API on its actual port.
+		hash, err := a.Stack.WriteConfig(portOf(a.Server.Addr()))
+		if err != nil {
+			return fmt.Errorf("observability config: %w", err)
+		}
+		for name, svc := range a.Stack.Services(hash) {
+			a.Regional.Services[name] = svc
+		}
+		go a.Stack.SyncTargets(ctx, a.Store)
+	}
+	if err := a.Regional.Ensure(a.Store); err != nil {
 		return err
 	}
 	a.Facade.S3Endpoint = "http://localhost:" + portOf(a.S3Proxy.Addr())

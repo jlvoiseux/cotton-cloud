@@ -1,6 +1,11 @@
 package app
 
-import "github.com/jlvoiseux/cotton_cloud/internal/regional"
+import (
+	"path/filepath"
+
+	"github.com/jlvoiseux/cotton_cloud/internal/observability"
+	"github.com/jlvoiseux/cotton_cloud/internal/regional"
+)
 
 // Images are pinned; every one was checked on arm64 (docs/spikes.md).
 const (
@@ -21,7 +26,7 @@ func regionalServices(cfg Config) *regional.Set {
 				// One process: master, volume server, filer and S3 gateway.
 				// No IAM config: every signed request is accepted, as Cotton
 				// Cloud does not enforce IAM.
-				Cmd:           []string{"server", "-dir=/data", "-s3", "-s3.port=8333", "-volume.max=0"},
+				Cmd:           []string{"server", "-dir=/data", "-s3", "-s3.port=8333", "-volume.max=0", "-metricsPort=9327"},
 				ContainerPort: 8333,
 				// The Mac goes through the S3 proxy on cfg.S3Port; the
 				// store's own port is an implementation detail.
@@ -37,7 +42,9 @@ func regionalServices(cfg Config) *regional.Set {
 				// No authentication: ECR tokens are accepted as any
 				// credentials would be. Deletes are enabled for
 				// BatchDeleteImage and forced repository deletes.
-				Env:           []string{"REGISTRY_STORAGE_DELETE_ENABLED=true"},
+				Env: []string{"REGISTRY_STORAGE_DELETE_ENABLED=true",
+					// Metrics for Prometheus, on the VPC networks only.
+					"REGISTRY_HTTP_DEBUG_ADDR=:5001", "REGISTRY_HTTP_DEBUG_PROMETHEUS_ENABLED=true"},
 				ContainerPort: 5000,
 				HostPort:      cfg.RegistryPort,
 				Hostname:      registryHostname,
@@ -50,3 +57,7 @@ func regionalServices(cfg Config) *regional.Set {
 }
 
 const registryHostname = "registry.cotton.internal"
+
+func observabilityStack(cfg Config) *observability.Stack {
+	return &observability.Stack{Instance: cfg.Instance, Dir: filepath.Join(cfg.DataDir, "observability"), GrafanaPort: cfg.GrafanaPort}
+}
