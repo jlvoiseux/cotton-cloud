@@ -15,14 +15,15 @@ const (
 
 // ZoneSpec is a hosted zone.
 type ZoneSpec struct {
-	Name            string `json:"name"` // lower case, with the final dot
-	CallerReference string `json:"callerReference"`
-	Comment         string `json:"comment,omitempty"`
-	Private         bool   `json:"private,omitempty"`
-	VPCs            []VPC  `json:"vpcs,omitempty"`
+	Name            string    `json:"name"` // lower case, with the final dot
+	CallerReference string    `json:"callerReference"`
+	Comment         string    `json:"comment,omitempty"`
+	Private         bool      `json:"private,omitempty"`
+	VPCs            []zoneVPC `json:"vpcs,omitempty"`
 }
 
-type VPC struct {
+// zoneVPC is a private zone's VPC association.
+type zoneVPC struct {
 	Region string `xml:"VPCRegion" json:"region"`
 	ID     string `xml:"VPCId" json:"id"`
 }
@@ -61,9 +62,9 @@ func (r RecordSet) Values() []string {
 	return out
 }
 
-// Fqdn lower-cases a name, decodes Route 53's \052 for "*", and adds the
+// fqdn lower-cases a name, decodes Route 53's \052 for "*", and adds the
 // final dot.
-func Fqdn(name string) string {
+func fqdn(name string) string {
 	name = strings.ToLower(strings.ReplaceAll(name, `\052`, "*"))
 	if !strings.HasSuffix(name, ".") {
 		name += "."

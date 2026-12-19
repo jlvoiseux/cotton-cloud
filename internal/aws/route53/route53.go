@@ -14,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"slices"
 	"strconv"
@@ -26,9 +27,9 @@ import (
 
 const namespace = "https://route53.amazonaws.com/doc/2013-04-01/"
 
-// NameServers are what every zone's delegation set reports. They are the
+// nameServers are what every zone's delegation set reports. They are the
 // responder's address on the Mac as names only: nothing delegates to them.
-var NameServers = []string{"ns-1.cotton.internal", "ns-2.cotton.internal"}
+var nameServers = []string{"ns-1.cotton.internal", "ns-2.cotton.internal"}
 
 type service struct {
 	id aws.Identity
@@ -66,21 +67,16 @@ func New(id aws.Identity, st *store.Store) *aws.RestService {
 	handle("POST "+v+"/hostedzone", http.StatusCreated, s.createHostedZone)
 	handle("GET "+v+"/hostedzone", 200, s.listHostedZones)
 	handle("GET "+v+"/hostedzonesbyname", 200, s.listHostedZonesByName)
-	handle("GET "+v+"/hostedzonecount", 200, s.getHostedZoneCount)
 	handle("GET "+v+"/hostedzone/{id}", 200, s.getHostedZone)
 	handle("DELETE "+v+"/hostedzone/{id}", 200, s.deleteHostedZone)
-	handle("POST "+v+"/hostedzone/{id}", 200, s.updateComment)
 	handle("POST "+v+"/hostedzone/{id}/rrset", 200, s.changeRecordSets)
 	handle("POST "+v+"/hostedzone/{id}/rrset/", 200, s.changeRecordSets)
 	handle("GET "+v+"/hostedzone/{id}/rrset", 200, s.listRecordSets)
 	handle("GET "+v+"/hostedzone/{id}/rrset/", 200, s.listRecordSets)
-	handle("POST "+v+"/hostedzone/{id}/associatevpc", 200, s.associateVPC)
-	handle("POST "+v+"/hostedzone/{id}/disassociatevpc", 200, s.disassociateVPC)
 	handle("GET "+v+"/hostedzone/{id}/dnssec", 200, s.getDNSSEC)
 	handle("GET "+v+"/change/{id}", 200, s.getChange)
 	handle("GET "+v+"/tags/{type}/{id}", 200, s.listTags)
 	handle("POST "+v+"/tags/{type}/{id}", 200, s.changeTags)
-	handle("POST "+v+"/tags/{type}", 200, s.listTagsForResources)
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		writeError(w, errorf(http.StatusNotImplemented, "NotImplemented", "Cotton Cloud does not implement %s %s", r.Method, r.URL.Path))
 	})
@@ -171,21 +167,21 @@ func (s *service) zone(id string) (*store.Object, ZoneSpec, error) {
 	return o, spec, nil
 }
 
-func (s *service) hostedZone(o *store.Object, spec ZoneSpec) hostedZone {
-	z := hostedZone{ID: "/hostedzone/" + o.ID, Name: spec.Name, CallerReference: spec.CallerReference}
+func (s *service) hostedZone(id string, spec ZoneSpec) (hostedZone, error) {
+	z := hostedZone{ID: "/hostedzone/" + id, Name: spec.Name, CallerReference: spec.CallerReference}
 	z.Config.Comment = spec.Comment
 	z.Config.PrivateZone = spec.Private
-	recs, _ := s.st.ListChildren(KindRecordSet, o.ID)
+	recs, err := s.st.ListChildren(KindRecordSet, id)
 	z.ResourceRecordSetCount = len(recs)
-	return z
+	return z, err
 }
 
 // --- zones ---
 
 type createHostedZoneRequest struct {
-	Name             string `xml:"Name"`
-	CallerReference  string `xml:"CallerReference"`
-	VPC              *VPC   `xml:"VPC"`
+	Name             string   `xml:"Name"`
+	CallerReference  string   `xml:"CallerReference"`
+	VPC              *zoneVPC `xml:"VPC"`
 	HostedZoneConfig *struct {
 		Comment     string `xml:"Comment"`
 		PrivateZone bool   `xml:"PrivateZone"`
@@ -199,16 +195,28 @@ type createHostedZoneResponse struct {
 	HostedZone    hostedZone     `xml:"HostedZone"`
 	ChangeInfo    changeInfo     `xml:"ChangeInfo"`
 	DelegationSet *delegationSet `xml:"DelegationSet,omitempty"`
-	VPC           *VPC           `xml:"VPC,omitempty"`
+	VPC           *zoneVPC       `xml:"VPC,omitempty"`
 }
 
-func validName(name string) bool {
-	if len(name) > 255 || name == "." || name == "" {
+// validName accepts a fully qualified, lower-case name of labels made of
+// a-z, 0-9 and "-". A record name may also start with a "*" label and use
+// "_" (as in SRV and DKIM names). Zone names end up in the resolver files
+// `cotton resolver` writes as root: nothing else gets through.
+func validName(name string, record bool) bool {
+	if len(name) > 255 || !strings.HasSuffix(name, ".") || name == "." {
 		return false
 	}
-	for _, l := range strings.Split(strings.TrimSuffix(name, "."), ".") {
+	for i, l := range strings.Split(strings.TrimSuffix(name, "."), ".") {
 		if l == "" || len(l) > 63 {
 			return false
+		}
+		if record && i == 0 && l == "*" {
+			continue
+		}
+		for _, c := range l {
+			if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '-' || record && c == '_') {
+				return false
+			}
 		}
 	}
 	return true
@@ -222,8 +230,8 @@ func (s *service) createHostedZone(r *http.Request) (any, error) {
 	if req.CallerReference == "" {
 		return nil, errorf(400, "InvalidInput", "CallerReference is required")
 	}
-	name := Fqdn(req.Name)
-	if !validName(name) {
+	name := fqdn(req.Name)
+	if !validName(name, false) {
 		return nil, errorf(400, "InvalidDomainName", "%s is not a valid domain name", req.Name)
 	}
 	zones, err := Zones(s.st)
@@ -242,7 +250,7 @@ func (s *service) createHostedZone(r *http.Request) (any, error) {
 	}
 	if req.VPC != nil {
 		spec.Private = true
-		spec.VPCs = []VPC{*req.VPC}
+		spec.VPCs = []zoneVPC{*req.VPC}
 	} else if spec.Private {
 		return nil, errorf(400, "InvalidInput", "A private hosted zone needs a VPC")
 	}
@@ -250,26 +258,32 @@ func (s *service) createHostedZone(r *http.Request) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	s.st.UpdateStatus(o.Kind, o.ID, store.StatusUpdate{Phase: store.PhaseActive})
+	if err := s.st.UpdateStatus(o.Kind, o.ID, store.StatusUpdate{Phase: store.PhaseActive}); err != nil {
+		return nil, errors.Join(err, s.removeZone(o.ID))
+	}
 	// Every zone starts with its SOA and NS records.
 	ttl := func(n int64) *int64 { return &n }
 	soa := RecordSet{Name: name, Type: "SOA", TTL: ttl(900), ResourceRecords: []Value{{
-		NameServers[0] + ". hostmaster.cotton.internal. 1 7200 900 1209600 86400"}}}
+		nameServers[0] + ". hostmaster.cotton.internal. 1 7200 900 1209600 86400"}}}
 	var ns []Value
-	for _, n := range NameServers {
+	for _, n := range nameServers {
 		ns = append(ns, Value{n + "."})
 	}
 	nsSet := RecordSet{Name: name, Type: "NS", TTL: ttl(172800), ResourceRecords: ns}
 	for _, rs := range []RecordSet{soa, nsSet} {
 		if _, err := s.st.Create(KindRecordSet, recordID(o.ID, rs.Name, rs.Type, ""), o.ID, rs, nil); err != nil {
-			return nil, err
+			return nil, errors.Join(err, s.removeZone(o.ID))
 		}
 	}
-	res := &createHostedZoneResponse{Xmlns: namespace, HostedZone: s.hostedZone(o, spec), ChangeInfo: insync("")}
+	z, err := s.hostedZone(o.ID, spec)
+	if err != nil {
+		return nil, err
+	}
+	res := &createHostedZoneResponse{Xmlns: namespace, HostedZone: z, ChangeInfo: insync("")}
 	if spec.Private {
 		res.VPC = req.VPC
 	} else {
-		res.DelegationSet = &delegationSet{NameServers: NameServers}
+		res.DelegationSet = &delegationSet{NameServers: nameServers}
 	}
 	return res, nil
 }
@@ -279,7 +293,7 @@ type getHostedZoneResponse struct {
 	Xmlns         string         `xml:"xmlns,attr"`
 	HostedZone    hostedZone     `xml:"HostedZone"`
 	DelegationSet *delegationSet `xml:"DelegationSet,omitempty"`
-	VPCs          []VPC          `xml:"VPCs>VPC,omitempty"`
+	VPCs          []zoneVPC      `xml:"VPCs>VPC,omitempty"`
 }
 
 func (s *service) getHostedZone(r *http.Request) (any, error) {
@@ -287,11 +301,15 @@ func (s *service) getHostedZone(r *http.Request) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	res := &getHostedZoneResponse{Xmlns: namespace, HostedZone: s.hostedZone(o, spec)}
+	z, err := s.hostedZone(o.ID, spec)
+	if err != nil {
+		return nil, err
+	}
+	res := &getHostedZoneResponse{Xmlns: namespace, HostedZone: z}
 	if spec.Private {
 		res.VPCs = spec.VPCs
 	} else {
-		res.DelegationSet = &delegationSet{NameServers: NameServers}
+		res.DelegationSet = &delegationSet{NameServers: nameServers}
 	}
 	return res, nil
 }
@@ -306,10 +324,11 @@ type listHostedZonesResponse struct {
 	MaxItems    string       `xml:"MaxItems"`
 }
 
-func maxItems(r *http.Request) int {
+// maxItems reads the maxitems parameter: limit when absent or out of range.
+func maxItems(r *http.Request, limit int) int {
 	n, err := strconv.Atoi(r.URL.Query().Get("maxitems"))
-	if err != nil || n <= 0 || n > 100 {
-		return 100
+	if err != nil || n <= 0 || n > limit {
+		return limit
 	}
 	return n
 }
@@ -320,7 +339,7 @@ func (s *service) listHostedZones(r *http.Request) (any, error) {
 		return nil, err
 	}
 	q := r.URL.Query()
-	marker, max := q.Get("marker"), maxItems(r)
+	marker, max := q.Get("marker"), maxItems(r, 100)
 	vpc := q.Get("vpcid")
 	res := &listHostedZonesResponse{Xmlns: namespace, Marker: marker, MaxItems: strconv.Itoa(max), HostedZones: []hostedZone{}}
 	started := marker == ""
@@ -331,15 +350,18 @@ func (s *service) listHostedZones(r *http.Request) (any, error) {
 				continue
 			}
 		}
-		if vpc != "" && !slices.ContainsFunc(z.VPCs, func(v VPC) bool { return v.ID == vpc }) {
+		if vpc != "" && !slices.ContainsFunc(z.VPCs, func(v zoneVPC) bool { return v.ID == vpc }) {
 			continue
 		}
 		if len(res.HostedZones) == max {
 			res.IsTruncated, res.NextMarker = true, z.ID
 			break
 		}
-		o, _ := s.st.Get(KindZone, z.ID)
-		res.HostedZones = append(res.HostedZones, s.hostedZone(o, z.ZoneSpec))
+		hz, err := s.hostedZone(z.ID, z.ZoneSpec)
+		if err != nil {
+			return nil, err
+		}
+		res.HostedZones = append(res.HostedZones, hz)
 	}
 	return res, nil
 }
@@ -362,11 +384,11 @@ func (s *service) listHostedZonesByName(r *http.Request) (any, error) {
 		return nil, err
 	}
 	q := r.URL.Query()
-	name, id, max := q.Get("dnsname"), zoneID(q.Get("hostedzoneid")), maxItems(r)
+	name, id, max := q.Get("dnsname"), zoneID(q.Get("hostedzoneid")), maxItems(r, 100)
 	res := &listHostedZonesByNameResponse{Xmlns: namespace, DNSName: name, HostedZoneID: id, MaxItems: strconv.Itoa(max), HostedZones: []hostedZone{}}
 	start := ""
 	if name != "" {
-		start = canonical(Fqdn(name))
+		start = canonical(fqdn(name))
 	}
 	for _, z := range zones {
 		c := canonical(z.Name)
@@ -377,21 +399,13 @@ func (s *service) listHostedZonesByName(r *http.Request) (any, error) {
 			res.IsTruncated, res.NextDNSName, res.NextHostedZoneID = true, z.Name, z.ID
 			break
 		}
-		o, _ := s.st.Get(KindZone, z.ID)
-		res.HostedZones = append(res.HostedZones, s.hostedZone(o, z.ZoneSpec))
+		hz, err := s.hostedZone(z.ID, z.ZoneSpec)
+		if err != nil {
+			return nil, err
+		}
+		res.HostedZones = append(res.HostedZones, hz)
 	}
 	return res, nil
-}
-
-type getHostedZoneCountResponse struct {
-	XMLName xml.Name `xml:"GetHostedZoneCountResponse"`
-	Xmlns   string   `xml:"xmlns,attr"`
-	Count   int      `xml:"HostedZoneCount"`
-}
-
-func (s *service) getHostedZoneCount(r *http.Request) (any, error) {
-	zones, err := Zones(s.st)
-	return &getHostedZoneCountResponse{Xmlns: namespace, Count: len(zones)}, err
 }
 
 type changeResponse struct {
@@ -418,81 +432,24 @@ func (s *service) deleteHostedZone(r *http.Request) (any, error) {
 			return nil, errorf(400, "HostedZoneNotEmpty", "The specified hosted zone contains non-required resource record sets and so cannot be deleted.")
 		}
 	}
-	for _, rs := range recs {
-		s.st.Remove(KindRecordSet, recordID(o.ID, rs.Name, rs.Type, rs.SetIdentifier))
-	}
-	if err := s.st.Remove(KindZone, o.ID); err != nil {
+	if err := s.removeZone(o.ID); err != nil {
 		return nil, err
 	}
 	return changed("DeleteHostedZoneResponse", insync("")), nil
 }
 
-type updateCommentResponse struct {
-	XMLName    xml.Name   `xml:"UpdateHostedZoneCommentResponse"`
-	Xmlns      string     `xml:"xmlns,attr"`
-	HostedZone hostedZone `xml:"HostedZone"`
-}
-
-func (s *service) updateComment(r *http.Request) (any, error) {
-	o, spec, err := s.zone(r.PathValue("id"))
+// removeZone removes a zone and its record sets.
+func (s *service) removeZone(id string) error {
+	recs, err := Records(s.st, id)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	var req struct {
-		Comment string `xml:"Comment"`
+	for _, rs := range recs {
+		if err := s.st.Remove(KindRecordSet, recordID(id, rs.Name, rs.Type, rs.SetIdentifier)); err != nil {
+			return err
+		}
 	}
-	if err := readXML(r, &req); err != nil {
-		return nil, err
-	}
-	spec.Comment = req.Comment
-	if err := s.st.UpdateSpec(KindZone, o.ID, spec); err != nil {
-		return nil, err
-	}
-	return &updateCommentResponse{Xmlns: namespace, HostedZone: s.hostedZone(o, spec)}, nil
-}
-
-func (s *service) associateVPC(r *http.Request) (any, error) {
-	return s.changeVPCs(r, true)
-}
-
-func (s *service) disassociateVPC(r *http.Request) (any, error) {
-	return s.changeVPCs(r, false)
-}
-
-func (s *service) changeVPCs(r *http.Request, add bool) (any, error) {
-	o, spec, err := s.zone(r.PathValue("id"))
-	if err != nil {
-		return nil, err
-	}
-	var req struct {
-		VPC     VPC    `xml:"VPC"`
-		Comment string `xml:"Comment"`
-	}
-	if err := readXML(r, &req); err != nil {
-		return nil, err
-	}
-	if !spec.Private {
-		return nil, errorf(400, "PublicZoneVPCAssociation", "Public hosted zones cannot be associated with a VPC.")
-	}
-	i := slices.IndexFunc(spec.VPCs, func(v VPC) bool { return v.ID == req.VPC.ID })
-	name := "AssociateVPCWithHostedZoneResponse"
-	switch {
-	case add && i >= 0:
-		return nil, errorf(409, "ConflictingDomainExists", "The VPC %s is already associated with the hosted zone.", req.VPC.ID)
-	case add:
-		spec.VPCs = append(spec.VPCs, req.VPC)
-	case i < 0:
-		return nil, errorf(404, "VPCAssociationNotFound", "The VPC %s is not associated with the hosted zone.", req.VPC.ID)
-	case len(spec.VPCs) == 1:
-		return nil, errorf(400, "LastVPCAssociation", "The VPC is the last one associated with the private hosted zone.")
-	default:
-		spec.VPCs = slices.Delete(spec.VPCs, i, i+1)
-		name = "DisassociateVPCFromHostedZoneResponse"
-	}
-	if err := s.st.UpdateSpec(KindZone, o.ID, spec); err != nil {
-		return nil, err
-	}
-	return changed(name, insync(req.Comment)), nil
+	return s.st.Remove(KindZone, id)
 }
 
 type getDNSSECResponse struct {
@@ -558,13 +515,14 @@ func (s *service) changeRecordSets(r *http.Request) (any, error) {
 	for _, rs := range existing {
 		sets[recordID(o.ID, rs.Name, rs.Type, rs.SetIdentifier)] = rs
 	}
-	before := map[string]bool{}
-	for k := range sets {
-		before[k] = true
-	}
+	before := maps.Clone(sets)
+	var touched []string
 	for _, c := range req.ChangeBatch.Changes {
 		rs := c.RecordSet
-		rs.Name = Fqdn(rs.Name)
+		rs.Name = fqdn(rs.Name)
+		if !validName(rs.Name, true) {
+			return nil, invalidBatch("%s is not a valid DNS name", rs.Name)
+		}
 		if rs.Name != spec.Name && !strings.HasSuffix(rs.Name, "."+spec.Name) {
 			return nil, invalidBatch("RRSet with DNS name %s is not permitted in zone %s", rs.Name, spec.Name)
 		}
@@ -579,11 +537,12 @@ func (s *service) changeRecordSets(r *http.Request) (any, error) {
 				return nil, invalidBatch("Alias and resource records are mutually exclusive for %s %s", rs.Name, rs.Type)
 			}
 			if rs.AliasTarget != nil {
-				rs.AliasTarget.DNSName = Fqdn(rs.AliasTarget.DNSName)
+				rs.AliasTarget.DNSName = fqdn(rs.AliasTarget.DNSName)
 				rs.AliasTarget.HostedZoneID = zoneID(rs.AliasTarget.HostedZoneID)
 			}
 		}
 		key := recordID(o.ID, rs.Name, rs.Type, rs.SetIdentifier)
+		touched = append(touched, key)
 		cur, exists := sets[key]
 		switch c.Action {
 		case "CREATE":
@@ -608,21 +567,20 @@ func (s *service) changeRecordSets(r *http.Request) (any, error) {
 			return nil, errorf(400, "InvalidInput", "Invalid action %q", c.Action)
 		}
 	}
-	for k := range before {
-		if _, ok := sets[k]; !ok {
-			if err := s.st.Remove(KindRecordSet, k); err != nil {
-				return nil, err
-			}
+	// The batch holds: write the sets it changed.
+	slices.Sort(touched)
+	for _, k := range slices.Compact(touched) {
+		rs, now := sets[k]
+		_, was := before[k]
+		switch {
+		case now && was:
+			err = s.st.UpdateSpec(KindRecordSet, k, rs)
+		case now:
+			_, err = s.st.Create(KindRecordSet, k, o.ID, rs, nil)
+		case was:
+			err = s.st.Remove(KindRecordSet, k)
 		}
-	}
-	for k, rs := range sets {
-		if before[k] {
-			if err := s.st.UpdateSpec(KindRecordSet, k, rs); err != nil {
-				return nil, err
-			}
-			continue
-		}
-		if _, err := s.st.Create(KindRecordSet, k, o.ID, rs, nil); err != nil {
+		if err != nil {
 			return nil, err
 		}
 	}
@@ -646,7 +604,7 @@ func checkCNAME(sets map[string]RecordSet, rs RecordSet) error {
 // sameValues reports whether a DELETE names the set as it is.
 func sameValues(cur, del RecordSet) bool {
 	if del.AliasTarget != nil {
-		return cur.AliasTarget != nil && Fqdn(del.AliasTarget.DNSName) == cur.AliasTarget.DNSName
+		return cur.AliasTarget != nil && fqdn(del.AliasTarget.DNSName) == cur.AliasTarget.DNSName
 	}
 	if del.TTL != nil && cur.TTL != nil && *del.TTL != *cur.TTL {
 		return false
@@ -678,14 +636,7 @@ func (s *service) listRecordSets(r *http.Request) (any, error) {
 		return nil, err
 	}
 	q := r.URL.Query()
-	max := maxItems(r)
-	if q.Get("maxitems") != "" {
-		if n, err := strconv.Atoi(q.Get("maxitems")); err == nil && n > 0 && n <= 300 {
-			max = n
-		}
-	} else {
-		max = 300
-	}
+	max := maxItems(r, 300)
 	name, typ, ident := q.Get("name"), q.Get("type"), q.Get("identifier")
 	if typ != "" && name == "" {
 		return nil, errorf(400, "InvalidInput", "The input is not valid: type is given without name")
@@ -693,7 +644,7 @@ func (s *service) listRecordSets(r *http.Request) (any, error) {
 	res := &listRecordSetsResponse{Xmlns: namespace, MaxItems: strconv.Itoa(max), ResourceRecordSets: []RecordSet{}}
 	start := ""
 	if name != "" {
-		start = canonical(Fqdn(name))
+		start = canonical(fqdn(name))
 	}
 	for _, rs := range recs {
 		c := canonical(rs.Name)
@@ -794,28 +745,4 @@ func (s *service) changeTags(r *http.Request) (any, error) {
 		return nil, err
 	}
 	return &changeTagsResponse{Xmlns: namespace}, nil
-}
-
-type listTagsForResourcesResponse struct {
-	XMLName xml.Name         `xml:"ListTagsForResourcesResponse"`
-	Xmlns   string           `xml:"xmlns,attr"`
-	Sets    []resourceTagSet `xml:"ResourceTagSets>ResourceTagSet"`
-}
-
-func (s *service) listTagsForResources(r *http.Request) (any, error) {
-	var req struct {
-		IDs []string `xml:"ResourceIds>ResourceId"`
-	}
-	if err := readXML(r, &req); err != nil {
-		return nil, err
-	}
-	res := &listTagsForResourcesResponse{Xmlns: namespace}
-	for _, id := range req.IDs {
-		o, err := s.tagged(r.PathValue("type"), id)
-		if err != nil {
-			return nil, err
-		}
-		res.Sets = append(res.Sets, tagSet(r.PathValue("type"), o))
-	}
-	return res, nil
 }

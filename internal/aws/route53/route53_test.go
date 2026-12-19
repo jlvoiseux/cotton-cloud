@@ -3,7 +3,9 @@ package route53_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	sdkaws "github.com/aws/aws-sdk-go-v2/aws"
@@ -69,10 +71,6 @@ func TestZonesAndRecords(t *testing.T) {
 	g, err := c.GetHostedZone(ctx, &sdkr53.GetHostedZoneInput{Id: priv.HostedZone.Id})
 	if err != nil || len(g.VPCs) != 1 || *g.VPCs[0].VPCId != "vpc-1" {
 		t.Errorf("get private: %+v %v", g, err)
-	}
-	if _, err := c.AssociateVPCWithHostedZone(ctx, &sdkr53.AssociateVPCWithHostedZoneInput{HostedZoneId: priv.HostedZone.Id,
-		VPC: &types.VPC{VPCId: sdkaws.String("vpc-2"), VPCRegion: types.VPCRegionUsEast1}}); err != nil {
-		t.Error(err)
 	}
 	byVPC, _ := c.ListHostedZones(ctx, &sdkr53.ListHostedZonesInput{})
 	if len(byVPC.HostedZones) != 2 {
@@ -187,4 +185,53 @@ func TestAliasRecord(t *testing.T) {
 	if rs := out.ResourceRecordSets[0]; rs.AliasTarget == nil || *rs.AliasTarget.DNSName != "lb.cos.internal." || rs.TTL != nil {
 		t.Errorf("alias = %+v", rs)
 	}
+}
+
+// Zone names are plain DNS names: they end up in files written as root.
+func TestNames(t *testing.T) {
+	c, _ := setup(t)
+	ctx := context.Background()
+	for i, name := range []string{"bad name.internal", "a;rm -rf.internal", "x/../y.internal", "*.cos.internal", "under_score.internal", "a..b"} {
+		_, err := c.CreateHostedZone(ctx, &sdkr53.CreateHostedZoneInput{Name: sdkaws.String(name), CallerReference: sdkaws.String(fmt.Sprint(i))})
+		if code(err) != "InvalidDomainName" {
+			t.Errorf("zone %q: %v", name, err)
+		}
+	}
+	z, err := c.CreateHostedZone(ctx, &sdkr53.CreateHostedZoneInput{Name: sdkaws.String("Cos-1.Internal."), CallerReference: sdkaws.String("ok")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, ok := range map[string]bool{"*.a.cos-1.internal": true, "_sip._tcp.cos-1.internal": true, "a b.cos-1.internal": false, "a.*.cos-1.internal": false} {
+		_, err := c.ChangeResourceRecordSets(ctx, &sdkr53.ChangeResourceRecordSetsInput{HostedZoneId: z.HostedZone.Id, ChangeBatch: &types.ChangeBatch{
+			Changes: []types.Change{change(types.ChangeActionCreate, name, types.RRTypeTxt, `"x"`)}}})
+		if (err == nil) != ok {
+			t.Errorf("record %q: %v", name, err)
+		}
+	}
+}
+
+// A batch writes only the sets it changes.
+func TestBatchWritesChangesOnly(t *testing.T) {
+	c, st := setup(t)
+	ctx := context.Background()
+	z, _ := c.CreateHostedZone(ctx, &sdkr53.CreateHostedZoneInput{Name: sdkaws.String("cos.internal"), CallerReference: sdkaws.String("r")})
+	batch := func(ch types.Change) {
+		t.Helper()
+		if _, err := c.ChangeResourceRecordSets(ctx, &sdkr53.ChangeResourceRecordSetsInput{HostedZoneId: z.HostedZone.Id,
+			ChangeBatch: &types.ChangeBatch{Changes: []types.Change{ch}}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	batch(change(types.ChangeActionCreate, "a.cos.internal", types.RRTypeA, "10.0.0.1"))
+	id := zoneIDOf(z) + "|a.cos.internal.|A|"
+	before, _ := st.Get(route53.KindRecordSet, id)
+	batch(change(types.ChangeActionUpsert, "b.cos.internal", types.RRTypeA, "10.0.0.2"))
+	after, _ := st.Get(route53.KindRecordSet, id)
+	if before == nil || after == nil || after.Generation != before.Generation {
+		t.Errorf("untouched set rewritten: %+v -> %+v", before, after)
+	}
+}
+
+func zoneIDOf(z *sdkr53.CreateHostedZoneOutput) string {
+	return strings.TrimPrefix(*z.HostedZone.Id, "/hostedzone/")
 }
