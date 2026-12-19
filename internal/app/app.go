@@ -87,6 +87,10 @@ func New(cfg Config) (*App, error) {
 	if err != nil {
 		return nil, err
 	}
+	clusters, err := runtime.NewClusters(docker)
+	if err != nil {
+		return nil, err
+	}
 	st, err := store.Open(filepath.Join(cfg.DataDir, "state.db"))
 	if err != nil {
 		return nil, fmt.Errorf("open store: %w", err)
@@ -99,7 +103,7 @@ func New(cfg Config) (*App, error) {
 		Manager:  reconcile.NewManager(st, reconcile.Options{}),
 		Facade:   aws.NewFacade(),
 		Docker:   docker,
-		Clusters: runtime.NewClusters(),
+		Clusters: clusters,
 		Regional: regionalServices(cfg),
 		Stack:    observabilityStack(cfg),
 	}
@@ -138,7 +142,7 @@ func New(cfg Config) (*App, error) {
 	a.Facade.AddRest(route53.New(id, st))
 	a.DNS = &dns.Responder{Store: st, Addr: fmt.Sprintf("127.0.0.1:%d", cfg.DNSPort)}
 	a.Facade.HandleInternal("GET /_cotton/dns", a.dnsHandler())
-	a.Autoscalers = &autoscaler.Listeners{Instance: cfg.Instance, Store: st, Host: "127.0.0.1"}
+	a.Autoscalers = &autoscaler.Listeners{Instance: cfg.Instance, Store: st}
 	a.Facade.HandleInternal("POST /_cotton/eks/authenticate", eks.WebhookHandler(cfg.AccountID))
 	a.Facade.HandleInternal("GET /_cotton/eks/pod-identity/{cluster}/credentials", eks.PodIdentityCredentials(cfg.Instance, id, st, a.Clusters))
 	tlsConfig, ca, err := server.SelfSigned(filepath.Join(cfg.DataDir, "webhook"), []string{"host.k3d.internal", "host.docker.internal", "localhost", "127.0.0.1"})

@@ -15,9 +15,8 @@ package autoscaler
 import (
 	"context"
 	"fmt"
-	"strconv"
+	"slices"
 	"strings"
-	"sync"
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -33,8 +32,8 @@ import (
 // TagEnabled marks a node group for the autoscaler, as on AWS.
 const TagEnabled = "k8s.io/cluster-autoscaler/enabled"
 
-// ProviderPrefix is k3s's node provider id prefix.
-const ProviderPrefix = "k3s://"
+// providerPrefix is k3s's node provider id prefix.
+const providerPrefix = "k3s://"
 
 // Enabled reports whether a node group is autoscaled.
 func Enabled(tags map[string]string) bool {
@@ -48,8 +47,6 @@ type Server struct {
 	Instance string
 	Cluster  string
 	Store    *store.Store
-
-	mu sync.Mutex // serializes size changes
 }
 
 type group struct {
@@ -107,23 +104,15 @@ func (s *Server) NodeGroups(ctx context.Context, _ *protos.NodeGroupsRequest) (*
 }
 
 func nodeName(n *protos.ExternalGrpcNode) string {
-	if id := n.GetProviderID(); strings.HasPrefix(id, ProviderPrefix) {
-		return strings.TrimPrefix(id, ProviderPrefix)
+	if id := n.GetProviderID(); strings.HasPrefix(id, providerPrefix) {
+		return strings.TrimPrefix(id, providerPrefix)
 	}
 	return n.GetName()
 }
 
 // index returns the node's index in g, or -1.
 func (s *Server) index(g group, name string) int {
-	prefix := strings.TrimSuffix(model.K3dNodeName(s.Instance, g.spec.Cluster, g.spec.Name, 0), "0")
-	if !strings.HasPrefix(name, prefix) {
-		return -1
-	}
-	i, err := strconv.Atoi(strings.TrimPrefix(name, prefix))
-	if err != nil {
-		return -1
-	}
-	return i
+	return model.NodeIndex(s.Instance, g.spec.Cluster, g.spec.Name, name)
 }
 
 func (s *Server) NodeGroupForNode(ctx context.Context, req *protos.NodeGroupForNodeRequest) (*protos.NodeGroupForNodeResponse, error) {
@@ -149,21 +138,25 @@ func (s *Server) NodeGroupTargetSize(ctx context.Context, req *protos.NodeGroupT
 	return &protos.NodeGroupTargetSizeResponse{TargetSize: int32(g.spec.DesiredSize)}, nil
 }
 
+// resize changes a group's spec. The API may change it at the same time:
+// the change is retried on the latest spec rather than lost.
 func (s *Server) resize(id string, change func(g group, spec *model.EKSNodegroupSpec) error) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	g, err := s.group(id)
 	if err != nil {
 		return err
 	}
-	spec := g.spec
-	if err := change(g, &spec); err != nil {
-		return err
-	}
-	if err := s.Store.UpdateSpec(model.KindEKSNodegroup, g.o.ID, spec); err != nil {
+	err = store.MutateSpec(s.Store, model.KindEKSNodegroup, g.o.ID, func(o *store.Object, spec *model.EKSNodegroupSpec) error {
+		if o.Deleting || !Enabled(o.Tags) {
+			return status.Errorf(codes.NotFound, "node group %s is not autoscaled in cluster %s", id, s.Cluster)
+		}
+		g := group{o: o, spec: *spec}
+		o.DecodeStatus(&g.status)
+		return change(g, spec)
+	})
+	if _, ok := status.FromError(err); !ok {
 		return status.Error(codes.Internal, err.Error())
 	}
-	return nil
+	return err
 }
 
 func (s *Server) NodeGroupIncreaseSize(ctx context.Context, req *protos.NodeGroupIncreaseSizeRequest) (*protos.NodeGroupIncreaseSizeResponse, error) {
@@ -219,7 +212,7 @@ func (s *Server) NodeGroupDecreaseTargetSize(ctx context.Context, req *protos.No
 		// Only nodes that have not registered may go this way.
 		registered := 0
 		for _, i := range spec.NodeIndices() {
-			if g.o.Phase == store.PhaseActive && contains(g.status.Nodes, model.K3dNodeName(s.Instance, spec.Cluster, spec.Name, i)) {
+			if g.o.Phase == store.PhaseActive && slices.Contains(g.status.Nodes, model.K3dNodeName(s.Instance, spec.Cluster, spec.Name, i)) {
 				registered++
 			}
 		}
@@ -236,15 +229,6 @@ func (s *Server) NodeGroupDecreaseTargetSize(ctx context.Context, req *protos.No
 	return &protos.NodeGroupDecreaseTargetSizeResponse{}, nil
 }
 
-func contains(list []string, s string) bool {
-	for _, x := range list {
-		if x == s {
-			return true
-		}
-	}
-	return false
-}
-
 func (s *Server) NodeGroupNodes(ctx context.Context, req *protos.NodeGroupNodesRequest) (*protos.NodeGroupNodesResponse, error) {
 	g, err := s.group(req.GetId())
 	if err != nil {
@@ -254,10 +238,10 @@ func (s *Server) NodeGroupNodes(ctx context.Context, req *protos.NodeGroupNodesR
 	for _, i := range g.spec.NodeIndices() {
 		name := model.K3dNodeName(s.Instance, g.spec.Cluster, g.spec.Name, i)
 		state := protos.InstanceStatus_instanceCreating
-		if g.o.Phase == store.PhaseActive && contains(g.status.Nodes, name) {
+		if g.o.Phase == store.PhaseActive && slices.Contains(g.status.Nodes, name) {
 			state = protos.InstanceStatus_instanceRunning
 		}
-		res.Instances = append(res.Instances, &protos.Instance{Id: ProviderPrefix + name,
+		res.Instances = append(res.Instances, &protos.Instance{Id: providerPrefix + name,
 			Status: &protos.InstanceStatus{InstanceState: state}})
 	}
 	return res, nil
@@ -285,11 +269,11 @@ func (s *Server) NodeGroupTemplateNodeInfo(ctx context.Context, req *protos.Node
 	cpu := resource.NewMilliQuantity(int64(g.status.VCPUs*1000), resource.DecimalSI)
 	mem := resource.NewQuantity(g.status.MemoryBytes, resource.BinarySI)
 	allocMem := mem.DeepCopy()
-	allocMem.Sub(resource.MustParse("256Mi"))
+	allocMem.Sub(resource.MustParse(model.SystemReserved))
 	pods := resource.MustParse("110")
 	node := &corev1.Node{
 		ObjectMeta: metav1.ObjectMeta{Name: name, Labels: labels},
-		Spec:       corev1.NodeSpec{ProviderID: ProviderPrefix + name, Taints: g.status.Taints},
+		Spec:       corev1.NodeSpec{ProviderID: providerPrefix + name, Taints: g.status.Taints},
 		Status: corev1.NodeStatus{
 			Capacity:    corev1.ResourceList{corev1.ResourceCPU: *cpu, corev1.ResourceMemory: *mem, corev1.ResourcePods: pods},
 			Allocatable: corev1.ResourceList{corev1.ResourceCPU: *cpu, corev1.ResourceMemory: allocMem, corev1.ResourcePods: pods},

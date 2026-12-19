@@ -14,9 +14,8 @@ import (
 // runAutoscalerSync runs the cluster autoscaler in every cluster with an
 // autoscaled node group, and serves its provider.
 func (a *App) runAutoscalerSync(ctx context.Context) {
-	applied := map[string]int{} // cluster -> port last applied
 	for {
-		a.syncAutoscalers(ctx, applied)
+		a.syncAutoscalers(ctx)
 		select {
 		case <-ctx.Done():
 			a.Autoscalers.Shutdown()
@@ -38,7 +37,11 @@ func autoscaledClusters(st *store.Store) map[string]bool {
 	return out
 }
 
-func (a *App) syncAutoscalers(ctx context.Context, applied map[string]int) {
+// syncAutoscalers deploys the autoscaler where it is wanted and removes it
+// where it was deployed and is not wanted any more. What was deployed is
+// read from the store, so a change made while Cotton Cloud was down is
+// caught up with.
+func (a *App) syncAutoscalers(ctx context.Context) {
 	want := autoscaledClusters(a.Store)
 	clusters, err := a.Store.List(model.KindEKSCluster)
 	if err != nil {
@@ -50,7 +53,8 @@ func (a *App) syncAutoscalers(ctx context.Context, applied map[string]int) {
 			continue
 		}
 		live[c.ID] = true
-		if c.Phase != store.PhaseActive {
+		applied, known := a.Autoscalers.Applied(c.ID)
+		if c.Phase != store.PhaseActive || (!want[c.ID] && !known) {
 			continue
 		}
 		kube, err := a.Clusters.Kube(ctx, model.K3dClusterName(a.Config.Instance, c.ID))
@@ -58,14 +62,11 @@ func (a *App) syncAutoscalers(ctx context.Context, applied map[string]int) {
 			continue
 		}
 		if !want[c.ID] {
-			if a.Autoscalers.Serving(c.ID) || applied[c.ID] != 0 {
-				if err := eks.RemoveObjects(ctx, kube, autoscaler.Objects("", 0)); err != nil {
-					slog.Warn("remove cluster autoscaler", "cluster", c.ID, "error", err)
-					continue
-				}
-				a.Autoscalers.Stop(c.ID)
-				delete(applied, c.ID)
+			if err := eks.RemoveObjects(ctx, kube, autoscaler.Objects("", 0)); err != nil {
+				slog.Warn("remove cluster autoscaler", "cluster", c.ID, "error", err)
+				continue
 			}
+			a.Autoscalers.Stop(c.ID)
 			continue
 		}
 		port, err := a.Autoscalers.Ensure(c.ID)
@@ -73,21 +74,19 @@ func (a *App) syncAutoscalers(ctx context.Context, applied map[string]int) {
 			slog.Error("autoscaler provider", "cluster", c.ID, "error", err)
 			continue
 		}
-		if applied[c.ID] == port {
+		if applied == port {
 			continue
 		}
 		if err := eks.ApplyObjects(ctx, kube, autoscaler.Objects("host.k3d.internal", port)); err != nil {
 			slog.Warn("apply cluster autoscaler", "cluster", c.ID, "error", err)
 			continue
 		}
-		applied[c.ID] = port
+		if err := a.Autoscalers.SetApplied(c.ID, port); err != nil {
+			slog.Warn("record cluster autoscaler", "cluster", c.ID, "error", err)
+			continue
+		}
 		slog.Info("cluster autoscaler deployed", "cluster", c.ID, "provider-port", port)
 	}
 	// Deleted clusters: stop serving them.
-	for c := range applied {
-		if !live[c] {
-			a.Autoscalers.Stop(c)
-			delete(applied, c)
-		}
-	}
+	a.Autoscalers.Prune(func(c string) bool { return live[c] })
 }

@@ -15,7 +15,7 @@ func clusterFixture(t *testing.T) (*store.Store, *runtime.FakeClusters, *Cluster
 	st, _ := store.Open(":memory:")
 	t.Cleanup(func() { st.Close() })
 	st.Create(model.KindVPC, "vpc-1", "", model.VPCSpec{}, nil)
-	o, _ := st.Create(model.KindEKSCluster, "dev", "", model.EKSClusterSpec{Version: "1.33", VPCID: "vpc-1", ServiceIPv4CIDR: "10.100.0.0/16"}, nil)
+	o, _ := st.Create(model.KindEKSCluster, "dev", "", model.EKSClusterSpec{Version: "1.33", VPCID: "vpc-1"}, nil)
 	fc := runtime.NewFakeClusters()
 	r := &ClusterReconciler{Instance: "t", Store: st, Clusters: fc, WebhookURL: "http://host.k3d.internal:4566/_cotton/eks/authenticate",
 		Registries: func() (string, bool) { return "mirrors: {}", true }}
@@ -49,7 +49,7 @@ func TestClusterCreatedOnVPCNetwork(t *testing.T) {
 		t.Errorf("cluster spec = %+v", c.Spec)
 	}
 	args := strings.Join(c.Spec.ServerArgs, " ")
-	for _, want := range []string{"authentication-token-webhook-config-file", "control-plane:NoSchedule", "--disable=traefik", "--service-cidr=10.100.0.0/16", "--cluster-dns=10.100.0.10"} {
+	for _, want := range []string{"authentication-token-webhook-config-file", "control-plane:NoSchedule", "--disable=traefik"} {
 		if !strings.Contains(args, want) {
 			t.Errorf("server args %q lack %q", args, want)
 		}

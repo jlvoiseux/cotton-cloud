@@ -21,87 +21,92 @@ import (
 // A manifest is the Kubernetes objects of an add-on, as typed objects with
 // their TypeMeta set, in apply order.
 
-// apply server-side applies one object.
-func apply(ctx context.Context, kube kubernetes.Interface, obj any) error {
-	body, err := json.Marshal(obj)
-	if err != nil {
-		return err
+// resourceClient is the typed client of one kind of object, reduced to
+// what a manifest needs.
+type resourceClient struct {
+	patch  func(ctx context.Context, name string, body []byte, opts metav1.PatchOptions) error
+	delete func(ctx context.Context, name string, opts metav1.DeleteOptions) error
+}
+
+type typedClient[T any] interface {
+	Patch(ctx context.Context, name string, pt types.PatchType, data []byte, opts metav1.PatchOptions, subresources ...string) (T, error)
+	Delete(ctx context.Context, name string, opts metav1.DeleteOptions) error
+}
+
+func typed[T any](c typedClient[T]) resourceClient {
+	return resourceClient{
+		patch: func(ctx context.Context, name string, body []byte, opts metav1.PatchOptions) error {
+			_, err := c.Patch(ctx, name, types.ApplyPatchType, body, opts)
+			return err
+		},
+		delete: c.Delete,
 	}
-	force := true
-	opts := metav1.PatchOptions{FieldManager: fieldManager, Force: &force}
-	pt := types.ApplyPatchType
+}
+
+// clientFor returns the client of obj's kind, for obj's namespace.
+func clientFor(kube kubernetes.Interface, obj any) (resourceClient, error) {
 	switch o := obj.(type) {
 	case *corev1.Namespace:
-		_, err = kube.CoreV1().Namespaces().Patch(ctx, o.Name, pt, body, opts)
+		return typed(kube.CoreV1().Namespaces()), nil
 	case *corev1.ServiceAccount:
-		_, err = kube.CoreV1().ServiceAccounts(o.Namespace).Patch(ctx, o.Name, pt, body, opts)
+		return typed(kube.CoreV1().ServiceAccounts(o.Namespace)), nil
 	case *corev1.ConfigMap:
-		_, err = kube.CoreV1().ConfigMaps(o.Namespace).Patch(ctx, o.Name, pt, body, opts)
+		return typed(kube.CoreV1().ConfigMaps(o.Namespace)), nil
 	case *corev1.Secret:
-		_, err = kube.CoreV1().Secrets(o.Namespace).Patch(ctx, o.Name, pt, body, opts)
+		return typed(kube.CoreV1().Secrets(o.Namespace)), nil
 	case *corev1.Service:
-		_, err = kube.CoreV1().Services(o.Namespace).Patch(ctx, o.Name, pt, body, opts)
+		return typed(kube.CoreV1().Services(o.Namespace)), nil
 	case *rbacv1.ClusterRole:
-		_, err = kube.RbacV1().ClusterRoles().Patch(ctx, o.Name, pt, body, opts)
+		return typed(kube.RbacV1().ClusterRoles()), nil
 	case *rbacv1.ClusterRoleBinding:
-		_, err = kube.RbacV1().ClusterRoleBindings().Patch(ctx, o.Name, pt, body, opts)
+		return typed(kube.RbacV1().ClusterRoleBindings()), nil
 	case *rbacv1.Role:
-		_, err = kube.RbacV1().Roles(o.Namespace).Patch(ctx, o.Name, pt, body, opts)
+		return typed(kube.RbacV1().Roles(o.Namespace)), nil
 	case *rbacv1.RoleBinding:
-		_, err = kube.RbacV1().RoleBindings(o.Namespace).Patch(ctx, o.Name, pt, body, opts)
+		return typed(kube.RbacV1().RoleBindings(o.Namespace)), nil
 	case *appsv1.Deployment:
-		_, err = kube.AppsV1().Deployments(o.Namespace).Patch(ctx, o.Name, pt, body, opts)
+		return typed(kube.AppsV1().Deployments(o.Namespace)), nil
 	case *appsv1.DaemonSet:
-		_, err = kube.AppsV1().DaemonSets(o.Namespace).Patch(ctx, o.Name, pt, body, opts)
+		return typed(kube.AppsV1().DaemonSets(o.Namespace)), nil
 	case *storagev1.StorageClass:
-		_, err = kube.StorageV1().StorageClasses().Patch(ctx, o.Name, pt, body, opts)
+		return typed(kube.StorageV1().StorageClasses()), nil
 	case *admissionregistrationv1.MutatingWebhookConfiguration:
-		_, err = kube.AdmissionregistrationV1().MutatingWebhookConfigurations().Patch(ctx, o.Name, pt, body, opts)
-	default:
-		return fmt.Errorf("apply: unsupported object %T", obj)
+		return typed(kube.AdmissionregistrationV1().MutatingWebhookConfigurations()), nil
 	}
-	if err != nil {
-		return fmt.Errorf("apply %T: %w", obj, err)
+	return resourceClient{}, fmt.Errorf("unsupported object %T", obj)
+}
+
+// ApplyObjects server-side applies objects in order.
+func ApplyObjects(ctx context.Context, kube kubernetes.Interface, objs []any) error {
+	force := true
+	opts := metav1.PatchOptions{FieldManager: fieldManager, Force: &force}
+	for _, obj := range objs {
+		c, err := clientFor(kube, obj)
+		if err != nil {
+			return fmt.Errorf("apply: %w", err)
+		}
+		body, err := json.Marshal(obj)
+		if err != nil {
+			return err
+		}
+		if err := c.patch(ctx, obj.(metav1.Object).GetName(), body, opts); err != nil {
+			return fmt.Errorf("apply %T: %w", obj, err)
+		}
 	}
 	return nil
 }
 
-// remove deletes one object; a missing one is not an error.
-func remove(ctx context.Context, kube kubernetes.Interface, obj any) error {
-	var err error
-	del := metav1.DeleteOptions{}
-	switch o := obj.(type) {
-	case *corev1.Namespace:
-		err = kube.CoreV1().Namespaces().Delete(ctx, o.Name, del)
-	case *corev1.ServiceAccount:
-		err = kube.CoreV1().ServiceAccounts(o.Namespace).Delete(ctx, o.Name, del)
-	case *corev1.ConfigMap:
-		err = kube.CoreV1().ConfigMaps(o.Namespace).Delete(ctx, o.Name, del)
-	case *corev1.Secret:
-		err = kube.CoreV1().Secrets(o.Namespace).Delete(ctx, o.Name, del)
-	case *corev1.Service:
-		err = kube.CoreV1().Services(o.Namespace).Delete(ctx, o.Name, del)
-	case *rbacv1.ClusterRole:
-		err = kube.RbacV1().ClusterRoles().Delete(ctx, o.Name, del)
-	case *rbacv1.ClusterRoleBinding:
-		err = kube.RbacV1().ClusterRoleBindings().Delete(ctx, o.Name, del)
-	case *rbacv1.Role:
-		err = kube.RbacV1().Roles(o.Namespace).Delete(ctx, o.Name, del)
-	case *rbacv1.RoleBinding:
-		err = kube.RbacV1().RoleBindings(o.Namespace).Delete(ctx, o.Name, del)
-	case *appsv1.Deployment:
-		err = kube.AppsV1().Deployments(o.Namespace).Delete(ctx, o.Name, del)
-	case *appsv1.DaemonSet:
-		err = kube.AppsV1().DaemonSets(o.Namespace).Delete(ctx, o.Name, del)
-	case *storagev1.StorageClass:
-		err = kube.StorageV1().StorageClasses().Delete(ctx, o.Name, del)
-	case *admissionregistrationv1.MutatingWebhookConfiguration:
-		err = kube.AdmissionregistrationV1().MutatingWebhookConfigurations().Delete(ctx, o.Name, del)
-	default:
-		return fmt.Errorf("remove: unsupported object %T", obj)
-	}
-	if err != nil && !apierrors.IsNotFound(err) {
-		return fmt.Errorf("remove %T: %w", obj, err)
+// RemoveObjects deletes objects in reverse order; missing ones are fine.
+func RemoveObjects(ctx context.Context, kube kubernetes.Interface, objs []any) error {
+	for i := len(objs) - 1; i >= 0; i-- {
+		c, err := clientFor(kube, objs[i])
+		if err != nil {
+			return fmt.Errorf("remove: %w", err)
+		}
+		err = c.delete(ctx, objs[i].(metav1.Object).GetName(), metav1.DeleteOptions{})
+		if err != nil && !apierrors.IsNotFound(err) {
+			return fmt.Errorf("remove %T: %w", objs[i], err)
+		}
 	}
 	return nil
 }
@@ -132,11 +137,13 @@ func ready(ctx context.Context, kube kubernetes.Interface, objs []any) (bool, er
 	return true, nil
 }
 
-func typeMeta(apiVersion, kind string) metav1.TypeMeta {
+// TypeMeta is an object's kind, which a manifest's objects must carry.
+func TypeMeta(apiVersion, kind string) metav1.TypeMeta {
 	return metav1.TypeMeta{APIVersion: apiVersion, Kind: kind}
 }
 
-func ptr[T any](v T) *T { return &v }
+// Ptr points at a copy of v, for optional fields.
+func Ptr[T any](v T) *T { return &v }
 
 // tolerateAll lets a system pod run on any node, tainted or not, as EKS
 // add-ons do.
@@ -147,24 +154,4 @@ var tolerateAll = []corev1.Toleration{{Operator: corev1.TolerationOpExists}}
 func hash(s string) string {
 	sum := sha256.Sum256([]byte(s))
 	return hex.EncodeToString(sum[:8])
-}
-
-// ApplyObjects server-side applies objects in order.
-func ApplyObjects(ctx context.Context, kube kubernetes.Interface, objs []any) error {
-	for _, o := range objs {
-		if err := apply(ctx, kube, o); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-// RemoveObjects deletes objects in reverse order; missing ones are fine.
-func RemoveObjects(ctx context.Context, kube kubernetes.Interface, objs []any) error {
-	for i := len(objs) - 1; i >= 0; i-- {
-		if err := remove(ctx, kube, objs[i]); err != nil {
-			return err
-		}
-	}
-	return nil
 }

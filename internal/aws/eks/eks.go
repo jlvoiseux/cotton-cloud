@@ -15,6 +15,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/jlvoiseux/cotton_cloud/internal/apierr"
@@ -32,6 +33,9 @@ var codes = aws.ErrorCodes{
 type service struct {
 	id    aws.Identity
 	store *store.Store
+	// mu serializes checking host ports (API ports, node ports) and
+	// claiming them: Tofu creates node groups in parallel.
+	mu sync.Mutex
 }
 
 func New(id aws.Identity, st *store.Store) *aws.RestService {
@@ -116,8 +120,7 @@ type createClusterRequest struct {
 		AuthenticationMode string `json:"authenticationMode"`
 		BootstrapAdmin     *bool  `json:"bootstrapClusterCreatorAdminPermissions"`
 	} `json:"accessConfig"`
-	BootstrapSelfManagedAddons *bool `json:"bootstrapSelfManagedAddons"`
-	UpgradePolicy              *struct {
+	UpgradePolicy *struct {
 		SupportType string `json:"supportType"`
 	} `json:"upgradePolicy"`
 	// Features Cotton Cloud does not have: any of these set is refused.
@@ -135,19 +138,26 @@ func (s *service) createCluster(r *http.Request) (any, error) {
 		return nil, err
 	}
 	switch {
-	case len(req.EncryptionConfig) > 0 && string(req.EncryptionConfig) != "null" && string(req.EncryptionConfig) != "[]":
+	case present(req.EncryptionConfig):
 		return nil, &apierr.NotImplementedError{Service: "eks", Operation: "CreateCluster with encryptionConfig"}
-	case len(req.OutpostConfig) > 0 && string(req.OutpostConfig) != "null":
+	case present(req.OutpostConfig):
 		return nil, &apierr.NotImplementedError{Service: "eks", Operation: "CreateCluster with outpostConfig"}
-	case len(req.RemoteNetworkConfig) > 0 && string(req.RemoteNetworkConfig) != "null":
+	case present(req.RemoteNetworkConfig):
 		return nil, &apierr.NotImplementedError{Service: "eks", Operation: "CreateCluster with remoteNetworkConfig"}
 	case req.ComputeConfig != nil && req.ComputeConfig.Enabled != nil && *req.ComputeConfig.Enabled:
 		return nil, &apierr.NotImplementedError{Service: "eks", Operation: "CreateCluster with EKS Auto Mode"}
 	case req.KubernetesNetworkConfig != nil && req.KubernetesNetworkConfig.IPFamily == "ipv6":
 		return nil, &apierr.NotImplementedError{Service: "eks", Operation: "CreateCluster with IPv6"}
+	case req.KubernetesNetworkConfig != nil && req.KubernetesNetworkConfig.ElasticLB != nil && req.KubernetesNetworkConfig.ElasticLB.Enabled:
+		return nil, &apierr.NotImplementedError{Service: "eks", Operation: "CreateCluster with elasticLoadBalancing"}
+	case req.KubernetesNetworkConfig != nil && req.KubernetesNetworkConfig.ServiceIPv4CIDR != "" && req.KubernetesNetworkConfig.ServiceIPv4CIDR != serviceCIDR:
+		return nil, &apierr.NotImplementedError{Service: "eks", Operation: "CreateCluster with a serviceIpv4Cidr other than " + serviceCIDR}
 	}
 	if req.Name == "" || req.RoleARN == "" {
 		return nil, invalid("name and roleArn are required")
+	}
+	if !validName(req.Name) {
+		return nil, invalid("Cotton Cloud needs a cluster name of lowercase letters, digits and hyphens: " + req.Name)
 	}
 	version := req.Version
 	if version == "" {
@@ -174,19 +184,12 @@ func (s *service) createCluster(r *http.Request) (any, error) {
 		PublicAccessCIDRs:      req.ResourcesVpcConfig.PublicAccessCIDRs,
 		AuthenticationMode:     "CONFIG_MAP",
 		BootstrapAdmin:         true,
-		BootstrapAddons:        boolOr(req.BootstrapSelfManagedAddons, true),
 		UpgradeSupportType:     "EXTENDED",
 		OIDCIssuer:             fmt.Sprintf("https://oidc.eks.%s.amazonaws.com/id/%s", s.id.Region, randomHex(16)),
 		CreatedAt:              float64(time.Now().Unix()),
 	}
 	if len(spec.PublicAccessCIDRs) == 0 {
 		spec.PublicAccessCIDRs = []string{"0.0.0.0/0"}
-	}
-	if n := req.KubernetesNetworkConfig; n != nil {
-		if n.ElasticLB != nil && n.ElasticLB.Enabled {
-			return nil, &apierr.NotImplementedError{Service: "eks", Operation: "CreateCluster with elasticLoadBalancing"}
-		}
-		spec.ServiceIPv4CIDR = n.ServiceIPv4CIDR
 	}
 	if a := req.AccessConfig; a != nil {
 		if a.AuthenticationMode != "" {
@@ -200,6 +203,8 @@ func (s *service) createCluster(r *http.Request) (any, error) {
 	if l := req.Logging; l != nil {
 		spec.LoggingTypes = enabledLogTypes(nil, l.ClusterLogging)
 	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	if err := s.clusterOptions(&spec, req.Tags); err != nil {
 		return nil, err
 	}
@@ -320,24 +325,54 @@ func enabledLogTypes(current []string, setups []logSetup) []string {
 	return out
 }
 
-// eksStatus maps the store phase to the EKS cluster status.
-func eksStatus(o *store.Object) string {
+// serviceCIDR is k3s's service range, the only one served.
+const serviceCIDR = "10.43.0.0/16"
+
+// validName reports whether a cluster or node group name is a lowercase
+// DNS label: it names containers and Kubernetes nodes.
+func validName(name string) bool {
+	if name == "" || len(name) > 63 || name[0] == '-' || name[len(name)-1] == '-' {
+		return false
+	}
+	for _, c := range name {
+		if (c < 'a' || c > 'z') && (c < '0' || c > '9') && c != '-' {
+			return false
+		}
+	}
+	return true
+}
+
+// resourceStatus maps the store phase to the status of a cluster, node
+// group or add-on. failed is what a failed reconcile shows as.
+func resourceStatus(o *store.Object, failed string) string {
 	switch {
 	case o.Deleting:
 		return "DELETING"
+	case o.ObservedGeneration > 0 && o.ObservedGeneration != o.Generation:
+		return "UPDATING"
 	case o.Phase == store.PhaseActive, o.Phase == store.PhaseStopped:
 		// EKS has no stopped state: a stopped environment is Cotton
 		// Cloud's, and Tofu must see nothing to change.
 		return "ACTIVE"
 	case o.Phase == store.PhaseFailed:
-		// Converged once, broken now (a node container gone): AWS would
-		// show the cluster as active while it repairs.
-		return "ACTIVE"
+		return failed
 	case o.ObservedGeneration > 0:
 		return "UPDATING"
 	default:
 		return "CREATING"
 	}
+}
+
+// updateStatus reports an update done once the reconciler has converged
+// on the latest spec.
+func updateStatus(o *store.Object) string {
+	if o.Phase == store.PhaseFailed && o.ObservedGeneration == o.Generation {
+		return "Failed"
+	}
+	if o.Phase == store.PhaseActive && o.ObservedGeneration == o.Generation {
+		return "Successful"
+	}
+	return "InProgress"
 }
 
 func (s *service) cluster(o *store.Object) map[string]any {
@@ -362,10 +397,9 @@ func (s *service) cluster(o *store.Object) map[string]any {
 	if len(disabled) > 0 {
 		logging = append(logging, map[string]any{"types": disabled, "enabled": false})
 	}
-	serviceCIDR := spec.ServiceIPv4CIDR
-	if serviceCIDR == "" {
-		serviceCIDR = "10.43.0.0/16" // k3s's default
-	}
+	// Converged once, broken now (a node container gone): AWS would show
+	// the cluster as active while it repairs.
+	eksStatus := resourceStatus(o, "ACTIVE")
 	c := map[string]any{
 		"name":      o.ID,
 		"arn":       spec.ARN,
@@ -388,7 +422,7 @@ func (s *service) cluster(o *store.Object) map[string]any {
 		},
 		"logging":         map[string]any{"clusterLogging": logging},
 		"identity":        map[string]any{"oidc": map[string]any{"issuer": spec.OIDCIssuer}},
-		"status":          eksStatus(o),
+		"status":          eksStatus,
 		"platformVersion": "eks.1",
 		"tags":            nonNilMap(o.Tags),
 		"accessConfig": map[string]any{
@@ -473,8 +507,8 @@ func (s *service) deleteCluster(r *http.Request) (any, error) {
 	return map[string]any{"cluster": s.cluster(o)}, nil
 }
 
-// update-config applies changes that are records only (logging, endpoint
-// access) and reports them done at once.
+// update-config changes the control plane logging, a record, and reports
+// it done at once.
 func (s *service) updateClusterConfig(r *http.Request) (any, error) {
 	name := r.PathValue("name")
 	o, err := s.getCluster(name)
@@ -482,51 +516,26 @@ func (s *service) updateClusterConfig(r *http.Request) (any, error) {
 		return nil, err
 	}
 	var req struct {
-		ResourcesVpcConfig *vpcConfig `json:"resourcesVpcConfig"`
-		Logging            *struct {
+		Logging *struct {
 			ClusterLogging []logSetup `json:"clusterLogging"`
 		} `json:"logging"`
-		AccessConfig *struct {
-			AuthenticationMode string `json:"authenticationMode"`
-		} `json:"accessConfig"`
-		UpgradePolicy *struct {
-			SupportType string `json:"supportType"`
-		} `json:"upgradePolicy"`
+		ResourcesVpcConfig json.RawMessage `json:"resourcesVpcConfig"`
+		AccessConfig       json.RawMessage `json:"accessConfig"`
+		UpgradePolicy      json.RawMessage `json:"upgradePolicy"`
 	}
 	if err := decode(r, &req); err != nil {
 		return nil, err
 	}
+	if req.Logging == nil || present(req.ResourcesVpcConfig) || present(req.AccessConfig) || present(req.UpgradePolicy) {
+		return nil, &apierr.NotImplementedError{Service: "eks", Operation: "UpdateClusterConfig other than logging"}
+	}
 	var spec model.EKSClusterSpec
 	o.DecodeSpec(&spec)
-	updateType := ""
-	switch {
-	case req.Logging != nil:
-		spec.LoggingTypes = enabledLogTypes(spec.LoggingTypes, req.Logging.ClusterLogging)
-		updateType = "LoggingUpdate"
-	case req.ResourcesVpcConfig != nil:
-		v := req.ResourcesVpcConfig
-		if len(v.SubnetIDs) > 0 || len(v.SecurityGroupIDs) > 0 {
-			return nil, &apierr.NotImplementedError{Service: "eks", Operation: "UpdateClusterConfig of subnets or security groups"}
-		}
-		spec.EndpointPublicAccess = boolOr(v.EndpointPublicAccess, spec.EndpointPublicAccess)
-		spec.EndpointPrivateAccess = boolOr(v.EndpointPrivateAccess, spec.EndpointPrivateAccess)
-		if len(v.PublicAccessCIDRs) > 0 {
-			spec.PublicAccessCIDRs = v.PublicAccessCIDRs
-		}
-		updateType = "EndpointAccessUpdate"
-	case req.AccessConfig != nil:
-		spec.AuthenticationMode = req.AccessConfig.AuthenticationMode
-		updateType = "AccessConfigUpdate"
-	case req.UpgradePolicy != nil:
-		spec.UpgradeSupportType = req.UpgradePolicy.SupportType
-		updateType = "UpgradePolicyUpdate"
-	default:
-		return nil, &apierr.NotImplementedError{Service: "eks", Operation: "UpdateClusterConfig"}
-	}
+	spec.LoggingTypes = enabledLogTypes(spec.LoggingTypes, req.Logging.ClusterLogging)
 	if err := s.store.UpdateSpec(model.KindEKSCluster, name, spec); err != nil {
 		return nil, err
 	}
-	return map[string]any{"update": doneUpdate(updateType)}, nil
+	return map[string]any{"update": doneUpdate("LoggingUpdate")}, nil
 }
 
 // Updates that are records complete at once; their ids are not kept.
@@ -548,14 +557,22 @@ func (s *service) describeUpdate(r *http.Request) (any, error) {
 	}
 	u := doneUpdate("")
 	u["id"] = r.PathValue("id")
-	// Node group updates take effect through the reconciler; report them in
-	// progress until it has converged. Cluster updates are records only.
-	if ng := r.URL.Query().Get("nodegroupName"); ng != "" {
+	// Node group and add-on updates take effect through the reconciler;
+	// report them in progress until it has converged. Cluster updates are
+	// records only.
+	q := r.URL.Query()
+	if ng := q.Get("nodegroupName"); ng != "" {
 		o, err := s.store.Get(model.KindEKSNodegroup, model.NodegroupID(cluster, ng))
 		if err != nil {
 			return nil, notFound("node group found for name: " + ng)
 		}
-		u["status"] = nodegroupUpdateStatus(o)
+		u["status"] = updateStatus(o)
+	} else if addon := q.Get("addonName"); addon != "" {
+		o, err := s.store.Get(model.KindEKSAddon, cluster+"/"+addon)
+		if err != nil {
+			return nil, notFound("addon found for name: " + addon)
+		}
+		u["status"] = updateStatus(o)
 	}
 	return map[string]any{"update": u}, nil
 }
@@ -612,6 +629,9 @@ func (s *service) tagResource(r *http.Request) (any, error) {
 		return nil, err
 	}
 	for k, v := range req.Tags {
+		if old, ok := o.Tags[k]; strings.HasPrefix(k, cottonTagPrefix) && (!ok || old != v) {
+			return nil, cottonTagChange(k)
+		}
 		o.Tags[k] = v
 	}
 	return map[string]any{}, s.store.SetTags(o.Kind, o.ID, o.Tags)
@@ -623,12 +643,30 @@ func (s *service) untagResource(r *http.Request) (any, error) {
 		return nil, err
 	}
 	for _, k := range r.URL.Query()["tagKeys"] {
+		if _, ok := o.Tags[k]; ok && strings.HasPrefix(k, cottonTagPrefix) {
+			return nil, cottonTagChange(k)
+		}
 		delete(o.Tags, k)
 	}
 	return map[string]any{}, s.store.SetTags(o.Kind, o.ID, o.Tags)
 }
 
+// cottonTagPrefix marks the tags that configure Cotton Cloud.
+const cottonTagPrefix = "cotton.cloud/"
+
+// cottonTagChange refuses a change to a Cotton Cloud tag: they are read
+// when the resource is created.
+func cottonTagChange(key string) error {
+	return invalid("tag " + key + " configures Cotton Cloud and is read only at create: recreate the resource to change it")
+}
+
 // --- helpers ---
+
+// present reports whether an optional JSON field has a value: null and an
+// empty list do not.
+func present(raw json.RawMessage) bool {
+	return len(raw) > 0 && string(raw) != "null" && string(raw) != "[]"
+}
 
 func boolOr(b *bool, def bool) bool {
 	if b == nil {

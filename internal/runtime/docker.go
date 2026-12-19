@@ -43,9 +43,10 @@ func ManagedLabels(instance, kind, id string) map[string]string {
 	return map[string]string{LabelManaged: "true", LabelInstance: instance, LabelKind: kind, LabelID: id}
 }
 
+// Port publishes a container port on the Mac's 127.0.0.1: services are for
+// this Mac only.
 type Port struct {
-	HostIP        string // default 127.0.0.1: services are for this Mac only
-	HostPort      int    // 0 picks a free port
+	HostPort      int // 0 picks a free port
 	ContainerPort int
 	Protocol      string // tcp (default) or udp
 }
@@ -235,17 +236,13 @@ func (d *dockerClient) create(ctx context.Context, spec ContainerSpec, hash stri
 		if proto == "" {
 			proto = "tcp"
 		}
-		hostIP := p.HostIP
-		if hostIP == "" {
-			hostIP = "127.0.0.1"
-		}
 		port := nat.Port(fmt.Sprintf("%d/%s", p.ContainerPort, proto))
 		exposed[port] = struct{}{}
 		hostPort := ""
 		if p.HostPort != 0 {
 			hostPort = strconv.Itoa(p.HostPort)
 		}
-		bindings[port] = append(bindings[port], nat.PortBinding{HostIP: hostIP, HostPort: hostPort})
+		bindings[port] = append(bindings[port], nat.PortBinding{HostIP: "127.0.0.1", HostPort: hostPort})
 	}
 	cfg := &container.Config{
 		Image:        spec.Image,
@@ -588,7 +585,10 @@ func (d *dockerClient) CopyTo(ctx context.Context, ctr, dir, name string, r io.R
 		}
 		pw.CloseWithError(err)
 	}()
-	if err := d.c.CopyToContainer(ctx, ctr, dir, pr, container.CopyToContainerOptions{}); err != nil {
+	err := d.c.CopyToContainer(ctx, ctr, dir, pr, container.CopyToContainerOptions{})
+	// Unblocks the writer if Docker stopped reading early.
+	pr.CloseWithError(err)
+	if err != nil {
 		return fmt.Errorf("copy %s to %s: %w", name, ctr, err)
 	}
 	return nil

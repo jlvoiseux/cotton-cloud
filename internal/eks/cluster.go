@@ -6,7 +6,6 @@ import (
 	"encoding/base64"
 	"fmt"
 	"log/slog"
-	"net"
 	"os"
 	"strings"
 
@@ -133,13 +132,6 @@ func (r *ClusterReconciler) create(ctx context.Context, cluster, name string, sp
 		"--tls-san="+model.ClusterHostname(cluster),
 		"--tls-san="+model.K3dServerName(r.Instance, cluster),
 	)
-	if spec.ServiceIPv4CIDR != "" {
-		dns, err := clusterDNS(spec.ServiceIPv4CIDR)
-		if err != nil {
-			return err
-		}
-		args = append(args, "--service-cidr="+spec.ServiceIPv4CIDR, "--cluster-dns="+dns)
-	}
 	cs := runtime.ClusterSpec{
 		Name:         name,
 		Image:        image,
@@ -153,19 +145,6 @@ func (r *ClusterReconciler) create(ctx context.Context, cluster, name string, sp
 		ServerMemory: r.ServerMemory,
 	}
 	return r.Clusters.Create(ctx, cs)
-}
-
-// clusterDNS is the tenth address of the service range, as on EKS.
-func clusterDNS(cidr string) (string, error) {
-	_, n, err := net.ParseCIDR(cidr)
-	if err != nil {
-		return "", fmt.Errorf("service CIDR %q: %w", cidr, err)
-	}
-	ip := n.IP.To4()
-	if ip == nil {
-		return "", fmt.Errorf("service CIDR %q: IPv4 only", cidr)
-	}
-	return net.IPv4(ip[0], ip[1], ip[2], ip[3]+10).String(), nil
 }
 
 // Finalize deletes the k3d cluster and its gp3 volume. The gp3-retain

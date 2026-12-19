@@ -21,28 +21,13 @@ func (s *service) addonRoutes(route func(string, int, func(*http.Request) (any, 
 	route("GET /addons/supported-versions", http.StatusOK, s.describeAddonVersions)
 }
 
-func addonStatus(o *store.Object) string {
-	switch {
-	case o.Deleting:
-		return "DELETING"
-	case o.ObservedGeneration > 0 && o.ObservedGeneration != o.Generation:
-		return "UPDATING"
-	case o.Phase == store.PhaseActive, o.Phase == store.PhaseStopped:
-		return "ACTIVE"
-	case o.Phase == store.PhaseFailed:
-		return "DEGRADED"
-	default:
-		return "CREATING"
-	}
-}
-
 func addon(o *store.Object) map[string]any {
 	var spec model.EKSAddonSpec
 	o.DecodeSpec(&spec)
 	a := map[string]any{
 		"addonName":               spec.Name,
 		"clusterName":             spec.Cluster,
-		"status":                  addonStatus(o),
+		"status":                  resourceStatus(o, "DEGRADED"),
 		"addonVersion":            spec.Version,
 		"health":                  map[string]any{"issues": []any{}},
 		"addonArn":                spec.ARN,
@@ -194,7 +179,7 @@ func (s *service) updateAddon(r *http.Request) (any, error) {
 	}
 	o, _ = s.store.Get(o.Kind, o.ID)
 	u := doneUpdate("AddonUpdate")
-	u["status"] = nodegroupUpdateStatus(o)
+	u["status"] = updateStatus(o)
 	return map[string]any{"update": u}, nil
 }
 

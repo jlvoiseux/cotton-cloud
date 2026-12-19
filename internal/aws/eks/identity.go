@@ -32,7 +32,6 @@ func (s *service) identityRoutes(route func(string, int, func(*http.Request) (an
 	route("POST /clusters/{name}/access-entries/{principal}/access-policies", http.StatusOK, s.associateAccessPolicy)
 	route("GET /clusters/{name}/access-entries/{principal}/access-policies", http.StatusOK, s.listAssociatedAccessPolicies)
 	route("DELETE /clusters/{name}/access-entries/{principal}/access-policies/{policy}", http.StatusOK, s.disassociateAccessPolicy)
-	route("GET /access-policies", http.StatusOK, s.listAccessPolicies)
 }
 
 // --- pod identity associations ---
@@ -242,9 +241,6 @@ func (s *service) createAccessEntry(r *http.Request) (any, error) {
 	}
 	if req.Username == "" {
 		req.Username = req.PrincipalARN
-		if req.Type == "EC2_LINUX" || req.Type == "EC2_WINDOWS" {
-			req.Username = "system:node:{{EC2PrivateDNSName}}"
-		}
 	}
 	name := req.PrincipalARN[strings.LastIndex(req.PrincipalARN, ":")+1:]
 	spec := model.EKSAccessEntrySpec{
@@ -295,14 +291,10 @@ func (s *service) listAccessEntries(r *http.Request) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	policy := r.URL.Query().Get("associatedPolicyArn")
 	list := []string{}
 	for _, o := range objs {
 		var spec model.EKSAccessEntrySpec
 		o.DecodeSpec(&spec)
-		if policy != "" && !slices.ContainsFunc(spec.Policies, func(p model.EKSAccessPolicyRef) bool { return p.PolicyARN == policy }) {
-			continue
-		}
 		list = append(list, spec.PrincipalARN)
 	}
 	sort.Strings(list)
@@ -369,12 +361,10 @@ func (s *service) associateAccessPolicy(r *http.Request) (any, error) {
 	if err := decode(r, &req); err != nil {
 		return nil, err
 	}
-	known := false
-	for _, name := range model.EKSAccessPolicies {
-		known = known || strings.HasSuffix(req.PolicyARN, ":cluster-access-policy/"+name)
-	}
-	if !known {
-		return nil, invalid("unknown access policy " + req.PolicyARN)
+	// Access policies are not enforced: any EKS access policy will do.
+	prefix := "arn:" + s.id.Partition + ":eks::aws:cluster-access-policy/"
+	if !strings.HasPrefix(req.PolicyARN, prefix) || len(req.PolicyARN) == len(prefix) {
+		return nil, invalid("not an EKS access policy: " + req.PolicyARN)
 	}
 	if req.AccessScope.Type != "cluster" && req.AccessScope.Type != "namespace" {
 		return nil, invalid("accessScope.type must be cluster or namespace")
@@ -412,12 +402,4 @@ func (s *service) disassociateAccessPolicy(r *http.Request) (any, error) {
 		return nil, notFound("access policy association for " + r.PathValue("policy"))
 	}
 	return map[string]any{}, s.store.UpdateSpec(o.Kind, o.ID, spec)
-}
-
-func (s *service) listAccessPolicies(r *http.Request) (any, error) {
-	list := []any{}
-	for _, name := range model.EKSAccessPolicies {
-		list = append(list, map[string]any{"name": name, "arn": "arn:" + s.id.Partition + ":eks::aws:cluster-access-policy/" + name})
-	}
-	return map[string]any{"accessPolicies": list}, nil
 }

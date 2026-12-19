@@ -7,6 +7,9 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+
+	authnv1 "k8s.io/api/authentication/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
 // The EKS token path. aws_eks_cluster_auth (and aws eks get-token) build a
@@ -19,12 +22,12 @@ import (
 
 const tokenPrefix = "k8s-aws-v1."
 
-// AdminUsername is the identity every valid token maps to.
-const AdminUsername = "kubernetes-admin"
+// adminUsername is the identity every valid token maps to.
+const adminUsername = "kubernetes-admin"
 
-// ParseToken checks a token is a well-formed EKS token and returns the
+// parseToken checks a token is a well-formed EKS token and returns the
 // access key it was signed with.
-func ParseToken(token string) (accessKey string, ok bool) {
+func parseToken(token string) (accessKey string, ok bool) {
 	if !strings.HasPrefix(token, tokenPrefix) {
 		return "", false
 	}
@@ -48,45 +51,21 @@ func ParseToken(token string) (accessKey string, ok bool) {
 	return accessKey, accessKey != ""
 }
 
-type tokenReview struct {
-	APIVersion string `json:"apiVersion"`
-	Kind       string `json:"kind"`
-	Spec       struct {
-		Token string `json:"token"`
-	} `json:"spec"`
-	Status struct {
-		Authenticated bool   `json:"authenticated"`
-		Error         string `json:"error,omitempty"`
-		User          *struct {
-			Username string   `json:"username"`
-			UID      string   `json:"uid"`
-			Groups   []string `json:"groups"`
-		} `json:"user,omitempty"`
-	} `json:"status"`
-}
-
 // WebhookHandler answers the API servers' TokenReview requests.
 func WebhookHandler(accountID string) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var review tokenReview
+		var review authnv1.TokenReview
 		if err := json.NewDecoder(r.Body).Decode(&review); err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
 		token := review.Spec.Token
 		review.Spec.Token = ""
-		if review.APIVersion == "" {
-			review.APIVersion = "authentication.k8s.io/v1"
-		}
-		review.Kind = "TokenReview"
-		if accessKey, ok := ParseToken(token); ok {
+		review.TypeMeta = metav1.TypeMeta{APIVersion: "authentication.k8s.io/v1", Kind: "TokenReview"}
+		if accessKey, ok := parseToken(token); ok {
 			review.Status.Authenticated = true
-			review.Status.User = &struct {
-				Username string   `json:"username"`
-				UID      string   `json:"uid"`
-				Groups   []string `json:"groups"`
-			}{
-				Username: AdminUsername,
+			review.Status.User = authnv1.UserInfo{
+				Username: adminUsername,
 				UID:      "aws-iam-authenticator:" + accountID + ":" + accessKey,
 				Groups:   []string{"system:masters", "system:authenticated"},
 			}

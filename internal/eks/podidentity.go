@@ -32,12 +32,12 @@ import (
 // Cloud's API, which checks the token with the cluster (TokenReview) and
 // issues an STS session for the role.
 const (
-	PodIdentityAddress  = "169.254.170.23"
+	podIdentityAddress  = "169.254.170.23"
 	PodIdentityAudience = "pods.eks.amazonaws.com"
 	podIdentityTokenDir = "/var/run/secrets/pods.eks.amazonaws.com/serviceaccount"
 	podIdentityToken    = "eks-pod-identity-token"
 	podIdentityVolume   = "eks-pod-identity-token"
-	ImagePodIdentity    = "nginx:1.29-alpine"
+	imagePodIdentity    = "nginx:1.29-alpine"
 	podIdentityName     = "eks-pod-identity-agent"
 	podIdentityWebhook  = "cotton-pod-identity-webhook"
 	// PodIdentitySessionTTL is how long a pod's credentials last; SDKs
@@ -60,10 +60,7 @@ type PodIdentityConfig struct {
 	Region string
 }
 
-func podIdentityObjects(cfg *PodIdentityConfig, cluster string) ([]any, error) {
-	if cfg == nil || cfg.WebhookURL == "" {
-		return nil, fmt.Errorf("the pod identity webhook is not running yet")
-	}
+func podIdentityObjects(cfg *PodIdentityConfig, cluster string) []any {
 	labels := map[string]string{"app.kubernetes.io/name": podIdentityName, "app.kubernetes.io/managed-by": "cotton-cloud"}
 	nginx := fmt.Sprintf(`worker_processes 1;
 events { worker_connections 256; }
@@ -78,14 +75,14 @@ http {
     location / { return 404; }
   }
 }
-`, PodIdentityAddress, cfg.APIURL, cluster)
+`, podIdentityAddress, cfg.APIURL, cluster)
 	cm := &corev1.ConfigMap{
-		TypeMeta:   typeMeta("v1", "ConfigMap"),
+		TypeMeta:   TypeMeta("v1", "ConfigMap"),
 		ObjectMeta: metav1.ObjectMeta{Name: podIdentityName, Namespace: "kube-system", Labels: labels},
 		Data:       map[string]string{"nginx.conf": nginx},
 	}
 	ds := &appsv1.DaemonSet{
-		TypeMeta:   typeMeta("apps/v1", "DaemonSet"),
+		TypeMeta:   TypeMeta("apps/v1", "DaemonSet"),
 		ObjectMeta: metav1.ObjectMeta{Name: podIdentityName, Namespace: "kube-system", Labels: labels},
 		Spec: appsv1.DaemonSetSpec{
 			Selector: &metav1.LabelSelector{MatchLabels: labels},
@@ -97,14 +94,14 @@ http {
 					PriorityClassName: "system-node-critical",
 					Tolerations:       tolerateAll,
 					InitContainers: []corev1.Container{{
-						Name: "link-local", Image: ImageHelper,
+						Name: "link-local", Image: imageHelper,
 						// The agent's address, on the node's loopback: pods
 						// reach it through the node, as on EKS.
-						Command:         []string{"sh", "-c", "ip addr add " + PodIdentityAddress + "/32 dev lo 2>/dev/null || true"},
+						Command:         []string{"sh", "-c", "ip addr add " + podIdentityAddress + "/32 dev lo 2>/dev/null || true"},
 						SecurityContext: &corev1.SecurityContext{Capabilities: &corev1.Capabilities{Add: []corev1.Capability{"NET_ADMIN"}}},
 					}},
 					Containers: []corev1.Container{{
-						Name: "agent", Image: ImagePodIdentity,
+						Name: "agent", Image: imagePodIdentity,
 						VolumeMounts: []corev1.VolumeMount{{Name: "config", MountPath: "/etc/nginx/nginx.conf", SubPath: "nginx.conf"}},
 						Resources: corev1.ResourceRequirements{
 							Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("5m"), corev1.ResourceMemory: resource.MustParse("8Mi")},
@@ -118,28 +115,28 @@ http {
 		},
 	}
 	webhook := &admissionregistrationv1.MutatingWebhookConfiguration{
-		TypeMeta:   typeMeta("admissionregistration.k8s.io/v1", "MutatingWebhookConfiguration"),
+		TypeMeta:   TypeMeta("admissionregistration.k8s.io/v1", "MutatingWebhookConfiguration"),
 		ObjectMeta: metav1.ObjectMeta{Name: podIdentityWebhook, Labels: labels},
 		Webhooks: []admissionregistrationv1.MutatingWebhook{{
 			Name: "pod-identity.cotton.cloud",
 			ClientConfig: admissionregistrationv1.WebhookClientConfig{
-				URL: ptr(cfg.WebhookURL + "/pod-identity/" + cluster), CABundle: cfg.CABundle},
+				URL: Ptr(cfg.WebhookURL + "/pod-identity/" + cluster), CABundle: cfg.CABundle},
 			Rules: []admissionregistrationv1.RuleWithOperations{{
 				Operations: []admissionregistrationv1.OperationType{admissionregistrationv1.Create},
 				Rule: admissionregistrationv1.Rule{APIGroups: []string{""}, APIVersions: []string{"v1"},
-					Resources: []string{"pods"}, Scope: ptr(admissionregistrationv1.NamespacedScope)},
+					Resources: []string{"pods"}, Scope: Ptr(admissionregistrationv1.NamespacedScope)},
 			}},
 			// Pods start without credentials rather than not at all when
 			// Cotton Cloud is down.
-			FailurePolicy:           ptr(admissionregistrationv1.Ignore),
-			SideEffects:             ptr(admissionregistrationv1.SideEffectClassNone),
+			FailurePolicy:           Ptr(admissionregistrationv1.Ignore),
+			SideEffects:             Ptr(admissionregistrationv1.SideEffectClassNone),
 			AdmissionReviewVersions: []string{"v1"},
-			TimeoutSeconds:          ptr(int32(5)),
+			TimeoutSeconds:          Ptr(int32(5)),
 			NamespaceSelector: &metav1.LabelSelector{MatchExpressions: []metav1.LabelSelectorRequirement{{
 				Key: "kubernetes.io/metadata.name", Operator: metav1.LabelSelectorOpNotIn, Values: []string{"kube-system"}}}},
 		}},
 	}
-	return []any{cm, ds, webhook}, nil
+	return []any{cm, ds, webhook}
 }
 
 // PodIdentityWebhook serves POST /pod-identity/{cluster}: it adds the
@@ -164,7 +161,7 @@ func PodIdentityWebhook(st *store.Store, config func() *PodIdentityConfig) http.
 				if patch := podIdentityPatch(&pod, cfg); len(patch) > 0 {
 					b, _ := json.Marshal(patch)
 					resp.Patch = b
-					resp.PatchType = ptr(admissionv1.PatchTypeJSONPatch)
+					resp.PatchType = Ptr(admissionv1.PatchTypeJSONPatch)
 				}
 			}
 		}
@@ -195,7 +192,7 @@ func podIdentityPatch(pod *corev1.Pod, cfg *PodIdentityConfig) []patchOp {
 		{Name: "AWS_STS_REGIONAL_ENDPOINTS", Value: "regional"},
 		{Name: "AWS_DEFAULT_REGION", Value: cfg.Region},
 		{Name: "AWS_REGION", Value: cfg.Region},
-		{Name: "AWS_CONTAINER_CREDENTIALS_FULL_URI", Value: "http://" + PodIdentityAddress + "/v1/credentials"},
+		{Name: "AWS_CONTAINER_CREDENTIALS_FULL_URI", Value: "http://" + podIdentityAddress + "/v1/credentials"},
 		{Name: "AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE", Value: podIdentityTokenDir + "/" + podIdentityToken},
 		{Name: "AWS_ENDPOINT_URL", Value: cfg.APIURL},
 	}
@@ -211,7 +208,7 @@ func podIdentityPatch(pod *corev1.Pod, cfg *PodIdentityConfig) []patchOp {
 	}
 	ops = append(ops, patchOp{"add", "/spec/volumes/-", corev1.Volume{Name: podIdentityVolume, VolumeSource: corev1.VolumeSource{
 		Projected: &corev1.ProjectedVolumeSource{Sources: []corev1.VolumeProjection{{ServiceAccountToken: &corev1.ServiceAccountTokenProjection{
-			Audience: PodIdentityAudience, ExpirationSeconds: ptr(int64(86400)), Path: podIdentityToken}}}}}}})
+			Audience: PodIdentityAudience, ExpirationSeconds: Ptr(int64(86400)), Path: podIdentityToken}}}}}}})
 	for kind, containers := range map[string][]corev1.Container{"containers": pod.Spec.Containers, "initContainers": pod.Spec.InitContainers} {
 		for i, c := range containers {
 			base := fmt.Sprintf("/spec/%s/%d", kind, i)

@@ -9,7 +9,6 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/eks/types"
 
 	"github.com/jlvoiseux/cotton_cloud/internal/aws/eks"
-	"github.com/jlvoiseux/cotton_cloud/internal/model"
 )
 
 func TestPodIdentityAssociations(t *testing.T) {
@@ -90,9 +89,9 @@ func TestAccessEntries(t *testing.T) {
 	if len(entries.AccessEntries) != 1 {
 		t.Errorf("entries %v", entries.AccessEntries)
 	}
-	all, _ := f.c.ListAccessPolicies(ctx, &sdkeks.ListAccessPoliciesInput{})
-	if len(all.AccessPolicies) != len(model.EKSAccessPolicies) {
-		t.Errorf("access policies %d", len(all.AccessPolicies))
+	if _, err := f.c.AssociateAccessPolicy(ctx, &sdkeks.AssociateAccessPolicyInput{ClusterName: sdkaws.String("tools"), PrincipalArn: sdkaws.String(principal),
+		PolicyArn: sdkaws.String("arn:aws:iam::aws:policy/AdministratorAccess"), AccessScope: &types.AccessScope{Type: types.AccessScopeTypeCluster}}); code(err) != "InvalidParameterException" {
+		t.Errorf("IAM policy as an access policy: %v", err)
 	}
 	if _, err := f.c.DeleteAccessEntry(ctx, &sdkeks.DeleteAccessEntryInput{ClusterName: sdkaws.String("tools"), PrincipalArn: sdkaws.String(principal)}); err != nil {
 		t.Error(err)

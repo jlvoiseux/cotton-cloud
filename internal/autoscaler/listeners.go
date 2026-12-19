@@ -14,19 +14,28 @@ import (
 )
 
 // KindEndpoint records a cluster's listener port, so it stays the same
-// across restarts and the autoscaler's config with it.
+// across restarts and the autoscaler's config with it. Its status records
+// the port the cluster's autoscaler was last deployed with: a record with
+// no cluster autoscaled any more means a deployment to remove, even after
+// a restart.
 const KindEndpoint = "autoscaler-endpoint"
+
+// host is where the listeners listen: the Mac's loopback, which clusters
+// reach as host.k3d.internal.
+const host = "127.0.0.1"
 
 type endpointSpec struct {
 	Port int `json:"port"`
 }
 
-// Listeners runs one gRPC server per cluster on the Mac's loopback.
+type endpointStatus struct {
+	Applied int `json:"applied,omitempty"`
+}
+
+// Listeners runs one gRPC server per cluster.
 type Listeners struct {
 	Instance string
 	Store    *store.Store
-	// Host is the address to listen on (127.0.0.1).
-	Host string
 
 	mu      sync.Mutex
 	servers map[string]*running
@@ -52,10 +61,10 @@ func (l *Listeners) Ensure(cluster string) (int, error) {
 	if err == nil {
 		o.DecodeSpec(&spec)
 	}
-	lis, lerr := net.Listen("tcp", net.JoinHostPort(l.Host, strconv.Itoa(spec.Port)))
+	lis, lerr := net.Listen("tcp", net.JoinHostPort(host, strconv.Itoa(spec.Port)))
 	if lerr != nil && spec.Port != 0 {
 		slog.Warn("autoscaler port taken, picking another", "cluster", cluster, "port", spec.Port, "error", lerr)
-		lis, lerr = net.Listen("tcp", net.JoinHostPort(l.Host, "0"))
+		lis, lerr = net.Listen("tcp", net.JoinHostPort(host, "0"))
 	}
 	if lerr != nil {
 		return 0, fmt.Errorf("autoscaler listener: %w", lerr)
@@ -84,10 +93,31 @@ func (l *Listeners) Ensure(cluster string) (int, error) {
 	return port, nil
 }
 
-// Stop stops a cluster's server and forgets its port.
+// Applied returns the port the cluster's autoscaler was last deployed
+// with (0 for none yet), and false when the cluster has no endpoint.
+func (l *Listeners) Applied(cluster string) (int, bool) {
+	o, err := l.Store.Get(KindEndpoint, cluster)
+	if err != nil {
+		return 0, false
+	}
+	var st endpointStatus
+	o.DecodeStatus(&st)
+	return st.Applied, true
+}
+
+// SetApplied records the port the cluster's autoscaler was deployed with.
+func (l *Listeners) SetApplied(cluster string, port int) error {
+	return l.Store.UpdateStatus(KindEndpoint, cluster, store.StatusUpdate{Phase: store.PhaseActive, Status: endpointStatus{Applied: port}})
+}
+
+// Stop stops a cluster's server and forgets its endpoint.
 func (l *Listeners) Stop(cluster string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	l.stop(cluster)
+}
+
+func (l *Listeners) stop(cluster string) {
 	if r, ok := l.servers[cluster]; ok {
 		r.srv.Stop()
 		delete(l.servers, cluster)
@@ -97,12 +127,26 @@ func (l *Listeners) Stop(cluster string) {
 	}
 }
 
-// Serving reports whether a cluster is served.
-func (l *Listeners) Serving(cluster string) bool {
+// Prune stops serving, and forgets, every cluster live reports gone: its
+// listener and its endpoint, including endpoints left by an earlier run.
+func (l *Listeners) Prune(live func(cluster string) bool) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	_, ok := l.servers[cluster]
-	return ok
+	for c := range l.servers {
+		if !live(c) {
+			l.stop(c)
+		}
+	}
+	records, err := l.Store.List(KindEndpoint)
+	if err != nil {
+		slog.Warn("list autoscaler endpoints", "error", err)
+		return
+	}
+	for _, o := range records {
+		if !live(o.ID) {
+			l.stop(o.ID)
+		}
+	}
 }
 
 // Shutdown stops every server.

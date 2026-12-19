@@ -29,10 +29,8 @@ type EKSClusterSpec struct {
 	EndpointPublicAccess   bool     `json:"endpointPublicAccess"`
 	EndpointPrivateAccess  bool     `json:"endpointPrivateAccess"`
 	PublicAccessCIDRs      []string `json:"publicAccessCidrs"`
-	ServiceIPv4CIDR        string   `json:"serviceIpv4Cidr"`
 	AuthenticationMode     string   `json:"authenticationMode"`
 	BootstrapAdmin         bool     `json:"bootstrapClusterCreatorAdminPermissions"`
-	BootstrapAddons        bool     `json:"bootstrapSelfManagedAddons"`
 	LoggingTypes           []string `json:"loggingTypes"` // enabled control plane log types
 	UpgradeSupportType     string   `json:"upgradeSupportType"`
 	OIDCIssuer             string   `json:"oidcIssuer"`
@@ -294,6 +292,63 @@ func ParsePorts(v string) ([]FixedPort, error) {
 // port separately.
 const MaxNodePorts = 1000
 
+// ParseUDPPorts reads TagUDPPorts and TagUDPHostPort: nil without them.
+func ParseUDPPorts(tags map[string]string) (*NodePorts, error) {
+	rng, ok := tags[TagUDPPorts]
+	if !ok {
+		if _, ok := tags[TagUDPHostPort]; ok {
+			return nil, fmt.Errorf("tag %s needs %s", TagUDPHostPort, TagUDPPorts)
+		}
+		return nil, nil
+	}
+	bad := fmt.Errorf("tag %s: want a port range like 7000-7099, got %q", TagUDPPorts, rng)
+	lo, hi, ok := strings.Cut(rng, "-")
+	if !ok {
+		return nil, bad
+	}
+	start, err1 := strconv.Atoi(lo)
+	end, err2 := strconv.Atoi(hi)
+	if err1 != nil || err2 != nil || start < 1 || end > 65535 || end < start {
+		return nil, bad
+	}
+	p := &NodePorts{Start: start, Count: end - start + 1, HostStart: start}
+	if p.Count > MaxNodePorts {
+		return nil, fmt.Errorf("tag %s: at most %d ports", TagUDPPorts, MaxNodePorts)
+	}
+	if h, ok := tags[TagUDPHostPort]; ok {
+		if p.HostStart, err1 = strconv.Atoi(h); err1 != nil || p.HostStart < 1 {
+			return nil, fmt.Errorf("tag %s: want a port, got %q", TagUDPHostPort, h)
+		}
+	}
+	return p, nil
+}
+
+// NodegroupTags is what a node group's tags configure, read when the group
+// is created.
+type NodegroupTags struct {
+	UDP   *NodePorts
+	Ports []FixedPort
+}
+
+// ParseNodegroupTags reads and checks a node group's Cotton Cloud tags,
+// TagMemory included (the reconciler reads it through Scaled).
+func ParseNodegroupTags(tags map[string]string) (NodegroupTags, error) {
+	var out NodegroupTags
+	var err error
+	if out.UDP, err = ParseUDPPorts(tags); err != nil {
+		return out, err
+	}
+	if out.Ports, err = ParsePorts(tags[TagPorts]); err != nil {
+		return out, err
+	}
+	_, err = parseMemoryTag(tags)
+	return out, err
+}
+
+// SystemReserved is kept from a node's memory for k3s itself: allocatable
+// memory is the node's cap minus this.
+const SystemReserved = "256Mi"
+
 type EKSNodegroupStatus struct {
 	Nodes []string `json:"nodes"` // Kubernetes node names
 	// Labels and Taints are what the group last applied to its nodes, so
@@ -314,6 +369,17 @@ func NodegroupID(cluster, nodegroup string) string {
 // in a node group. Kubernetes node names are lowercase DNS labels.
 func K3dNodeName(instance, cluster, nodegroup string, i int) string {
 	return strings.ToLower(strings.ReplaceAll(fmt.Sprintf("%s-%s-%s-%d", instance, cluster, nodegroup, i), "_", "-"))
+}
+
+// NodeIndex is the index of the node group's node called name, or -1 when
+// name is not one of the group's.
+func NodeIndex(instance, cluster, nodegroup, name string) int {
+	prefix := strings.TrimSuffix(K3dNodeName(instance, cluster, nodegroup, 0), "0")
+	i, err := strconv.Atoi(strings.TrimPrefix(name, prefix))
+	if err != nil || i < 0 || K3dNodeName(instance, cluster, nodegroup, i) != name {
+		return -1
+	}
+	return i
 }
 
 // Kubernetes labels Cotton Cloud puts on every node of a group.
@@ -403,11 +469,4 @@ type EKSAccessPolicyRef struct {
 	ScopeType    string   `json:"scopeType"`
 	Namespaces   []string `json:"namespaces,omitempty"`
 	AssociatedAt float64  `json:"associatedAt"`
-}
-
-// EKSAccessPolicies are the access policies EKS offers.
-var EKSAccessPolicies = []string{
-	"AmazonEKSAdminPolicy", "AmazonEKSClusterAdminPolicy", "AmazonEKSEditPolicy", "AmazonEKSViewPolicy",
-	"AmazonEKSAdminViewPolicy", "AmazonEKSAutoNodePolicy", "AmazonEKSBlockStoragePolicy",
-	"AmazonEKSComputePolicy", "AmazonEKSLoadBalancingPolicy", "AmazonEKSNetworkingPolicy",
 }

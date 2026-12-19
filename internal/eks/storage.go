@@ -19,9 +19,9 @@ import (
 // have no node affinity: a pod rescheduled to another node, after its node
 // was deleted or its group scaled to zero, finds its data.
 const (
-	EBSProvisioner         = "ebs.csi.aws.com"
-	ImageLocalPath         = "rancher/local-path-provisioner:v0.0.31"
-	ImageHelper            = "busybox:1.37"
+	ebsProvisioner         = "ebs.csi.aws.com"
+	imageLocalPath         = "rancher/local-path-provisioner:v0.0.31"
+	imageHelper            = "busybox:1.37"
 	ebsNamespace           = "kube-system"
 	ebsName                = "ebs-csi-controller"
 	ebsConfigMap           = "ebs-csi-config"
@@ -50,7 +50,7 @@ spec:
     - operator: Exists
   containers:
     - name: helper-pod
-      image: ` + ImageHelper + `
+      image: ` + imageHelper + `
       imagePullPolicy: IfNotPresent
 `
 
@@ -66,30 +66,30 @@ func ebsObjects() []any {
 	}
 	cfg, _ := json.MarshalIndent(map[string]any{"nodePathMap": []any{}, "storageClassConfigs": configs}, "", "  ")
 	objs := []any{
-		&corev1.ServiceAccount{TypeMeta: typeMeta("v1", "ServiceAccount"), ObjectMeta: meta(ebsServiceAccount)},
-		&rbacv1.ClusterRole{TypeMeta: typeMeta("rbac.authorization.k8s.io/v1", "ClusterRole"), ObjectMeta: clusterMeta("cotton-ebs-csi"),
+		&corev1.ServiceAccount{TypeMeta: TypeMeta("v1", "ServiceAccount"), ObjectMeta: meta(ebsServiceAccount)},
+		&rbacv1.ClusterRole{TypeMeta: TypeMeta("rbac.authorization.k8s.io/v1", "ClusterRole"), ObjectMeta: clusterMeta("cotton-ebs-csi"),
 			Rules: []rbacv1.PolicyRule{
 				{APIGroups: []string{""}, Resources: []string{"nodes", "persistentvolumeclaims", "configmaps", "pods", "pods/log"}, Verbs: []string{"get", "list", "watch"}},
 				{APIGroups: []string{""}, Resources: []string{"persistentvolumes"}, Verbs: []string{"get", "list", "watch", "create", "patch", "update", "delete"}},
 				{APIGroups: []string{""}, Resources: []string{"events"}, Verbs: []string{"create", "patch"}},
 				{APIGroups: []string{"storage.k8s.io"}, Resources: []string{"storageclasses"}, Verbs: []string{"get", "list", "watch"}},
 			}},
-		&rbacv1.ClusterRoleBinding{TypeMeta: typeMeta("rbac.authorization.k8s.io/v1", "ClusterRoleBinding"), ObjectMeta: clusterMeta("cotton-ebs-csi"),
+		&rbacv1.ClusterRoleBinding{TypeMeta: TypeMeta("rbac.authorization.k8s.io/v1", "ClusterRoleBinding"), ObjectMeta: clusterMeta("cotton-ebs-csi"),
 			RoleRef:  rbacv1.RoleRef{APIGroup: "rbac.authorization.k8s.io", Kind: "ClusterRole", Name: "cotton-ebs-csi"},
 			Subjects: []rbacv1.Subject{{Kind: "ServiceAccount", Name: ebsServiceAccount, Namespace: ebsNamespace}}},
-		&rbacv1.Role{TypeMeta: typeMeta("rbac.authorization.k8s.io/v1", "Role"), ObjectMeta: meta("cotton-ebs-csi"),
+		&rbacv1.Role{TypeMeta: TypeMeta("rbac.authorization.k8s.io/v1", "Role"), ObjectMeta: meta("cotton-ebs-csi"),
 			Rules: []rbacv1.PolicyRule{{APIGroups: []string{""}, Resources: []string{"pods"}, Verbs: []string{"get", "list", "watch", "create", "patch", "update", "delete"}}}},
-		&rbacv1.RoleBinding{TypeMeta: typeMeta("rbac.authorization.k8s.io/v1", "RoleBinding"), ObjectMeta: meta("cotton-ebs-csi"),
+		&rbacv1.RoleBinding{TypeMeta: TypeMeta("rbac.authorization.k8s.io/v1", "RoleBinding"), ObjectMeta: meta("cotton-ebs-csi"),
 			RoleRef:  rbacv1.RoleRef{APIGroup: "rbac.authorization.k8s.io", Kind: "Role", Name: "cotton-ebs-csi"},
 			Subjects: []rbacv1.Subject{{Kind: "ServiceAccount", Name: ebsServiceAccount, Namespace: ebsNamespace}}},
-		&corev1.ConfigMap{TypeMeta: typeMeta("v1", "ConfigMap"), ObjectMeta: meta(ebsConfigMap), Data: map[string]string{
+		&corev1.ConfigMap{TypeMeta: TypeMeta("v1", "ConfigMap"), ObjectMeta: meta(ebsConfigMap), Data: map[string]string{
 			"config.json":    string(cfg),
 			"setup":          "#!/bin/sh\nset -eu\nmkdir -m 0777 -p \"$VOL_DIR\"\n",
 			"teardown":       "#!/bin/sh\nset -eu\nrm -rf \"$VOL_DIR\"\n",
 			"helperPod.yaml": helperPod,
 		}},
-		&appsv1.Deployment{TypeMeta: typeMeta("apps/v1", "Deployment"), ObjectMeta: meta(ebsName), Spec: appsv1.DeploymentSpec{
-			Replicas: ptr(int32(1)),
+		&appsv1.Deployment{TypeMeta: TypeMeta("apps/v1", "Deployment"), ObjectMeta: meta(ebsName), Spec: appsv1.DeploymentSpec{
+			Replicas: Ptr(int32(1)),
 			Selector: &metav1.LabelSelector{MatchLabels: map[string]string{"app": ebsName}},
 			Template: corev1.PodTemplateSpec{
 				ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{"app": ebsName}},
@@ -99,11 +99,11 @@ func ebsObjects() []any {
 					Tolerations:        tolerateAll,
 					Containers: []corev1.Container{{
 						Name:  "provisioner",
-						Image: ImageLocalPath,
+						Image: imageLocalPath,
 						Command: []string{"local-path-provisioner", "start", "--config", "/etc/config/config.json",
-							"--provisioner-name", EBSProvisioner, "--namespace", ebsNamespace,
+							"--provisioner-name", ebsProvisioner, "--namespace", ebsNamespace,
 							"--configmap-name", ebsConfigMap, "--service-account-name", ebsServiceAccount,
-							"--helper-image", ImageHelper},
+							"--helper-image", imageHelper},
 						Env: []corev1.EnvVar{
 							{Name: "POD_NAMESPACE", Value: ebsNamespace},
 							{Name: "CONFIG_MOUNT_PATH", Value: "/etc/config/"},
@@ -121,10 +121,10 @@ func ebsObjects() []any {
 		}},
 	}
 	for i, c := range storageClasses {
-		sc := &storagev1.StorageClass{TypeMeta: typeMeta("storage.k8s.io/v1", "StorageClass"), ObjectMeta: clusterMeta(c.Name),
-			Provisioner:       EBSProvisioner,
-			ReclaimPolicy:     ptr(c.Reclaim),
-			VolumeBindingMode: ptr(storagev1.VolumeBindingWaitForFirstConsumer),
+		sc := &storagev1.StorageClass{TypeMeta: TypeMeta("storage.k8s.io/v1", "StorageClass"), ObjectMeta: clusterMeta(c.Name),
+			Provisioner:       ebsProvisioner,
+			ReclaimPolicy:     Ptr(c.Reclaim),
+			VolumeBindingMode: Ptr(storagev1.VolumeBindingWaitForFirstConsumer),
 		}
 		if i == 0 {
 			sc.Annotations = map[string]string{defaultClassAnnotation: "true"}

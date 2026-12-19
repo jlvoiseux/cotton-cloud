@@ -3,17 +3,16 @@ package eks
 import (
 	"context"
 	"fmt"
-	"github.com/jlvoiseux/cotton_cloud/internal/environments"
 	"log/slog"
 	"slices"
 	"strconv"
-	"strings"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
 
+	"github.com/jlvoiseux/cotton_cloud/internal/environments"
 	"github.com/jlvoiseux/cotton_cloud/internal/model"
 	"github.com/jlvoiseux/cotton_cloud/internal/reconcile"
 	"github.com/jlvoiseux/cotton_cloud/internal/runtime"
@@ -38,10 +37,6 @@ type NodegroupReconciler struct {
 	MaxCPUs func() float64
 }
 
-// SystemReserved is kept from a node's memory for k3s itself: allocatable
-// memory is the node's cap minus this.
-const SystemReserved = "256Mi"
-
 var _ reconcile.Reconciler = (*NodegroupReconciler)(nil)
 
 func (r *NodegroupReconciler) Reconcile(ctx context.Context, o *store.Object) (reconcile.Outcome, error) {
@@ -62,6 +57,9 @@ func (r *NodegroupReconciler) Reconcile(ctx context.Context, o *store.Object) (r
 	if cluster.Phase != store.PhaseActive || cluster.Deleting {
 		return reconcile.Outcome{Phase: store.PhasePending, RequeueAfter: reconcile.DefaultPoll}, nil
 	}
+	if len(spec.InstanceTypes) == 0 {
+		return reconcile.Outcome{}, fmt.Errorf("node group %s has no instance type", o.ID)
+	}
 	k3dCluster := model.K3dClusterName(r.Instance, spec.Cluster)
 	image, err := r.image(ctx, spec)
 	if err != nil {
@@ -81,12 +79,11 @@ func (r *NodegroupReconciler) Reconcile(ctx context.Context, o *store.Object) (r
 	}
 
 	// A node's index, in its name, fixes its host ports.
-	prefix := strings.TrimSuffix(model.K3dNodeName(r.Instance, spec.Cluster, spec.Name, 0), "0")
 	indices := spec.NodeIndices()
 	existing := map[int]runtime.NodeInfo{}
 	for _, n := range nodes {
-		i, err := strconv.Atoi(strings.TrimPrefix(n.Name, prefix))
-		if err != nil || !strings.HasPrefix(n.Name, prefix) || !slices.Contains(indices, i) {
+		i := model.NodeIndex(r.Instance, spec.Cluster, spec.Name, n.Name)
+		if !slices.Contains(indices, i) {
 			if err := r.removeNode(ctx, kube, n.Name); err != nil {
 				return reconcile.Outcome{}, err
 			}
@@ -157,13 +154,9 @@ func (r *NodegroupReconciler) image(ctx context.Context, spec model.EKSNodegroup
 }
 
 // size is a node's memory and CPU cap: its first instance type's, scaled,
-// unless the group's tags set them.
+// unless the group's memory tag sets it.
 func (r *NodegroupReconciler) size(spec model.EKSNodegroupSpec, tags map[string]string) (model.Resources, error) {
-	it := "t3.medium"
-	if len(spec.InstanceTypes) > 0 {
-		it = spec.InstanceTypes[0]
-	}
-	aws, err := model.InstanceType(it)
+	aws, err := model.InstanceType(spec.InstanceTypes[0])
 	if err != nil {
 		return model.Resources{}, err
 	}
@@ -177,11 +170,9 @@ func (r *NodegroupReconciler) size(spec model.EKSNodegroupSpec, tags map[string]
 // kubeLabels are the labels every node of the group carries.
 func kubeLabels(spec model.EKSNodegroupSpec) map[string]string {
 	l := map[string]string{
-		model.KubeLabelNodegroup:    spec.Name,
-		model.KubeLabelCapacityType: spec.CapacityType,
-	}
-	if len(spec.InstanceTypes) > 0 {
-		l["node.kubernetes.io/instance-type"] = spec.InstanceTypes[0]
+		model.KubeLabelNodegroup:           spec.Name,
+		model.KubeLabelCapacityType:        spec.CapacityType,
+		"node.kubernetes.io/instance-type": spec.InstanceTypes[0],
 	}
 	for k, v := range spec.Labels {
 		l[k] = v
@@ -278,7 +269,7 @@ func (r *NodegroupReconciler) nodeSpec(id string, spec model.EKSNodegroupSpec, i
 		Volumes:    model.NodeVolumes(r.Instance, spec.Cluster, r.VolumesDir),
 		// k3d gives the node a /proc/meminfo of its cap, so the kubelet's
 		// capacity is the cap; keep some of it for k3s itself.
-		KubeletArgs: []string{"system-reserved=memory=" + SystemReserved},
+		KubeletArgs: []string{"system-reserved=memory=" + model.SystemReserved},
 	}
 	if p := spec.UDP; p != nil {
 		host := p.HostStart + i*p.Count

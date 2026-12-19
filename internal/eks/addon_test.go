@@ -119,7 +119,7 @@ func TestEBSAddon(t *testing.T) {
 	got := map[string]string{}
 	for _, c := range classes.Items {
 		got[c.Name] = string(*c.ReclaimPolicy)
-		if c.Provisioner != EBSProvisioner {
+		if c.Provisioner != ebsProvisioner {
 			t.Errorf("%s provisioner %s", c.Name, c.Provisioner)
 		}
 	}
@@ -141,5 +141,32 @@ func TestEBSAddon(t *testing.T) {
 	}
 	if classes, _ := kube.StorageV1().StorageClasses().List(ctx, metav1.ListOptions{}); len(classes.Items) != 0 {
 		t.Errorf("classes left: %d", len(classes.Items))
+	}
+}
+
+func TestAddonFinalizeWaitsForItsCluster(t *testing.T) {
+	st, fc, r := addonFixture(t, model.AddonObservability)
+	ctx := context.Background()
+	id := "dev/" + model.AddonObservability
+	fc.Create(ctx, runtime.ClusterSpec{Name: "t-dev"})
+	st.UpdateStatus(model.KindEKSCluster, "dev", store.StatusUpdate{Phase: store.PhaseActive})
+	if _, err := r.Reconcile(ctx, addonObj(t, st, id)); err != nil {
+		t.Fatal(err)
+	}
+	kube := fc.Cluster("t-dev").Kube
+
+	// A stopped cluster keeps the add-on's objects: retry.
+	fc.Stop(ctx, "t-dev")
+	if err := r.Finalize(ctx, addonObj(t, st, id)); err == nil {
+		t.Fatal("finalized while the cluster is stopped")
+	}
+	// Removing needs the objects' names only, even with the stack off.
+	fc.Start(ctx, "t-dev")
+	r.Observability = false
+	if err := r.Finalize(ctx, addonObj(t, st, id)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := kube.CoreV1().Namespaces().Get(ctx, observability.AddonNamespace, metav1.GetOptions{}); err == nil {
+		t.Error("namespace survived")
 	}
 }
