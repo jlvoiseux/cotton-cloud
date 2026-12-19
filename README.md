@@ -80,33 +80,26 @@ objects downloaded. Resources tagged as managed by OpenTofu are badged.
 
 ## Security
 
-Cotton Cloud is a development tool for one machine, and is safe only on these terms:
+Cotton Cloud is for one developer on one Mac. It has no authentication and does not
+enforce IAM: any request is accepted, with any credentials.
 
-- Every port it opens (the API, S3, the registry, the console, Grafana, DNS, admission
-  webhooks, the autoscaler's gRPC, the Kubernetes APIs and the ports node groups
-  publish) listens on 127.0.0.1, and `-listen` refuses anything else. Do not forward
-  or proxy them to a network: there is no authentication, any credentials are
-  accepted, and IAM is not enforced.
-- 127.0.0.1 keeps other machines out, not containers. Docker Desktop forwards
-  `host.docker.internal` to the Mac's loopback, and the clusters' pods need the API, so
-  **every container on the Mac can use every service above**, the AWS API and the
-  console included: create and delete resources, read S3 objects, change database
-  passwords. Only run images and workloads you would trust with your Cotton Cloud
-  data. The endpoints only the `cotton` CLI uses (backups and their dumps,
-  environments, the budget) also need the operator token that `cotton serve` writes
-  to `token` in the data directory.
-- Web pages cannot drive it: the console and the API refuse cross-site writes and
-  foreign `Host` headers.
-- Database passwords, SSM parameters and Tofu state are stored in plain text in the
-  data directory and in Docker volumes. The data directory, the state database,
-  snapshots and backups are readable by your user only. Use test credentials, never
-  real secrets.
-- `cotton resolver | sudo sh` writes one `/etc/resolver` file per private hosted zone.
-  It skips zones under real top-level domains (`com`, `dev`, `io`...), `.local` and
-  `.localhost`, so a zone cannot take over real names on the Mac. Name zones under a
-  private domain such as `.internal`. `cotton resolver remove | sudo sh` removes the
-  files again.
-- A shell where `cotton env` was not evaluated talks to real AWS with your real
+- **Network.** Every port (the API, S3, the registry, the console, Grafana, DNS, the
+  webhooks, the autoscaler, the Kubernetes APIs and node group ports) listens on
+  127.0.0.1, and `-listen` refuses other addresses. Never forward or proxy them.
+- **Containers.** Docker Desktop forwards `host.docker.internal` to the Mac's loopback,
+  so every container on the Mac can use all of the above: create or delete resources,
+  read buckets, reset database passwords. Run only images you trust with that. The
+  endpoints only the CLI uses (backups, environments, the budget) also need the token
+  in the data directory, and `cotton.cloud/seed` reads files from the seed directory
+  only.
+- **Browsers.** The API, S3 and the console refuse cross-site writes and unknown `Host`
+  headers, so a web page cannot drive them.
+- **Secrets.** Database passwords, SSM parameters and Tofu state are kept in plain text
+  in `~/.cotton` (readable by you only) and in Docker volumes. Use test credentials.
+- **DNS.** `cotton resolver | sudo sh` writes `/etc/resolver` files only for zones under
+  private top-level domains such as `.internal`; `cotton resolver remove | sudo sh`
+  removes them.
+- **Real AWS.** A shell where `cotton env` was not evaluated talks to AWS with your own
   credentials. Check `echo $AWS_ENDPOINT_URL` before applying.
 
 ## Tests
