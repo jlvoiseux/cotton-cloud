@@ -10,6 +10,7 @@ package ec2
 import (
 	"context"
 	"encoding/xml"
+	"maps"
 	"slices"
 	"sort"
 	"strings"
@@ -122,7 +123,75 @@ type boolValue struct {
 func ok() any { return nil }
 
 func notFound(code, id string) error {
-	return &aws.Error{Code: code, Message: "The " + strings.Split(code, ".")[0] + " '" + id + "' does not exist", Status: 400}
+	return clientError(code, "The "+strings.Split(code, ".")[0]+" '"+id+"' does not exist")
+}
+
+// --- describing ---
+
+// described is one resource a Describe call may return: its item, and the
+// fields and tags its filters match.
+type described[T any] struct {
+	item   T
+	fields map[string][]string
+	tags   map[string]string
+}
+
+// byID is an id list of a Describe call: the ids asked for, the field
+// holding a resource's id, and the error for an id that does not exist
+// (nil when that is not an error).
+type byID struct {
+	ids     []string
+	field   string
+	missing func(id string) error
+}
+
+// notFoundIDs is a byID whose missing ids are code's NotFound.
+func notFoundIDs(ids []string, field, code string) byID {
+	return byID{ids, field, func(id string) error { return notFound(code, id) }}
+}
+
+// describe selects the resources named by every id list and matching every
+// filter. As on AWS, an id asked for that does not exist is an error; one
+// that exists but does not match the filters is not.
+func describe[T any](p aws.Params, all []described[T], lists ...byID) ([]T, error) {
+	filters := p.Filters()
+	exists := map[string]bool{}
+	var out []T
+	for _, d := range all {
+		selected := true
+		for _, l := range lists {
+			if len(l.ids) == 0 {
+				continue
+			}
+			id := ""
+			if v := d.fields[l.field]; len(v) > 0 {
+				id = v[0]
+			}
+			if !slices.Contains(l.ids, id) {
+				selected = false
+				continue
+			}
+			exists[l.field+" "+id] = true
+		}
+		if !selected {
+			continue
+		}
+		match, err := aws.Match(filters, d.fields, d.tags)
+		if err != nil {
+			return nil, err
+		}
+		if match {
+			out = append(out, d.item)
+		}
+	}
+	for _, l := range lists {
+		for _, id := range l.ids {
+			if l.missing != nil && !exists[l.field+" "+id] {
+				return nil, l.missing(id)
+			}
+		}
+	}
+	return out, nil
 }
 
 // --- tags ---
@@ -135,15 +204,15 @@ func kindOfID(id string) string {
 	case strings.HasPrefix(id, "subnet-"):
 		return model.KindSubnet
 	case strings.HasPrefix(id, "sg-"):
-		return KindSecurityGroup
+		return kindSecurityGroup
 	case strings.HasPrefix(id, "igw-"):
-		return KindInternetGateway
+		return kindInternetGateway
 	case strings.HasPrefix(id, "nat-"):
-		return KindNATGateway
+		return kindNATGateway
 	case strings.HasPrefix(id, "eipalloc-"):
-		return KindAddress
+		return kindAddress
 	case strings.HasPrefix(id, "rtb-"):
-		return KindRouteTable
+		return kindRouteTable
 	case strings.HasPrefix(id, "sgr-"):
 		return kindRule
 	case strings.HasPrefix(id, "pcx-"):
@@ -157,34 +226,7 @@ const kindRule = "sgr"
 
 func (s *service) createTags(ctx context.Context, p aws.Params) (any, error) {
 	add := p.Tags("Tag")
-	for _, id := range p.Strings("ResourceId") {
-		kind := kindOfID(id)
-		if kind == "" {
-			return nil, &apierr.NotImplementedError{Service: "ec2", Operation: "CreateTags on " + id}
-		}
-		if kind == kindRule {
-			if err := s.setRuleTags(id, func(tags map[string]string) {
-				for k, v := range add {
-					tags[k] = v
-				}
-			}); err != nil {
-				return nil, err
-			}
-			continue
-		}
-		o, err := s.store.Get(kind, id)
-		if err != nil {
-			return nil, notFound("InvalidID", id)
-		}
-		tags := o.Tags
-		for k, v := range add {
-			tags[k] = v
-		}
-		if err := s.store.SetTags(kind, id, tags); err != nil {
-			return nil, err
-		}
-	}
-	return ok(), nil
+	return s.changeTags(p, "CreateTags", func(tags map[string]string) { maps.Copy(tags, add) })
 }
 
 func (s *service) deleteTags(ctx context.Context, p aws.Params) (any, error) {
@@ -192,21 +234,25 @@ func (s *service) deleteTags(ctx context.Context, p aws.Params) (any, error) {
 	for _, t := range p.List("Tag") {
 		remove = append(remove, tagItem{Key: t.String("Key"), Value: t.String("Value")})
 	}
+	return s.changeTags(p, "DeleteTags", func(tags map[string]string) {
+		for _, t := range remove {
+			// A value, when given, must match for the tag to go.
+			if v, ok := tags[t.Key]; ok && (t.Value == "" || t.Value == v) {
+				delete(tags, t.Key)
+			}
+		}
+	})
+}
+
+// changeTags applies change to the tags of every ResourceId.
+func (s *service) changeTags(p aws.Params, action string, change func(map[string]string)) (any, error) {
 	for _, id := range p.Strings("ResourceId") {
 		kind := kindOfID(id)
 		if kind == "" {
-			return nil, &apierr.NotImplementedError{Service: "ec2", Operation: "DeleteTags on " + id}
-		}
-		drop := func(tags map[string]string) {
-			for _, t := range remove {
-				// A value, when given, must match for the tag to go.
-				if v, ok := tags[t.Key]; ok && (t.Value == "" || t.Value == v) {
-					delete(tags, t.Key)
-				}
-			}
+			return nil, &apierr.NotImplementedError{Service: "ec2", Operation: action + " on " + id}
 		}
 		if kind == kindRule {
-			if err := s.setRuleTags(id, drop); err != nil {
+			if err := s.setRuleTags(id, change); err != nil {
 				return nil, err
 			}
 			continue
@@ -216,7 +262,10 @@ func (s *service) deleteTags(ctx context.Context, p aws.Params) (any, error) {
 			return nil, notFound("InvalidID", id)
 		}
 		tags := o.Tags
-		drop(tags)
+		if tags == nil {
+			tags = map[string]string{}
+		}
+		change(tags)
 		if err := s.store.SetTags(kind, id, tags); err != nil {
 			return nil, err
 		}
@@ -263,7 +312,7 @@ func (s *service) zones() []azItem {
 // zoneIDPrefix abbreviates a region as zone ids do: us-east-1 -> use1.
 func zoneIDPrefix(region string) string {
 	parts := strings.Split(region, "-")
-	if len(parts) != 3 {
+	if len(parts) != 3 || parts[1] == "" {
 		return region
 	}
 	return parts[0] + parts[1][:1] + parts[2]
@@ -279,17 +328,9 @@ func (s *service) zoneID(name string) string {
 }
 
 func (s *service) describeAvailabilityZones(ctx context.Context, p aws.Params) (any, error) {
-	names := p.Strings("ZoneName")
-	ids := p.Strings("ZoneId")
-	res := &azSet{}
+	var all []described[azItem]
 	for _, z := range s.zones() {
-		if len(names) > 0 && !slices.Contains(names, z.ZoneName) {
-			continue
-		}
-		if len(ids) > 0 && !slices.Contains(ids, z.ZoneID) {
-			continue
-		}
-		match, err := aws.Match(p.Filters(), map[string][]string{
+		all = append(all, described[azItem]{item: z, fields: map[string][]string{
 			"zone-name":     {z.ZoneName},
 			"zone-id":       {z.ZoneID},
 			"state":         {z.ZoneState},
@@ -297,15 +338,10 @@ func (s *service) describeAvailabilityZones(ctx context.Context, p aws.Params) (
 			"zone-type":     {z.ZoneType},
 			"opt-in-status": {z.OptInStatus},
 			"group-name":    {z.GroupName},
-		}, nil)
-		if err != nil {
-			return nil, err
-		}
-		if match {
-			res.Items = append(res.Items, z)
-		}
+		}})
 	}
-	return res, nil
+	items, err := describe(p, all, byID{ids: p.Strings("ZoneName"), field: "zone-name"}, byID{ids: p.Strings("ZoneId"), field: "zone-id"})
+	return &azSet{Items: items}, err
 }
 
 // --- network interfaces ---

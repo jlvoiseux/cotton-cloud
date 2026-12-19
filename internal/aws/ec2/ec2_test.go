@@ -128,6 +128,11 @@ func TestVPCLifecycle(t *testing.T) {
 	if _, err := c.DescribeVpcs(ctx, &sdkec2.DescribeVpcsInput{VpcIds: []string{vpcID}}); code(err) != "InvalidVpcID.NotFound" {
 		t.Errorf("DescribeVpcs after delete: %v", err)
 	}
+	// An id asked for that does not exist is NotFound, filters or not.
+	if _, err := c.DescribeVpcs(ctx, &sdkec2.DescribeVpcsInput{VpcIds: []string{vpcID},
+		Filters: []types.Filter{{Name: sdkaws.String("state"), Values: []string{"available"}}}}); code(err) != "InvalidVpcID.NotFound" {
+		t.Errorf("DescribeVpcs with filters after delete: %v", err)
+	}
 }
 
 func TestTagsAndZones(t *testing.T) {

@@ -89,7 +89,7 @@ func (s *service) tables() ([]table, error) {
 		out = append(out, table{id: mainTableID(vpc.ID), spec: rtSpec{VPCID: vpc.ID}, tags: map[string]string{},
 			mainAssoc: "rtbassoc-" + suffix(vpc.ID)})
 	}
-	objs, err := s.store.List(KindRouteTable)
+	objs, err := s.store.List(kindRouteTable)
 	if err != nil {
 		return nil, err
 	}
@@ -125,17 +125,17 @@ func (s *service) recordTable(id string) (table, error) {
 	return t, nil
 }
 
-func (s *service) saveTable(t table) error { return s.updateRecord(KindRouteTable, t.id, t.spec) }
+func (s *service) saveTable(t table) error { return s.updateRecord(kindRouteTable, t.id, t.spec) }
 
 // routeState is blackhole once the target is gone, as on AWS.
 func (s *service) routeState(r rtRoute) string {
 	switch {
 	case r.GatewayID != "":
-		if _, err := s.store.Get(KindInternetGateway, r.GatewayID); err != nil {
+		if _, err := s.store.Get(kindInternetGateway, r.GatewayID); err != nil {
 			return "blackhole"
 		}
 	case r.NATGatewayID != "":
-		if _, err := s.store.Get(KindNATGateway, r.NATGatewayID); err != nil {
+		if _, err := s.store.Get(kindNATGateway, r.NATGatewayID); err != nil {
 			return "blackhole"
 		}
 	}
@@ -184,7 +184,7 @@ func (s *service) createRouteTable(ctx context.Context, p aws.Params) (any, erro
 	if _, err := s.liveVPC(vpcID); err != nil {
 		return nil, err
 	}
-	o, err := s.createRecord(KindRouteTable, aws.NewID("rtb"), vpcID, rtSpec{VPCID: vpcID}, p.EC2TagSpecifications("route-table"))
+	o, err := s.createRecord(kindRouteTable, aws.NewID("rtb"), vpcID, rtSpec{VPCID: vpcID}, p.EC2TagSpecifications("route-table"))
 	if err != nil {
 		return nil, err
 	}
@@ -197,17 +197,12 @@ type describeRouteTablesResult struct {
 }
 
 func (s *service) describeRouteTables(ctx context.Context, p aws.Params) (any, error) {
-	ids := p.Strings("RouteTableId")
-	all, err := s.tables()
+	tables, err := s.tables()
 	if err != nil {
 		return nil, err
 	}
-	res := &describeRouteTablesResult{}
-	found := map[string]bool{}
-	for _, t := range all {
-		if len(ids) > 0 && !slices.Contains(ids, t.id) {
-			continue
-		}
+	var all []described[routeTableItem]
+	for _, t := range tables {
 		item := s.tableItem(t)
 		fields := map[string][]string{
 			"route-table-id":                         {t.id},
@@ -250,21 +245,10 @@ func (s *service) describeRouteTables(ctx context.Context, p aws.Params) (any, e
 			add("route.state", r.State)
 			add("route.origin", r.Origin)
 		}
-		match, err := aws.Match(p.Filters(), fields, t.tags)
-		if err != nil {
-			return nil, err
-		}
-		if match {
-			res.Items = append(res.Items, item)
-			found[t.id] = true
-		}
+		all = append(all, described[routeTableItem]{item: item, fields: fields, tags: t.tags})
 	}
-	for _, id := range ids {
-		if !found[id] {
-			return nil, notFound("InvalidRouteTableID.NotFound", id)
-		}
-	}
-	return res, nil
+	items, err := describe(p, all, notFoundIDs(p.Strings("RouteTableId"), "route-table-id", "InvalidRouteTableID.NotFound"))
+	return &describeRouteTablesResult{Items: items}, err
 }
 
 func (s *service) deleteRouteTable(ctx context.Context, p aws.Params) (any, error) {
@@ -279,7 +263,7 @@ func (s *service) deleteRouteTable(ctx context.Context, p aws.Params) (any, erro
 	if t.mainAssoc != "" || len(t.spec.Associations) > 0 || !t.record {
 		return nil, dependency("The routeTable '" + id + "' has dependencies and cannot be deleted.")
 	}
-	return ok(), s.store.Remove(KindRouteTable, id)
+	return ok(), s.store.Remove(kindRouteTable, id)
 }
 
 // routeTarget reads and checks a route's destination and target.
@@ -321,7 +305,7 @@ func (s *service) routeTarget(p aws.Params, t table) (rtRoute, error) {
 			return r, clientError("InvalidParameterValue", "route table "+t.id+" and network gateway "+r.GatewayID+" belong to different networks")
 		}
 	case r.NATGatewayID != "":
-		if _, err := s.store.Get(KindNATGateway, r.NATGatewayID); err != nil {
+		if _, err := s.store.Get(kindNATGateway, r.NATGatewayID); err != nil {
 			return r, clientError("InvalidNatGatewayID.NotFound", "The natGateway ID '"+r.NATGatewayID+"' does not exist")
 		}
 	case r.PeeringID != "":
@@ -521,7 +505,7 @@ func (s *service) replaceRouteTableAssociation(ctx context.Context, p aws.Params
 // dropSubnetAssociations removes a deleted subnet's associations, as AWS
 // does.
 func (s *service) dropSubnetAssociations(subnetID string) error {
-	objs, err := s.store.List(KindRouteTable)
+	objs, err := s.store.List(kindRouteTable)
 	if err != nil {
 		return err
 	}
@@ -531,7 +515,7 @@ func (s *service) dropSubnetAssociations(subnetID string) error {
 		n := len(spec.Associations)
 		spec.Associations = slices.DeleteFunc(spec.Associations, func(a rtAssoc) bool { return a.SubnetID == subnetID })
 		if len(spec.Associations) != n {
-			if err := s.updateRecord(KindRouteTable, o.ID, spec); err != nil {
+			if err := s.updateRecord(kindRouteTable, o.ID, spec); err != nil {
 				return err
 			}
 		}

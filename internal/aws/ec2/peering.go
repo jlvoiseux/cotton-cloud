@@ -3,7 +3,6 @@ package ec2
 import (
 	"context"
 	"encoding/xml"
-	"slices"
 
 	"github.com/jlvoiseux/cotton_cloud/internal/aws"
 	"github.com/jlvoiseux/cotton_cloud/internal/model"
@@ -185,19 +184,14 @@ func (s *service) deleteVpcPeeringConnection(ctx context.Context, p aws.Params) 
 }
 
 func (s *service) describeVpcPeeringConnections(ctx context.Context, p aws.Params) (any, error) {
-	ids := p.Strings("VpcPeeringConnectionId")
 	objs, err := s.store.List(model.KindVPCPeering)
 	if err != nil {
 		return nil, err
 	}
-	res := &describePeeringsResult{}
-	found := map[string]bool{}
+	var all []described[peeringItem]
 	for _, o := range objs {
-		if len(ids) > 0 && !slices.Contains(ids, o.ID) {
-			continue
-		}
 		item := s.peeringItem(o)
-		match, err := aws.Match(p.Filters(), map[string][]string{
+		all = append(all, described[peeringItem]{item: item, tags: o.Tags, fields: map[string][]string{
 			"vpc-peering-connection-id":     {o.ID},
 			"status-code":                   {item.Status.Code},
 			"requester-vpc-info.vpc-id":     {item.RequesterVpcInfo.VpcID},
@@ -206,21 +200,10 @@ func (s *service) describeVpcPeeringConnections(ctx context.Context, p aws.Param
 			"accepter-vpc-info.vpc-id":      {item.AccepterVpcInfo.VpcID},
 			"accepter-vpc-info.owner-id":    {item.AccepterVpcInfo.OwnerID},
 			"accepter-vpc-info.cidr-block":  {item.AccepterVpcInfo.CidrBlock},
-		}, o.Tags)
-		if err != nil {
-			return nil, err
-		}
-		if match {
-			res.Items = append(res.Items, item)
-			found[o.ID] = true
-		}
+		}})
 	}
-	for _, id := range ids {
-		if !found[id] && len(p.Filters()) == 0 {
-			return nil, notFound("InvalidVpcPeeringConnectionID.NotFound", id)
-		}
-	}
-	return res, nil
+	items, err := describe(p, all, notFoundIDs(p.Strings("VpcPeeringConnectionId"), "vpc-peering-connection-id", "InvalidVpcPeeringConnectionID.NotFound"))
+	return &describePeeringsResult{Items: items}, err
 }
 
 type modifyPeeringOptionsResult struct {

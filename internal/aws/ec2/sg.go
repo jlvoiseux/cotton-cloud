@@ -180,7 +180,7 @@ func (s *service) groups() ([]group, error) {
 	for _, vpc := range vpcs {
 		out = append(out, s.defaultGroup(vpc.ID))
 	}
-	objs, err := s.store.List(KindSecurityGroup)
+	objs, err := s.store.List(kindSecurityGroup)
 	if err != nil {
 		return nil, err
 	}
@@ -222,7 +222,7 @@ func (s *service) recordGroup(p aws.Params) (group, error) {
 	return g, nil
 }
 
-func (s *service) saveGroup(g group) error { return s.updateRecord(KindSecurityGroup, g.id, g.spec) }
+func (s *service) saveGroup(g group) error { return s.updateRecord(kindSecurityGroup, g.id, g.spec) }
 
 func (s *service) groupItem(g group) securityGroupItem {
 	item := securityGroupItem{
@@ -382,7 +382,7 @@ func (s *service) createSecurityGroup(ctx context.Context, p aws.Params) (any, e
 	if strings.HasPrefix(name, "sg-") {
 		return nil, clientError("InvalidParameterValue", "Group names may not be in the format sg-*")
 	}
-	siblings, err := s.store.ListChildren(KindSecurityGroup, vpcID)
+	siblings, err := s.store.ListChildren(kindSecurityGroup, vpcID)
 	if err != nil {
 		return nil, err
 	}
@@ -398,7 +398,7 @@ func (s *service) createSecurityGroup(ctx context.Context, p aws.Params) (any, e
 	spec := sgSpec{Name: name, Description: desc, VPCID: vpcID,
 		Rules: []sgRule{{ID: aws.NewID("sgr"), Egress: true, Protocol: "-1", FromPort: -1, ToPort: -1, CidrIPv4: "0.0.0.0/0"}}}
 	tags := p.EC2TagSpecifications("security-group")
-	if _, err := s.createRecord(KindSecurityGroup, id, vpcID, spec, tags); err != nil {
+	if _, err := s.createRecord(kindSecurityGroup, id, vpcID, spec, tags); err != nil {
 		return nil, err
 	}
 	return &createSecurityGroupResult{Return: true, GroupID: id, SecurityGroupArn: s.id.ARN("ec2", "security-group/"+id), TagSet: toTagSet(tags)}, nil
@@ -410,39 +410,23 @@ type describeSecurityGroupsResult struct {
 }
 
 func (s *service) describeSecurityGroups(ctx context.Context, p aws.Params) (any, error) {
-	ids := p.Strings("GroupId")
-	names := p.Strings("GroupName")
-	all, err := s.groups()
+	groups, err := s.groups()
 	if err != nil {
 		return nil, err
 	}
-	res := &describeSecurityGroupsResult{}
-	found := map[string]bool{}
-	for _, g := range all {
-		if (len(ids) > 0 && !slices.Contains(ids, g.id)) || (len(names) > 0 && !slices.Contains(names, g.spec.Name)) {
-			continue
-		}
-		match, err := aws.Match(p.Filters(), map[string][]string{
+	var all []described[securityGroupItem]
+	for _, g := range groups {
+		all = append(all, described[securityGroupItem]{item: s.groupItem(g), tags: g.tags, fields: map[string][]string{
 			"group-id":    {g.id},
 			"group-name":  {g.spec.Name},
 			"description": {g.spec.Description},
 			"vpc-id":      {g.spec.VPCID},
 			"owner-id":    {s.id.AccountID},
-		}, g.tags)
-		if err != nil {
-			return nil, err
-		}
-		if match {
-			res.Items = append(res.Items, s.groupItem(g))
-			found[g.id] = true
-		}
+		}})
 	}
-	for _, id := range ids {
-		if !found[id] {
-			return nil, notFound("InvalidGroup.NotFound", id)
-		}
-	}
-	return res, nil
+	items, err := describe(p, all, notFoundIDs(p.Strings("GroupId"), "group-id", "InvalidGroup.NotFound"),
+		byID{ids: p.Strings("GroupName"), field: "group-name"})
+	return &describeSecurityGroupsResult{Items: items}, err
 }
 
 func (s *service) deleteSecurityGroup(ctx context.Context, p aws.Params) (any, error) {
@@ -471,7 +455,7 @@ func (s *service) deleteSecurityGroup(ctx context.Context, p aws.Params) (any, e
 			}
 		}
 	}
-	return ok(), s.store.Remove(KindSecurityGroup, id)
+	return ok(), s.store.Remove(kindSecurityGroup, id)
 }
 
 type authorizeResult struct {
@@ -580,43 +564,28 @@ type describeSecurityGroupRulesResult struct {
 }
 
 func (s *service) describeSecurityGroupRules(ctx context.Context, p aws.Params) (any, error) {
-	ids := p.Strings("SecurityGroupRuleId")
-	all, err := s.groups()
+	groups, err := s.groups()
 	if err != nil {
 		return nil, err
 	}
-	res := &describeSecurityGroupRulesResult{}
-	found := map[string]bool{}
-	for _, g := range all {
+	var all []described[sgRuleItem]
+	for _, g := range groups {
 		for _, r := range g.spec.Rules {
-			if len(ids) > 0 && !slices.Contains(ids, r.ID) {
-				continue
-			}
-			match, err := aws.Match(p.Filters(), map[string][]string{
+			all = append(all, described[sgRuleItem]{item: s.ruleItem(g, r), tags: r.Tags, fields: map[string][]string{
 				"group-id":               {g.id},
 				"security-group-rule-id": {r.ID},
 				"is-egress":              {strconv.FormatBool(r.Egress)},
-			}, r.Tags)
-			if err != nil {
-				return nil, err
-			}
-			if match {
-				res.Rules.Items = append(res.Rules.Items, s.ruleItem(g, r))
-				found[r.ID] = true
-			}
+			}})
 		}
 	}
-	for _, id := range ids {
-		if !found[id] {
-			return nil, notFound("InvalidSecurityGroupRuleId.NotFound", id)
-		}
-	}
-	return res, nil
+	res := &describeSecurityGroupRulesResult{}
+	res.Rules.Items, err = describe(p, all, notFoundIDs(p.Strings("SecurityGroupRuleId"), "security-group-rule-id", "InvalidSecurityGroupRuleId.NotFound"))
+	return res, err
 }
 
 // setRuleTags finds the group holding a rule, for CreateTags and DeleteTags.
 func (s *service) setRuleTags(id string, change func(map[string]string)) error {
-	objs, err := s.store.List(KindSecurityGroup)
+	objs, err := s.store.List(kindSecurityGroup)
 	if err != nil {
 		return err
 	}
@@ -631,7 +600,7 @@ func (s *service) setRuleTags(id string, change func(map[string]string)) error {
 				spec.Rules[i].Tags = map[string]string{}
 			}
 			change(spec.Rules[i].Tags)
-			return s.updateRecord(KindSecurityGroup, o.ID, spec)
+			return s.updateRecord(kindSecurityGroup, o.ID, spec)
 		}
 	}
 	return notFound("InvalidSecurityGroupRuleId.NotFound", id)

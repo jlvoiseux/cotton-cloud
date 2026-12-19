@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/xml"
 	"net/netip"
-	"slices"
 
 	"github.com/jlvoiseux/cotton_cloud/internal/apierr"
 	"github.com/jlvoiseux/cotton_cloud/internal/aws"
@@ -70,7 +69,7 @@ func (s *service) subnetItem(o *store.Object) subnetItem {
 // reserves in every subnet.
 func availableIPs(cidr string) int {
 	prefix, err := netip.ParsePrefix(cidr)
-	if err != nil || prefix.Bits() < 16 {
+	if err != nil || !prefix.Addr().Is4() || prefix.Bits() > 28 {
 		return 0
 	}
 	return (1 << (32 - prefix.Bits())) - 5
@@ -92,7 +91,7 @@ func (s *service) createSubnet(ctx context.Context, p aws.Params) (any, error) {
 	var vpcSpec model.VPCSpec
 	vpc.DecodeSpec(&vpcSpec)
 	if !within(cidr, vpcSpec.CIDR) {
-		return nil, &aws.Error{Code: "InvalidSubnet.Range", Status: 400, Message: "The CIDR '" + cidr + "' is invalid."}
+		return nil, clientError("InvalidSubnet.Range", "The CIDR '"+cidr+"' is invalid.")
 	}
 	siblings, err := s.store.ListChildren(model.KindSubnet, vpcID)
 	if err != nil {
@@ -102,7 +101,7 @@ func (s *service) createSubnet(ctx context.Context, p aws.Params) (any, error) {
 		var other model.SubnetSpec
 		sib.DecodeSpec(&other)
 		if overlaps(cidr, other.CIDR) {
-			return nil, &aws.Error{Code: "InvalidSubnet.Conflict", Status: 400, Message: "The CIDR '" + cidr + "' conflicts with another subnet"}
+			return nil, clientError("InvalidSubnet.Conflict", "The CIDR '"+cidr+"' conflicts with another subnet")
 		}
 	}
 	az := p.String("AvailabilityZone")
@@ -110,15 +109,13 @@ func (s *service) createSubnet(ctx context.Context, p aws.Params) (any, error) {
 		az = s.id.Region + "a"
 	}
 	if s.zoneID(az) == "" {
-		return nil, &aws.Error{Code: "InvalidParameterValue", Status: 400, Message: "Value (" + az + ") for parameter availabilityZone is invalid."}
+		return nil, clientError("InvalidParameterValue", "Value ("+az+") for parameter availabilityZone is invalid.")
 	}
 	spec := model.SubnetSpec{VPCID: vpcID, CIDR: cidr, AvailabilityZone: az}
-	o, err := s.store.Create(model.KindSubnet, aws.NewID("subnet"), vpcID, spec, p.EC2TagSpecifications("subnet"))
+	o, err := s.createRecord(model.KindSubnet, aws.NewID("subnet"), vpcID, spec, p.EC2TagSpecifications("subnet"))
 	if err != nil {
 		return nil, err
 	}
-	// Records have no reconciler: they are converged as soon as recorded.
-	s.store.UpdateStatus(model.KindSubnet, o.ID, store.StatusUpdate{Phase: store.PhaseActive, ObservedGeneration: o.Generation})
 	return &createSubnetResult{subnetItem: s.subnetItem(o)}, nil
 }
 
@@ -135,19 +132,14 @@ func overlaps(a, b string) bool {
 }
 
 func (s *service) describeSubnets(ctx context.Context, p aws.Params) (any, error) {
-	ids := p.Strings("SubnetId")
 	objs, err := s.store.List(model.KindSubnet)
 	if err != nil {
 		return nil, err
 	}
-	res := &describeSubnetsResult{}
-	found := map[string]bool{}
+	var all []described[subnetItem]
 	for _, o := range objs {
-		if len(ids) > 0 && !slices.Contains(ids, o.ID) {
-			continue
-		}
 		item := s.subnetItem(o)
-		match, err := aws.Match(p.Filters(), map[string][]string{
+		all = append(all, described[subnetItem]{item: item, tags: o.Tags, fields: map[string][]string{
 			"subnet-id":            {o.ID},
 			"vpc-id":               {item.VpcID},
 			"cidr-block":           {item.CidrBlock},
@@ -156,21 +148,10 @@ func (s *service) describeSubnets(ctx context.Context, p aws.Params) (any, error
 			"availability-zone-id": {item.AvailabilityZoneID},
 			"state":                {item.State},
 			"default-for-az":       {"false"},
-		}, o.Tags)
-		if err != nil {
-			return nil, err
-		}
-		if match {
-			res.Items = append(res.Items, item)
-			found[o.ID] = true
-		}
+		}})
 	}
-	for _, id := range ids {
-		if !found[id] && len(p.Filters()) == 0 {
-			return nil, notFound("InvalidSubnetID.NotFound", id)
-		}
-	}
-	return res, nil
+	items, err := describe(p, all, notFoundIDs(p.Strings("SubnetId"), "subnet-id", "InvalidSubnetID.NotFound"))
+	return &describeSubnetsResult{Items: items}, err
 }
 
 func (s *service) deleteSubnet(ctx context.Context, p aws.Params) (any, error) {
@@ -181,7 +162,7 @@ func (s *service) deleteSubnet(ctx context.Context, p aws.Params) (any, error) {
 	if _, err := s.store.Get(model.KindSubnet, id); err != nil {
 		return nil, notFound("InvalidSubnetID.NotFound", id)
 	}
-	nats, err := s.store.ListChildren(KindNATGateway, id)
+	nats, err := s.store.ListChildren(kindNATGateway, id)
 	if err != nil {
 		return nil, err
 	}

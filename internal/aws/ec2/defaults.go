@@ -3,7 +3,6 @@ package ec2
 import (
 	"context"
 	"encoding/xml"
-	"slices"
 
 	"github.com/jlvoiseux/cotton_cloud/internal/aws"
 	"github.com/jlvoiseux/cotton_cloud/internal/model"
@@ -57,12 +56,11 @@ type describeNetworkAclsResult struct {
 }
 
 func (s *service) describeNetworkAcls(ctx context.Context, p aws.Params) (any, error) {
-	ids := p.Strings("NetworkAclId")
 	vpcs, err := s.liveVPCs()
 	if err != nil {
 		return nil, err
 	}
-	res := &describeNetworkAclsResult{}
+	var all []described[networkACLItem]
 	for _, vpc := range vpcs {
 		acl := networkACLItem{NetworkACLID: "acl-" + suffix(vpc.ID), VpcID: vpc.ID, OwnerID: s.id.AccountID, Default: true}
 		for _, egress := range []bool{false, true} {
@@ -70,20 +68,12 @@ func (s *service) describeNetworkAcls(ctx context.Context, p aws.Params) (any, e
 				aclEntry{RuleNumber: 100, Protocol: "-1", RuleAction: "allow", Egress: egress, CidrBlock: "0.0.0.0/0"},
 				aclEntry{RuleNumber: 32767, Protocol: "-1", RuleAction: "deny", Egress: egress, CidrBlock: "0.0.0.0/0"})
 		}
-		if len(ids) > 0 && !slices.Contains(ids, acl.NetworkACLID) {
-			continue
-		}
-		match, err := aws.Match(p.Filters(), map[string][]string{
+		all = append(all, described[networkACLItem]{item: acl, fields: map[string][]string{
 			"network-acl-id": {acl.NetworkACLID},
 			"vpc-id":         {vpc.ID},
 			"default":        {"true"},
-		}, nil)
-		if err != nil {
-			return nil, err
-		}
-		if match {
-			res.Items = append(res.Items, acl)
-		}
+		}})
 	}
-	return res, nil
+	items, err := describe(p, all, notFoundIDs(p.Strings("NetworkAclId"), "network-acl-id", "InvalidNetworkAclID.NotFound"))
+	return &describeNetworkAclsResult{Items: items}, err
 }

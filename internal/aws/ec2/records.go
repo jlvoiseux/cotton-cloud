@@ -11,11 +11,11 @@ import (
 // one flat Docker network with egress through Docker's own NAT, and
 // security groups do not filter traffic.
 const (
-	KindSecurityGroup   = "ec2-security-group"
-	KindInternetGateway = "ec2-internet-gateway"
-	KindNATGateway      = "ec2-nat-gateway"
-	KindAddress         = "ec2-address"
-	KindRouteTable      = "ec2-route-table"
+	kindSecurityGroup   = "ec2-security-group"
+	kindInternetGateway = "ec2-internet-gateway"
+	kindNATGateway      = "ec2-nat-gateway"
+	kindAddress         = "ec2-address"
+	kindRouteTable      = "ec2-route-table"
 )
 
 // createRecord stores a record and marks it converged at once: records
@@ -42,7 +42,7 @@ func (s *service) updateRecord(kind, id string, spec any) error {
 }
 
 func dependency(msg string) error {
-	return &aws.Error{Code: "DependencyViolation", Message: msg, Status: 400}
+	return clientError("DependencyViolation", msg)
 }
 
 func clientError(code, msg string) error {

@@ -3,9 +3,7 @@ package ec2
 import (
 	"context"
 	"encoding/xml"
-	"fmt"
 	"net/netip"
-	"slices"
 	"time"
 
 	"github.com/jlvoiseux/cotton_cloud/internal/apierr"
@@ -50,7 +48,7 @@ type createInternetGatewayResult struct {
 }
 
 func (s *service) createInternetGateway(ctx context.Context, p aws.Params) (any, error) {
-	o, err := s.createRecord(KindInternetGateway, aws.NewID("igw"), "", igwSpec{}, p.EC2TagSpecifications("internet-gateway"))
+	o, err := s.createRecord(kindInternetGateway, aws.NewID("igw"), "", igwSpec{}, p.EC2TagSpecifications("internet-gateway"))
 	if err != nil {
 		return nil, err
 	}
@@ -59,7 +57,7 @@ func (s *service) createInternetGateway(ctx context.Context, p aws.Params) (any,
 
 func (s *service) internetGateway(id string) (*store.Object, igwSpec, error) {
 	var spec igwSpec
-	o, err := s.store.Get(KindInternetGateway, id)
+	o, err := s.store.Get(kindInternetGateway, id)
 	if err != nil {
 		return nil, spec, notFound("InvalidInternetGatewayID.NotFound", id)
 	}
@@ -73,38 +71,22 @@ type describeInternetGatewaysResult struct {
 }
 
 func (s *service) describeInternetGateways(ctx context.Context, p aws.Params) (any, error) {
-	ids := p.Strings("InternetGatewayId")
-	objs, err := s.store.List(KindInternetGateway)
+	objs, err := s.store.List(kindInternetGateway)
 	if err != nil {
 		return nil, err
 	}
-	res := &describeInternetGatewaysResult{}
-	found := map[string]bool{}
+	var all []described[igwItem]
 	for _, o := range objs {
-		if len(ids) > 0 && !slices.Contains(ids, o.ID) {
-			continue
-		}
 		item := s.igwItem(o)
 		fields := map[string][]string{"internet-gateway-id": {o.ID}, "owner-id": {s.id.AccountID}}
 		for _, a := range item.AttachmentSet.Items {
 			fields["attachment.vpc-id"] = append(fields["attachment.vpc-id"], a.VpcID)
 			fields["attachment.state"] = append(fields["attachment.state"], a.State)
 		}
-		match, err := aws.Match(p.Filters(), fields, o.Tags)
-		if err != nil {
-			return nil, err
-		}
-		if match {
-			res.Items = append(res.Items, item)
-			found[o.ID] = true
-		}
+		all = append(all, described[igwItem]{item: item, fields: fields, tags: o.Tags})
 	}
-	for _, id := range ids {
-		if !found[id] {
-			return nil, notFound("InvalidInternetGatewayID.NotFound", id)
-		}
-	}
-	return res, nil
+	items, err := describe(p, all, notFoundIDs(p.Strings("InternetGatewayId"), "internet-gateway-id", "InvalidInternetGatewayID.NotFound"))
+	return &describeInternetGatewaysResult{Items: items}, err
 }
 
 func (s *service) attachInternetGateway(ctx context.Context, p aws.Params) (any, error) {
@@ -131,12 +113,12 @@ func (s *service) attachInternetGateway(ctx context.Context, p aws.Params) (any,
 	} else if other != "" {
 		return nil, clientError("InvalidParameterValue", "Network "+vpcID+" already has an internet gateway attached")
 	}
-	return ok(), s.updateRecord(KindInternetGateway, id, igwSpec{VPCID: vpcID})
+	return ok(), s.updateRecord(kindInternetGateway, id, igwSpec{VPCID: vpcID})
 }
 
 // vpcInternetGateway returns the gateway attached to a VPC, or "".
 func (s *service) vpcInternetGateway(vpcID string) (string, error) {
-	objs, err := s.store.List(KindInternetGateway)
+	objs, err := s.store.List(kindInternetGateway)
 	if err != nil {
 		return "", err
 	}
@@ -163,7 +145,7 @@ func (s *service) detachInternetGateway(ctx context.Context, p aws.Params) (any,
 	if spec.VPCID == "" || (vpcID != "" && spec.VPCID != vpcID) {
 		return nil, clientError("Gateway.NotAttached", "resource "+id+" is not attached to network "+vpcID)
 	}
-	return ok(), s.updateRecord(KindInternetGateway, id, igwSpec{})
+	return ok(), s.updateRecord(kindInternetGateway, id, igwSpec{})
 }
 
 func (s *service) deleteInternetGateway(ctx context.Context, p aws.Params) (any, error) {
@@ -178,7 +160,7 @@ func (s *service) deleteInternetGateway(ctx context.Context, p aws.Params) (any,
 	if spec.VPCID != "" {
 		return nil, dependency("The internetGateway '" + id + "' has dependencies and cannot be deleted.")
 	}
-	return ok(), s.store.Remove(KindInternetGateway, id)
+	return ok(), s.store.Remove(kindInternetGateway, id)
 }
 
 // --- Elastic IPs ---
@@ -193,7 +175,7 @@ type addressSpec struct {
 var publicPools = []netip.Prefix{netip.MustParsePrefix("203.0.113.0/24"), netip.MustParsePrefix("198.51.100.0/24")}
 
 func (s *service) newPublicIP() (string, error) {
-	objs, err := s.store.List(KindAddress)
+	objs, err := s.store.List(kindAddress)
 	if err != nil {
 		return "", err
 	}
@@ -259,7 +241,7 @@ func (s *service) allocateAddress(ctx context.Context, p aws.Params) (any, error
 	if err != nil {
 		return nil, err
 	}
-	o, err := s.createRecord(KindAddress, aws.NewID("eipalloc"), "", addressSpec{PublicIP: ip, Domain: "vpc"}, p.EC2TagSpecifications("elastic-ip"))
+	o, err := s.createRecord(kindAddress, aws.NewID("eipalloc"), "", addressSpec{PublicIP: ip, Domain: "vpc"}, p.EC2TagSpecifications("elastic-ip"))
 	if err != nil {
 		return nil, err
 	}
@@ -272,49 +254,30 @@ type describeAddressesResult struct {
 }
 
 func (s *service) describeAddresses(ctx context.Context, p aws.Params) (any, error) {
-	ids := p.Strings("AllocationId")
-	ips := p.Strings("PublicIp")
-	objs, err := s.store.List(KindAddress)
+	objs, err := s.store.List(kindAddress)
 	if err != nil {
 		return nil, err
 	}
-	res := &describeAddressesResult{}
-	found := map[string]bool{}
+	var all []described[addressItem]
 	for _, o := range objs {
 		item, err := s.addressItem(o)
 		if err != nil {
 			return nil, err
 		}
-		if (len(ids) > 0 && !slices.Contains(ids, o.ID)) || (len(ips) > 0 && !slices.Contains(ips, item.PublicIP)) {
-			continue
-		}
-		match, err := aws.Match(p.Filters(), map[string][]string{
+		all = append(all, described[addressItem]{item: item, tags: o.Tags, fields: map[string][]string{
 			"allocation-id":        {o.ID},
 			"public-ip":            {item.PublicIP},
 			"domain":               {item.Domain},
 			"association-id":       {item.AssociationID},
 			"network-interface-id": {item.NetworkInterfaceID},
 			"network-border-group": {item.NetworkBorderGroup},
-		}, o.Tags)
-		if err != nil {
-			return nil, err
-		}
-		if match {
-			res.Items = append(res.Items, item)
-			found[o.ID], found[item.PublicIP] = true, true
-		}
+		}})
 	}
-	for _, id := range ids {
-		if !found[id] {
-			return nil, notFound("InvalidAllocationID.NotFound", id)
-		}
-	}
-	for _, ip := range ips {
-		if !found[ip] {
-			return nil, clientError("InvalidAddress.NotFound", "Address '"+ip+"' not found.")
-		}
-	}
-	return res, nil
+	items, err := describe(p, all, notFoundIDs(p.Strings("AllocationId"), "allocation-id", "InvalidAllocationID.NotFound"),
+		byID{p.Strings("PublicIp"), "public-ip", func(ip string) error {
+			return clientError("InvalidAddress.NotFound", "Address '"+ip+"' not found.")
+		}})
+	return &describeAddressesResult{Items: items}, err
 }
 
 type describeAddressesAttributeResult struct {
@@ -330,7 +293,7 @@ type describeAddressesAttributeResult struct {
 func (s *service) describeAddressesAttribute(ctx context.Context, p aws.Params) (any, error) {
 	res := &describeAddressesAttributeResult{}
 	for _, id := range p.Strings("AllocationId") {
-		o, err := s.store.Get(KindAddress, id)
+		o, err := s.store.Get(kindAddress, id)
 		if err != nil {
 			return nil, notFound("InvalidAllocationID.NotFound", id)
 		}
@@ -349,7 +312,7 @@ func (s *service) releaseAddress(ctx context.Context, p aws.Params) (any, error)
 	if err != nil {
 		return nil, err
 	}
-	if _, err := s.store.Get(KindAddress, id); err != nil {
+	if _, err := s.store.Get(kindAddress, id); err != nil {
 		return nil, notFound("InvalidAllocationID.NotFound", id)
 	}
 	if nat, _, err := s.natUsing(id); err != nil {
@@ -357,7 +320,7 @@ func (s *service) releaseAddress(ctx context.Context, p aws.Params) (any, error)
 	} else if nat != "" {
 		return nil, clientError("InvalidIPAddress.InUse", "Address "+id+" is in use by "+nat)
 	}
-	return ok(), s.store.Remove(KindAddress, id)
+	return ok(), s.store.Remove(kindAddress, id)
 }
 
 // disassociateAddress: the only associations are NAT gateways' primary
@@ -369,7 +332,7 @@ func (s *service) disassociateAddress(ctx context.Context, p aws.Params) (any, e
 	if err != nil {
 		return nil, err
 	}
-	objs, err := s.store.List(KindNATGateway)
+	objs, err := s.store.List(kindNATGateway)
 	if err != nil {
 		return nil, err
 	}
@@ -428,7 +391,7 @@ func (s *service) natItem(o *store.Object) natItem {
 		ConnectivityType: "public", CreateTime: spec.CreateTime.UTC().Format(time.RFC3339), TagSet: toTagSet(o.Tags)}
 	addr := natAddress{AllocationID: spec.AllocationID, PrivateIP: spec.PrivateIP, IsPrimary: true, Status: "succeeded"}
 	addr.AssociationID, addr.NetworkInterfaceID = natAssocID(o.ID)
-	if a, err := s.store.Get(KindAddress, spec.AllocationID); err == nil {
+	if a, err := s.store.Get(kindAddress, spec.AllocationID); err == nil {
 		var as addressSpec
 		a.DecodeSpec(&as)
 		addr.PublicIP = as.PublicIP
@@ -439,7 +402,7 @@ func (s *service) natItem(o *store.Object) natItem {
 
 // natUsing returns the NAT gateway holding an Elastic IP, or "".
 func (s *service) natUsing(allocationID string) (string, natSpec, error) {
-	objs, err := s.store.List(KindNATGateway)
+	objs, err := s.store.List(kindNATGateway)
 	if err != nil {
 		return "", natSpec{}, err
 	}
@@ -461,7 +424,7 @@ func (s *service) privateIP(subnetID, cidr string) (string, error) {
 		return "", err
 	}
 	used := map[string]bool{}
-	siblings, err := s.store.ListChildren(KindNATGateway, subnetID)
+	siblings, err := s.store.ListChildren(kindNATGateway, subnetID)
 	if err != nil {
 		return "", err
 	}
@@ -506,7 +469,7 @@ func (s *service) createNatGateway(ctx context.Context, p aws.Params) (any, erro
 	if err != nil {
 		return nil, err
 	}
-	if _, err := s.store.Get(KindAddress, allocation); err != nil {
+	if _, err := s.store.Get(kindAddress, allocation); err != nil {
 		return nil, notFound("InvalidAllocationID.NotFound", allocation)
 	}
 	if nat, _, err := s.natUsing(allocation); err != nil {
@@ -519,7 +482,7 @@ func (s *service) createNatGateway(ctx context.Context, p aws.Params) (any, erro
 		return nil, err
 	}
 	spec := natSpec{SubnetID: subnetID, VPCID: subSpec.VPCID, AllocationID: allocation, PrivateIP: ip, CreateTime: time.Now()}
-	o, err := s.createRecord(KindNATGateway, aws.NewID("nat"), subnetID, spec, p.EC2TagSpecifications("natgateway"))
+	o, err := s.createRecord(kindNATGateway, aws.NewID("nat"), subnetID, spec, p.EC2TagSpecifications("natgateway"))
 	if err != nil {
 		return nil, err
 	}
@@ -532,38 +495,26 @@ type describeNatGatewaysResult struct {
 }
 
 func (s *service) describeNatGateways(ctx context.Context, p aws.Params) (any, error) {
-	ids := p.Strings("NatGatewayId")
-	objs, err := s.store.List(KindNATGateway)
+	objs, err := s.store.List(kindNATGateway)
 	if err != nil {
 		return nil, err
 	}
-	res := &describeNatGatewaysResult{}
-	found := map[string]bool{}
+	var all []described[natItem]
 	for _, o := range objs {
-		if len(ids) > 0 && !slices.Contains(ids, o.ID) {
-			continue
-		}
 		item := s.natItem(o)
-		match, err := aws.Match(p.Filters(), map[string][]string{
+		all = append(all, described[natItem]{item: item, tags: o.Tags, fields: map[string][]string{
 			"nat-gateway-id": {o.ID},
 			"state":          {item.State},
 			"subnet-id":      {item.SubnetID},
 			"vpc-id":         {item.VpcID},
-		}, o.Tags)
-		if err != nil {
-			return nil, err
-		}
-		if match {
-			res.Items = append(res.Items, item)
-			found[o.ID] = true
-		}
+		}})
 	}
-	for _, id := range ids {
-		if !found[id] {
-			return nil, clientError("NatGatewayNotFound", fmt.Sprintf("NAT gateway %s was not found", id))
-		}
-	}
-	return res, nil
+	items, err := describe(p, all, byID{p.Strings("NatGatewayId"), "nat-gateway-id", natNotFound})
+	return &describeNatGatewaysResult{Items: items}, err
+}
+
+func natNotFound(id string) error {
+	return clientError("NatGatewayNotFound", "NAT gateway "+id+" was not found")
 }
 
 type deleteNatGatewayResult struct {
@@ -578,10 +529,10 @@ func (s *service) deleteNatGateway(ctx context.Context, p aws.Params) (any, erro
 	if err != nil {
 		return nil, err
 	}
-	if _, err := s.store.Get(KindNATGateway, id); err != nil {
-		return nil, clientError("NatGatewayNotFound", fmt.Sprintf("NAT gateway %s was not found", id))
+	if _, err := s.store.Get(kindNATGateway, id); err != nil {
+		return nil, natNotFound(id)
 	}
-	if err := s.store.Remove(KindNATGateway, id); err != nil {
+	if err := s.store.Remove(kindNATGateway, id); err != nil {
 		return nil, err
 	}
 	return &deleteNatGatewayResult{NatGatewayID: id}, nil

@@ -3,7 +3,6 @@ package ec2
 import (
 	"context"
 	"encoding/xml"
-	"slices"
 	"strings"
 
 	"github.com/jlvoiseux/cotton_cloud/internal/apierr"
@@ -102,40 +101,24 @@ func (s *service) liveVPC(id string) (*store.Object, error) {
 }
 
 func (s *service) describeVpcs(ctx context.Context, p aws.Params) (any, error) {
-	ids := p.Strings("VpcId")
-	objs, err := s.store.List(model.KindVPC)
+	objs, err := s.liveVPCs()
 	if err != nil {
 		return nil, err
 	}
-	res := &describeVpcsResult{}
-	found := map[string]bool{}
+	var all []described[vpcItem]
 	for _, o := range objs {
-		if o.Deleting || (len(ids) > 0 && !slices.Contains(ids, o.ID)) {
-			continue
-		}
 		item := s.vpcItem(o)
-		match, err := aws.Match(p.Filters(), map[string][]string{
+		all = append(all, described[vpcItem]{item: item, tags: o.Tags, fields: map[string][]string{
 			"vpc-id":     {o.ID},
 			"cidr":       {item.CidrBlock},
 			"cidr-block": {item.CidrBlock},
 			"state":      {item.State},
 			"is-default": {"false"},
 			"owner-id":   {s.id.AccountID},
-		}, o.Tags)
-		if err != nil {
-			return nil, err
-		}
-		if match {
-			res.Items = append(res.Items, item)
-			found[o.ID] = true
-		}
+		}})
 	}
-	for _, id := range ids {
-		if !found[id] && len(p.Filters()) == 0 {
-			return nil, notFound("InvalidVpcID.NotFound", id)
-		}
-	}
-	return res, nil
+	items, err := describe(p, all, notFoundIDs(p.Strings("VpcId"), "vpc-id", "InvalidVpcID.NotFound"))
+	return &describeVpcsResult{Items: items}, err
 }
 
 func (s *service) deleteVpc(ctx context.Context, p aws.Params) (any, error) {
@@ -146,29 +129,22 @@ func (s *service) deleteVpc(ctx context.Context, p aws.Params) (any, error) {
 	if _, err := s.liveVPC(id); err != nil {
 		return nil, err
 	}
-	subnets, err := s.store.ListChildren(model.KindSubnet, id)
-	if err != nil {
-		return nil, err
+	hasDependency := func(dep string) error {
+		return dependency("The vpc '" + id + "' has dependencies and cannot be deleted (" + dep + ").")
 	}
-	if len(subnets) > 0 {
-		return nil, &aws.Error{Code: "DependencyViolation", Status: 400,
-			Message: "The vpc '" + id + "' has dependencies and cannot be deleted (subnet " + subnets[0].ID + ")."}
-	}
-	for _, kind := range []string{KindSecurityGroup, KindRouteTable} {
+	for _, kind := range []string{model.KindSubnet, kindSecurityGroup, kindRouteTable} {
 		deps, err := s.store.ListChildren(kind, id)
 		if err != nil {
 			return nil, err
 		}
 		if len(deps) > 0 {
-			return nil, &aws.Error{Code: "DependencyViolation", Status: 400,
-				Message: "The vpc '" + id + "' has dependencies and cannot be deleted (" + deps[0].ID + ")."}
+			return nil, hasDependency(deps[0].ID)
 		}
 	}
 	if igw, err := s.vpcInternetGateway(id); err != nil {
 		return nil, err
 	} else if igw != "" {
-		return nil, &aws.Error{Code: "DependencyViolation", Status: 400,
-			Message: "The vpc '" + id + "' has dependencies and cannot be deleted (" + igw + ")."}
+		return nil, hasDependency(igw)
 	}
 	if err := s.store.MarkDeleting(model.KindVPC, id); err != nil {
 		return nil, err
