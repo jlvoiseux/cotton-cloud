@@ -259,7 +259,9 @@ func eksStatus(o *store.Object) string {
 	switch {
 	case o.Deleting:
 		return "DELETING"
-	case o.Phase == store.PhaseActive:
+	case o.Phase == store.PhaseActive, o.Phase == store.PhaseStopped:
+		// EKS has no stopped state: a stopped environment is Cotton
+		// Cloud's, and Tofu must see nothing to change.
 		return "ACTIVE"
 	case o.Phase == store.PhaseFailed:
 		// Converged once, broken now (a node container gone): AWS would

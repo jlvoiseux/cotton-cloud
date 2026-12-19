@@ -92,6 +92,9 @@ type Clusters interface {
 	Get(ctx context.Context, name string) (*ClusterInfo, error)
 	Create(ctx context.Context, spec ClusterSpec) error
 	Start(ctx context.Context, name string) error
+	// Stop stops every node of the cluster; Start brings them back with
+	// their state.
+	Stop(ctx context.Context, name string) error
 	Delete(ctx context.Context, name string) error
 	// List returns the names of the clusters whose Docker labels include
 	// all of labels.
@@ -231,6 +234,15 @@ func (k *k3dClusters) environment(ctx context.Context, cl *k3d.Cluster) (*k3d.En
 	k.nodeOps.Lock()
 	defer k.nodeOps.Unlock()
 	return k3dclient.GatherEnvironmentInfo(ctx, k.rt, cl)
+}
+
+func (k *k3dClusters) Stop(ctx context.Context, name string) error {
+	cl, err := k3dclient.ClusterGet(ctx, k.rt, &k3d.Cluster{Name: name})
+	if err != nil {
+		return err
+	}
+	slog.Info("stopping k3d cluster", "cluster", name)
+	return k3dclient.ClusterStop(ctx, k.rt, cl)
 }
 
 func (k *k3dClusters) Delete(ctx context.Context, name string) error {

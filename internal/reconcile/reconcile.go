@@ -133,6 +133,10 @@ func (m *Manager) Run(ctx context.Context) {
 	}
 }
 
+// Resync queues every object, for changes that concern many objects at
+// once (an environment stopped or started).
+func (m *Manager) Resync() { m.resync() }
+
 func (m *Manager) enqueue(k store.Key) {
 	if _, ok := m.reconcilers[k.Kind]; ok {
 		m.queue.add(k)
@@ -207,6 +211,10 @@ func (m *Manager) process(ctx context.Context, k store.Key) {
 		phase = store.PhaseActive
 	}
 	result = phase
+	if phase == store.PhaseStopped && o.Phase != store.PhaseStopped {
+		log.Info("stopped")
+		m.store.Record(k.Kind, k.ID, store.EventNormal, "Stopped", "its environment is stopped")
+	}
 	update := store.StatusUpdate{Phase: phase, Status: out.Status}
 	if phase == store.PhaseActive {
 		update.ObservedGeneration = o.Generation

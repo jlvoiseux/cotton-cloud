@@ -4,6 +4,7 @@ import (
 	"context"
 	"testing"
 
+	"github.com/jlvoiseux/cotton_cloud/internal/environments"
 	"github.com/jlvoiseux/cotton_cloud/internal/model"
 	"github.com/jlvoiseux/cotton_cloud/internal/runtime"
 	"github.com/jlvoiseux/cotton_cloud/internal/store"
@@ -69,6 +70,21 @@ func TestDatabaseContainer(t *testing.T) {
 	created := c.Created
 	if out, err = r.Reconcile(ctx, o); err != nil || out.Status.(model.DBStatus).HostPort != status.HostPort || docker.Containers["t-cache-cache"].Created != created {
 		t.Errorf("second pass: %+v, %v, recreated: %v", out, err, docker.Containers["t-cache-cache"].Created != created)
+	}
+
+	// A stopped environment stops the container and keeps everything else.
+	st.SetTags(o.Kind, o.ID, map[string]string{"env": "dev"})
+	environments.Set(st, "dev", true)
+	o, _ = st.Get(o.Kind, o.ID)
+	if out, err := r.Reconcile(ctx, o); err != nil || out.Phase != store.PhaseStopped {
+		t.Fatalf("stopped: %+v, %v", out, err)
+	}
+	if c := docker.Containers["t-cache-cache"]; c == nil || c.Running {
+		t.Errorf("container after stop: %+v", c)
+	}
+	environments.Set(st, "dev", false)
+	if out, err := r.Reconcile(ctx, o); err != nil || out.Phase != "" || !docker.Containers["t-cache-cache"].Running {
+		t.Errorf("started: %+v, %v", out, err)
 	}
 
 	if err := r.Finalize(ctx, o); err != nil {

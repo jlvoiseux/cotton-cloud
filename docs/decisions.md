@@ -176,6 +176,17 @@ them by name: no instance may be named after another one plus a dash (`cotton` a
   `k3d cluster start` gathers through a helper container. The library call does not, so
   Cotton gathers it before starting a cluster or a node.
 
+## Stopping and starting environments
+
+- `cotton stop ENV` (or the overview page) records the environment as stopped in the
+  store, like stopping EC2 instances. Clusters (`k3d cluster stop`) and databases stop
+  with their volumes; node groups and add-ons follow their cluster. `cotton start ENV`
+  clears the flag and the next pass starts them.
+- The AWS API keeps reporting them as they were (`ACTIVE`, `available`; RDS and
+  DocumentDB say `stopped`, as AWS does), so a plan against a stopped environment is
+  clean. Writes to a stopped environment are accepted and applied on start.
+- Events record who stopped what (`Stopped`, `Started`).
+
 ## Not modelled
 
 Egress routing (route tables, gateways, NAT), security groups and launch templates.

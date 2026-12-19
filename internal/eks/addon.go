@@ -53,6 +53,9 @@ func (r *AddonReconciler) Reconcile(ctx context.Context, o *store.Object) (recon
 	if err != nil {
 		return reconcile.Outcome{}, err
 	}
+	if cluster.Phase == store.PhaseStopped {
+		return reconcile.Outcome{Phase: store.PhaseStopped}, nil
+	}
 	if cluster.Phase != store.PhaseActive {
 		return reconcile.Outcome{Phase: store.PhasePending, RequeueAfter: reconcile.DefaultPoll}, nil
 	}

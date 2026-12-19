@@ -92,6 +92,8 @@ type Docker interface {
 	// InspectContainer returns nil, nil when the container does not exist.
 	InspectContainer(ctx context.Context, name string) (*Container, error)
 	RemoveContainer(ctx context.Context, name string) error
+	// StopContainer stops a container if it exists and runs.
+	StopContainer(ctx context.Context, name string) error
 	// Connect attaches a container to a network, if not attached already.
 	Connect(ctx context.Context, network, container string, aliases []string) error
 	Disconnect(ctx context.Context, network, container string) error
@@ -291,6 +293,18 @@ func (d *dockerClient) RemoveContainer(ctx context.Context, name string) error {
 		slog.Info("container removed", "container", name)
 	}
 	return err
+}
+
+func (d *dockerClient) StopContainer(ctx context.Context, name string) error {
+	c, err := d.InspectContainer(ctx, name)
+	if err != nil || c == nil || !c.Running {
+		return err
+	}
+	if err := d.c.ContainerStop(ctx, name, container.StopOptions{}); err != nil && !client.IsErrNotFound(err) {
+		return err
+	}
+	slog.Info("container stopped", "container", name)
+	return nil
 }
 
 func (d *dockerClient) Connect(ctx context.Context, net, ctr string, aliases []string) error {

@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jlvoiseux/cotton_cloud/internal/environments"
 	"github.com/jlvoiseux/cotton_cloud/internal/model"
 	"github.com/jlvoiseux/cotton_cloud/internal/runtime"
 	"github.com/jlvoiseux/cotton_cloud/internal/store"
@@ -77,5 +78,34 @@ func TestClusterCreatedOnVPCNetwork(t *testing.T) {
 
 	if err := r.Finalize(context.Background(), o); err != nil || fc.Cluster("t-dev") != nil {
 		t.Errorf("finalize: %v", err)
+	}
+}
+
+func TestClusterStopsWithItsEnvironment(t *testing.T) {
+	st, fc, r, _ := clusterFixture(t)
+	ctx := context.Background()
+	st.SetTags(model.KindEKSCluster, "dev", map[string]string{"env": "dev"})
+	st.UpdateStatus(model.KindVPC, "vpc-1", store.StatusUpdate{Phase: store.PhaseActive})
+	o, _ := st.Get(model.KindEKSCluster, "dev")
+	if _, err := r.Reconcile(ctx, o); err != nil {
+		t.Fatal(err)
+	}
+	fc.AddNode(ctx, "t-dev", runtime.NodeSpec{Name: "t-dev-game-0"})
+
+	environments.Set(st, "dev", true)
+	out, err := r.Reconcile(ctx, o)
+	if err != nil || out.Phase != store.PhaseStopped {
+		t.Fatalf("stopped env: %+v, %v", out, err)
+	}
+	if c := fc.Cluster("t-dev"); c.Running || c.Nodes["t-dev-game-0"].Running || fc.Creates["t-dev"] != 1 {
+		t.Errorf("cluster running %v, node running %v, created %d times", c.Running, c.Nodes["t-dev-game-0"].Running, fc.Creates["t-dev"])
+	}
+
+	environments.Set(st, "dev", false)
+	if out, err := r.Reconcile(ctx, o); err != nil || out.Phase != "" {
+		t.Fatalf("started env: %+v, %v", out, err)
+	}
+	if c := fc.Cluster("t-dev"); !c.Running || !c.Nodes["t-dev-game-0"].Running {
+		t.Error("cluster or node not started again")
 	}
 }

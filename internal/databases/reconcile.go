@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jlvoiseux/cotton_cloud/internal/environments"
 	"github.com/jlvoiseux/cotton_cloud/internal/model"
 	"github.com/jlvoiseux/cotton_cloud/internal/reconcile"
 	"github.com/jlvoiseux/cotton_cloud/internal/runtime"
@@ -36,6 +37,16 @@ func (r *Reconciler) Reconcile(ctx context.Context, o *store.Object) (reconcile.
 	d, err := r.Desired(o)
 	if err != nil {
 		return reconcile.Outcome{}, err
+	}
+	if environments.Stopped(r.Store, o.Tags) {
+		// Stopped with its data: the volume stays, the status too.
+		name := model.DBContainerName(r.Instance, d.Service, o.ID)
+		for _, c := range []string{name + "-exporter", name} {
+			if err := r.Docker.StopContainer(ctx, c); err != nil {
+				return reconcile.Outcome{}, err
+			}
+		}
+		return reconcile.Outcome{Phase: store.PhaseStopped}, nil
 	}
 	vpc, err := r.Store.Get(model.KindVPC, d.VPCID)
 	if err != nil {
@@ -128,6 +139,9 @@ func (r *MemberReconciler) Reconcile(ctx context.Context, o *store.Object) (reco
 	parent, err := r.Store.Get(r.ParentKind, r.Parent(o))
 	if err != nil {
 		return reconcile.Outcome{}, err
+	}
+	if parent.Phase == store.PhaseStopped {
+		return reconcile.Outcome{Phase: store.PhaseStopped}, nil
 	}
 	if parent.Phase != store.PhaseActive {
 		return reconcile.Outcome{Phase: store.PhasePending, RequeueAfter: reconcile.DefaultPoll}, nil

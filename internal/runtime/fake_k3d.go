@@ -84,6 +84,9 @@ func (f *FakeClusters) Start(ctx context.Context, name string) error {
 		return fmt.Errorf("cluster %s not found", name)
 	}
 	c.Running = true
+	for _, n := range c.Nodes {
+		n.Running = true
+	}
 	return nil
 }
 
@@ -143,6 +146,23 @@ func (f *FakeClusters) AddNode(ctx context.Context, cluster string, spec NodeSpe
 	c.Nodes[spec.Name] = &FakeNode{Spec: spec, Running: true}
 	_, err := c.Kube.CoreV1().Nodes().Create(ctx, &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: spec.Name, Labels: spec.KubeLabels}}, metav1.CreateOptions{})
 	return err
+}
+
+func (f *FakeClusters) Stop(ctx context.Context, name string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.Fail != nil {
+		return f.Fail
+	}
+	c, ok := f.Clusters[name]
+	if !ok {
+		return fmt.Errorf("cluster %s not found", name)
+	}
+	c.Running = false
+	for _, n := range c.Nodes {
+		n.Running = false
+	}
+	return nil
 }
 
 func (f *FakeClusters) StartNode(ctx context.Context, name string) error {

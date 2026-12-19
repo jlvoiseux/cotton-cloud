@@ -128,6 +128,8 @@ func dbStatus(o *store.Object) string {
 	switch {
 	case o.Deleting:
 		return "deleting"
+	case o.Phase == store.PhaseStopped:
+		return "stopped" // as RDS reports a stopped instance or cluster
 	case o.ObservedGeneration == 0 && o.Phase != store.PhaseActive:
 		return "creating"
 	case o.Phase == store.PhaseFailed:

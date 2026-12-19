@@ -26,6 +26,7 @@ const (
 	PhaseActive   = "active"   // converged
 	PhaseFailed   = "failed"   // last reconcile failed, retrying
 	PhaseDeleting = "deleting" // delete requested, tearing down
+	PhaseStopped  = "stopped"  // its environment is stopped; state is kept
 )
 
 // Object is one infrastructure object: a VPC, a cluster, a node group, a

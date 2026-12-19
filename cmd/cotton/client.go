@@ -4,13 +4,17 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"sort"
+	"strings"
 	"text/tabwriter"
 	"time"
 
 	"github.com/jlvoiseux/cotton_cloud/internal/app"
+	"github.com/jlvoiseux/cotton_cloud/internal/environments"
 )
 
 // fetchEndpoints asks a running instance where its services are.
@@ -85,4 +89,54 @@ func portOfURL(u string) string {
 		}
 	}
 	return u
+}
+
+// setEnvironment stops or starts an environment: cotton stop dev.
+func setEnvironment(cmd string, args []string) error {
+	if len(args) == 0 || args[0] == "" || args[0][0] == '-' {
+		return fmt.Errorf("usage: cotton %s ENV [flags]", cmd)
+	}
+	env := args[0]
+	cfg, err := app.ParseFlags(cmd, args[1:])
+	if err != nil {
+		return err
+	}
+	resp, err := http.Post("http://"+cfg.Listen+"/_cotton/environments/"+url.PathEscape(env)+"/"+cmd, "", nil)
+	if err != nil {
+		return fmt.Errorf("is cotton serve running on %s? %w", cfg.Listen, err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		b, _ := io.ReadAll(resp.Body)
+		return fmt.Errorf("%s: %s", resp.Status, b)
+	}
+	verb := map[string]string{"stop": "stopping", "start": "starting"}[cmd]
+	fmt.Printf("%s %s: see cotton envs, or the console\n", verb, env)
+	return nil
+}
+
+func listEnvironments(args []string) error {
+	cfg, err := app.ParseFlags("envs", args)
+	if err != nil {
+		return err
+	}
+	resp, err := http.Get("http://" + cfg.Listen + "/_cotton/environments")
+	if err != nil {
+		return fmt.Errorf("is cotton serve running on %s? %w", cfg.Listen, err)
+	}
+	defer resp.Body.Close()
+	var envs []environments.Environment
+	if err := json.NewDecoder(resp.Body).Decode(&envs); err != nil {
+		return err
+	}
+	w := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
+	fmt.Fprintln(w, "ENV\tSTATE\tCLUSTERS\tDATABASES")
+	for _, e := range envs {
+		state := "running"
+		if e.Stopped {
+			state = "stopped"
+		}
+		fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", e.Name, state, strings.Join(e.Clusters, ","), strings.Join(e.Databases, ","))
+	}
+	return w.Flush()
 }

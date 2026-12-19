@@ -265,7 +265,7 @@ func nodegroupStatus(o *store.Object) string {
 		return "DELETING"
 	case o.ObservedGeneration > 0 && o.ObservedGeneration != o.Generation:
 		return "UPDATING"
-	case o.Phase == store.PhaseActive:
+	case o.Phase == store.PhaseActive, o.Phase == store.PhaseStopped:
 		return "ACTIVE"
 	case o.Phase == store.PhaseFailed:
 		return "DEGRADED"

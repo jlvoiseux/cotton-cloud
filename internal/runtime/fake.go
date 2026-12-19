@@ -133,6 +133,18 @@ func (f *FakeDocker) inspect(name string) *Container {
 	return out
 }
 
+func (f *FakeDocker) StopContainer(ctx context.Context, name string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.Fail != nil {
+		return f.Fail
+	}
+	if c, ok := f.Containers[name]; ok {
+		c.Running = false
+	}
+	return nil
+}
+
 func (f *FakeDocker) RemoveContainer(ctx context.Context, name string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()

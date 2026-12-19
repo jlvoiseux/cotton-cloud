@@ -9,6 +9,7 @@ import (
 	"net"
 	"strings"
 
+	"github.com/jlvoiseux/cotton_cloud/internal/environments"
 	"github.com/jlvoiseux/cotton_cloud/internal/model"
 	"github.com/jlvoiseux/cotton_cloud/internal/reconcile"
 	"github.com/jlvoiseux/cotton_cloud/internal/runtime"
@@ -37,6 +38,9 @@ func (r *ClusterReconciler) Reconcile(ctx context.Context, o *store.Object) (rec
 	var spec model.EKSClusterSpec
 	if err := o.DecodeSpec(&spec); err != nil {
 		return reconcile.Outcome{}, err
+	}
+	if environments.Stopped(r.Store, o.Tags) {
+		return r.stop(ctx, o)
 	}
 	vpc, err := r.Store.Get(model.KindVPC, spec.VPCID)
 	if err != nil {
@@ -136,4 +140,20 @@ func clusterDNS(cidr string) (string, error) {
 
 func (r *ClusterReconciler) Finalize(ctx context.Context, o *store.Object) error {
 	return r.Clusters.Delete(ctx, model.K3dClusterName(r.Instance, o.ID))
+}
+
+// stop stops the k3d cluster, nodes included, while its environment is
+// stopped. The status is kept: the endpoint comes back on start.
+func (r *ClusterReconciler) stop(ctx context.Context, o *store.Object) (reconcile.Outcome, error) {
+	name := model.K3dClusterName(r.Instance, o.ID)
+	info, err := r.Clusters.Get(ctx, name)
+	if err != nil {
+		return reconcile.Outcome{}, err
+	}
+	if info != nil && info.Running {
+		if err := r.Clusters.Stop(ctx, name); err != nil {
+			return reconcile.Outcome{}, fmt.Errorf("stop %s: %w", name, err)
+		}
+	}
+	return reconcile.Outcome{Phase: store.PhaseStopped}, nil
 }

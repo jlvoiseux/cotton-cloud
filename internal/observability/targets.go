@@ -28,14 +28,7 @@ var services = map[string]string{
 
 // Env is an object's environment, for the env label every series carries:
 // its "env" or "Environment" tag.
-func Env(tags map[string]string) string {
-	for _, k := range []string{"env", "Environment", "environment"} {
-		if v := tags[k]; v != "" {
-			return v
-		}
-	}
-	return ""
-}
+func Env(tags map[string]string) string { return model.Env(tags) }
 
 // Targets lists the database exporters as Prometheus file_sd targets.
 func Targets(st *store.Store) ([]byte, error) {

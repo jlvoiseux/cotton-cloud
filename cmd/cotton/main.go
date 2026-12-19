@@ -22,6 +22,9 @@ commands:
   serve       run the AWS API and the reconcilers (default)
   endpoints   list where the API and the services are, from the Mac and from VPCs
   env         print AWS_* exports for a shell: eval "$(cotton env)"
+  stop ENV    stop an environment's clusters and databases, keeping their state
+  start ENV   start a stopped environment again
+  envs        list environments and whether they are stopped
   reset       remove the instance's containers (-purge: also volumes, networks, state)
   version     print the version
 
@@ -40,6 +43,10 @@ func main() {
 		err = serve(args)
 	case "endpoints":
 		err = endpoints(args)
+	case "stop", "start":
+		err = setEnvironment(cmd, args)
+	case "envs":
+		err = listEnvironments(args)
 	case "env":
 		err = env(args)
 	case "reset":

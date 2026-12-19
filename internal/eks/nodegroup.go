@@ -37,6 +37,10 @@ func (r *NodegroupReconciler) Reconcile(ctx context.Context, o *store.Object) (r
 	if err != nil {
 		return reconcile.Outcome{}, fmt.Errorf("cluster %s: %w", spec.Cluster, err)
 	}
+	if cluster.Phase == store.PhaseStopped && !cluster.Deleting {
+		// Its nodes stopped with the cluster.
+		return reconcile.Outcome{Phase: store.PhaseStopped}, nil
+	}
 	if cluster.Phase != store.PhaseActive || cluster.Deleting {
 		return reconcile.Outcome{Phase: store.PhasePending, RequeueAfter: reconcile.DefaultPoll}, nil
 	}

@@ -5,6 +5,7 @@ package e2e
 import (
 	"context"
 	"net"
+	"net/http"
 	"os/exec"
 	"strconv"
 	"strings"
@@ -119,8 +120,37 @@ func TestBreakIt(t *testing.T) {
 	h.requireNoChanges(dir)
 	h.requireSystemPods(ctx, kube)
 
+	// The environment stopped and started again, as cotton stop does.
+	h.setEnvironment("breakit", "stop")
+	h.waitFor("environment containers stopped", 3*time.Minute, func() bool {
+		out, err := exec.Command("docker", "ps", "-q", "--filter", "name="+instance+"-e2e").Output()
+		return err == nil && len(strings.TrimSpace(string(out))) == 0 && !postgresAnswers(db)
+	})
+	h.requireNoChanges(dir)
+	h.setEnvironment("breakit", "start")
+	h.waitFor("database answering after start", 5*time.Minute, func() bool { return postgresAnswers(db) })
+	h.waitFor("cluster API back after start", 5*time.Minute, func() bool {
+		kube, err = h.app.Clusters.Kube(ctx, model.K3dClusterName(instance, "e2e"))
+		return err == nil
+	})
+	h.waitFor("nodes ready after start", 5*time.Minute, readyNodes(3))
+	h.requireNoChanges(dir)
+
 	h.tofu(dir, "destroy", "-auto-approve")
 	h.requireNothingLeft()
+}
+
+// setEnvironment stops or starts an environment through the API.
+func (h *harness) setEnvironment(env, action string) {
+	h.t.Helper()
+	resp, err := http.Post("http://"+h.cfg.Listen+"/_cotton/environments/"+env+"/"+action, "", nil)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		h.t.Fatalf("%s %s: %s", action, env, resp.Status)
+	}
 }
 
 // postgresAddr is the Postgres instance's address on the Mac.
