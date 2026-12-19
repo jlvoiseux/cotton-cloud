@@ -3,6 +3,7 @@ package server
 import (
 	"net"
 	"net/http"
+	"net/url"
 	"strings"
 )
 
@@ -13,7 +14,10 @@ import (
 //     Sec-Fetch-Site and Origin), which could otherwise delete a database
 //     with a plain form post, and
 //   - Host names other than loopback ones, IP addresses and Docker's names
-//     for the host, which shuts out DNS rebinding.
+//     for the host, which shuts out DNS rebinding, and
+//   - WebSocket handshakes from another site's page, which the browser
+//     sends as plain GETs with that page's Origin (Headlamp's exec and
+//     log streams are WebSockets).
 //
 // AWS SDKs, the CLI and OpenTofu send neither header and use one of these
 // hosts.
@@ -24,8 +28,22 @@ func Local(h http.Handler) http.Handler {
 			http.Error(w, "cotton cloud: host not allowed: "+r.Host, http.StatusForbidden)
 			return
 		}
+		if r.Header.Get("Upgrade") != "" && !localOrigin(r.Header.Get("Origin")) {
+			http.Error(w, "cotton cloud: cross-site WebSocket refused", http.StatusForbidden)
+			return
+		}
 		h.ServeHTTP(w, r)
 	})
+}
+
+// localOrigin reports an Origin header from a page served by the Mac, or
+// none (clients other than browsers).
+func localOrigin(origin string) bool {
+	if origin == "" {
+		return true
+	}
+	u, err := url.Parse(origin)
+	return err == nil && u.Host != "" && localHost(u.Host)
 }
 
 func localHost(hostport string) bool {

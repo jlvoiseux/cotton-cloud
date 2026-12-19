@@ -23,6 +23,10 @@ func TestLocal(t *testing.T) {
 		{"POST", "127.0.0.1:4570", map[string]string{"Origin": "https://example.com"}, 403},
 		{"POST", "127.0.0.1:4570", map[string]string{"Sec-Fetch-Site": "same-origin"}, 200},
 		{"GET", "127.0.0.1:4570", map[string]string{"Sec-Fetch-Site": "cross-site"}, 200},
+		{"GET", "127.0.0.1:4573", map[string]string{"Upgrade": "websocket"}, 200},
+		{"GET", "127.0.0.1:4573", map[string]string{"Upgrade": "websocket", "Origin": "http://127.0.0.1:4573"}, 200},
+		{"GET", "127.0.0.1:4573", map[string]string{"Upgrade": "websocket", "Origin": "https://example.com"}, 403},
+		{"GET", "127.0.0.1:4573", map[string]string{"Upgrade": "websocket", "Origin": "null"}, 403},
 	} {
 		r := httptest.NewRequest(c.method, "/", nil)
 		r.Host = c.host
