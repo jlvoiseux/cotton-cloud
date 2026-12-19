@@ -3,6 +3,8 @@ package vpc
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"slices"
 	"testing"
 
 	"github.com/jlvoiseux/cotton_cloud/internal/model"
@@ -25,7 +27,8 @@ func TestPeering(t *testing.T) {
 		d.EnsureNetwork(ctx, n, nil)
 	}
 	d.EnsureContainer(ctx, runtime.ContainerSpec{Name: "k3d-t-tools-server-0", Network: "t-vpc-tools"})
-	d.EnsureContainer(ctx, runtime.ContainerSpec{Name: "k3d-t-tools-serverlb", Network: "t-vpc-tools"})
+	d.EnsureContainer(ctx, runtime.ContainerSpec{Name: "k3d-t-tools-serverlb", Network: "t-vpc-tools",
+		Labels: map[string]string{"k3d.role": "loadbalancer"}})
 	d.EnsureContainer(ctx, runtime.ContainerSpec{Name: "t-s3", Network: "t-vpc-tools"})
 	d.Connect(ctx, "t-vpc-dev", "t-s3", nil)
 	d.EnsureContainer(ctx, runtime.ContainerSpec{Name: "t-dev-db", Network: "t-vpc-dev"})
@@ -67,7 +70,7 @@ func TestPeering(t *testing.T) {
 	}
 }
 
-func TestPeeringKeepsAliases(t *testing.T) {
+func TestPeeringPassesAliases(t *testing.T) {
 	ctx := context.Background()
 	d := runtime.NewFakeDocker()
 	for _, n := range []string{"t-vpc-tools", "t-vpc-dev"} {
@@ -75,16 +78,48 @@ func TestPeeringKeepsAliases(t *testing.T) {
 	}
 	d.EnsureContainer(ctx, runtime.ContainerSpec{Name: "t-docdb-tools-docdb", Network: "t-vpc-tools",
 		Aliases: []string{"tools-docdb.docdb.cotton.internal"}})
-	// Attached by an earlier version, without its DNS name.
-	d.Connect(ctx, "t-vpc-dev", "t-docdb-tools-docdb", nil)
 	r := &PeeringReconciler{Instance: "t", Docker: d, Regional: &regional.Set{Instance: "t"}}
 	spec := model.VPCPeeringSpec{RequesterVPC: "vpc-tools", AccepterVPC: "vpc-dev", State: "active"}
-	prior := model.VPCPeeringStatus{Attached: []string{"t-docdb-tools-docdb"}}
-	if _, err := r.Reconcile(ctx, peering(t, spec, prior)); err != nil {
+	if _, err := r.Reconcile(ctx, peering(t, spec, model.VPCPeeringStatus{})); err != nil {
 		t.Fatal(err)
 	}
 	got := d.Container("t-docdb-tools-docdb").Networks["t-vpc-dev"]
 	if len(got) != 1 || got[0] != "tools-docdb.docdb.cotton.internal" {
 		t.Errorf("aliases on the accepter network = %v", got)
+	}
+}
+
+// failConnect fails to attach one container.
+type failConnect struct {
+	*runtime.FakeDocker
+	name string
+}
+
+func (f failConnect) Connect(ctx context.Context, network, container string, aliases []string) error {
+	if container == f.name {
+		return errors.New("connect failed")
+	}
+	return f.FakeDocker.Connect(ctx, network, container, aliases)
+}
+
+// A pass that fails partway records what it attached, for Finalize.
+func TestPeeringPartialFailure(t *testing.T) {
+	ctx := context.Background()
+	d := runtime.NewFakeDocker()
+	for _, n := range []string{"t-vpc-tools", "t-vpc-dev"} {
+		d.EnsureNetwork(ctx, n, nil)
+	}
+	for _, c := range []string{"a", "b", "c"} {
+		d.EnsureContainer(ctx, runtime.ContainerSpec{Name: c, Network: "t-vpc-tools"})
+	}
+	r := &PeeringReconciler{Instance: "t", Docker: failConnect{d, "c"}, Regional: &regional.Set{Instance: "t"}}
+	spec := model.VPCPeeringSpec{RequesterVPC: "vpc-tools", AccepterVPC: "vpc-dev", State: "active"}
+	out, err := r.Reconcile(ctx, peering(t, spec, model.VPCPeeringStatus{Attached: []string{"old"}}))
+	if err == nil {
+		t.Fatal("no error")
+	}
+	got := out.Status.(model.VPCPeeringStatus).Attached
+	if !slices.Equal(got, []string{"old", "a", "b"}) {
+		t.Errorf("attached = %v", got)
 	}
 }

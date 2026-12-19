@@ -31,7 +31,6 @@ func (r *Reconciler) Reconcile(ctx context.Context, o *store.Object) (reconcile.
 		return reconcile.Outcome{}, fmt.Errorf("network: %w", err)
 	}
 	status := model.VPCStatus{Network: network}
-	// Regional services that are not up yet get attached on a later pass.
 	pending := false
 	for _, name := range r.Regional.Names() {
 		ctr := r.Regional.ContainerName(name)
@@ -50,9 +49,10 @@ func (r *Reconciler) Reconcile(ctx context.Context, o *store.Object) (reconcile.
 			return reconcile.Outcome{}, fmt.Errorf("attach %s: %w", name, err)
 		}
 	}
-	out := reconcile.Outcome{Status: status}
+	// Come back to attach the stragglers soon, and otherwise now and then:
+	// a regional service that is recreated leaves every VPC network.
+	out := reconcile.Outcome{Status: status, RequeueAfter: resync}
 	if pending {
-		// The VPC is usable; attach the stragglers soon.
 		out.RequeueAfter = reconcile.DefaultPoll
 	}
 	return out, nil

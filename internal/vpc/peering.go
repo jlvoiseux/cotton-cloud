@@ -4,8 +4,9 @@ import (
 	"context"
 	"fmt"
 	"slices"
-	"strings"
 	"time"
+
+	k3d "github.com/k3d-io/k3d/v5/pkg/types"
 
 	"github.com/jlvoiseux/cotton_cloud/internal/model"
 	"github.com/jlvoiseux/cotton_cloud/internal/reconcile"
@@ -14,9 +15,10 @@ import (
 	"github.com/jlvoiseux/cotton_cloud/internal/store"
 )
 
-// PeeringResync is how often an active peering picks up new containers
-// in the requester VPC (node groups grow and shrink).
-const PeeringResync = 30 * time.Second
+// resync is how often a VPC re-attaches regional services (they may have
+// been recreated) and an active peering picks up new containers in the
+// requester VPC (node groups grow and shrink).
+const resync = 30 * time.Second
 
 // PeeringReconciler realizes accepted peerings: see model.KindVPCPeering.
 type PeeringReconciler struct {
@@ -36,14 +38,19 @@ func (r *PeeringReconciler) regionalContainer(name string) bool {
 	return false
 }
 
+// loadBalancer reports a k3d cluster's load balancer, which k3d labels
+// with its role: it only fronts the cluster's API on the host.
+func loadBalancer(c *runtime.Container) bool {
+	return c.Labels[k3d.LabelRole] == string(k3d.LoadBalancerRole)
+}
+
 func (r *PeeringReconciler) Reconcile(ctx context.Context, o *store.Object) (reconcile.Outcome, error) {
 	var spec model.VPCPeeringSpec
 	o.DecodeSpec(&spec)
 	var status model.VPCPeeringStatus
 	o.DecodeStatus(&status)
 	if spec.State != "active" {
-		// Pending or rejected: nothing attached (a rejected peering that
-		// was active never is: rejection only applies when pending).
+		// Pending: nothing attached yet.
 		return reconcile.Outcome{Status: status}, nil
 	}
 	from := model.VPCNetworkName(r.Instance, spec.RequesterVPC)
@@ -57,31 +64,35 @@ func (r *PeeringReconciler) Reconcile(ctx context.Context, o *store.Object) (rec
 		return reconcile.Outcome{}, err
 	}
 	var attached []string
+	// On failure, keep every container this pass may have attached, so
+	// Finalize detaches it.
+	partial := func(err error) (reconcile.Outcome, error) {
+		all := slices.Clone(status.Attached)
+		for _, c := range attached {
+			if !slices.Contains(all, c) {
+				all = append(all, c)
+			}
+		}
+		return reconcile.Outcome{Status: model.VPCPeeringStatus{Attached: all}}, err
+	}
 	for _, c := range members {
-		if r.regionalContainer(c) || strings.HasSuffix(c, "-serverlb") {
+		if r.regionalContainer(c) {
 			continue
 		}
 		if slices.Contains(present, c) && !slices.Contains(status.Attached, c) {
 			continue // a member of both VPCs on its own
 		}
-		// The container keeps its DNS names (a database's endpoint, say)
-		// on the accepter network.
 		info, err := r.Docker.InspectContainer(ctx, c)
 		if err != nil {
-			return reconcile.Outcome{Status: status}, err
+			return partial(err)
 		}
-		if info == nil {
-			continue // gone since the listing
+		if info == nil || loadBalancer(info) {
+			continue // gone since the listing, or not a workload
 		}
-		aliases := info.Aliases[from]
-		if _, on := info.Networks[to]; on && !containsAll(info.Aliases[to], aliases) {
-			// Attached without them (by an earlier version): attach again.
-			if err := r.Docker.Disconnect(ctx, to, c); err != nil {
-				return reconcile.Outcome{Status: status}, err
-			}
-		}
-		if err := r.Docker.Connect(ctx, to, c, aliases); err != nil {
-			return reconcile.Outcome{Status: status}, fmt.Errorf("attach %s to %s: %w", c, spec.AccepterVPC, err)
+		// The container keeps its DNS names (a database's endpoint, say)
+		// on the accepter network.
+		if err := r.Docker.Connect(ctx, to, c, info.Aliases[from]); err != nil {
+			return partial(fmt.Errorf("attach %s to %s: %w", c, spec.AccepterVPC, err))
 		}
 		attached = append(attached, c)
 	}
@@ -89,11 +100,11 @@ func (r *PeeringReconciler) Reconcile(ctx context.Context, o *store.Object) (rec
 	for _, c := range status.Attached {
 		if !slices.Contains(attached, c) {
 			if err := r.Docker.Disconnect(ctx, to, c); err != nil {
-				return reconcile.Outcome{Status: status}, err
+				return partial(err)
 			}
 		}
 	}
-	return reconcile.Outcome{Status: model.VPCPeeringStatus{Attached: attached}, RequeueAfter: PeeringResync}, nil
+	return reconcile.Outcome{Status: model.VPCPeeringStatus{Attached: attached}, RequeueAfter: resync}, nil
 }
 
 // Finalize detaches what the peering attached.
@@ -109,13 +120,4 @@ func (r *PeeringReconciler) Finalize(ctx context.Context, o *store.Object) error
 		}
 	}
 	return nil
-}
-
-func containsAll(have, want []string) bool {
-	for _, w := range want {
-		if !slices.Contains(have, w) {
-			return false
-		}
-	}
-	return true
 }
