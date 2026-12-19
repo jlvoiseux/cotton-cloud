@@ -16,10 +16,6 @@ const (
 	KindNATGateway      = "ec2-nat-gateway"
 	KindAddress         = "ec2-address"
 	KindRouteTable      = "ec2-route-table"
-	// KindMainRouteTable records which table is a VPC's main one, once
-	// ReplaceRouteTableAssociation has moved it off the synthesized table.
-	// Its id is the VPC's.
-	KindMainRouteTable = "ec2-main-route-table"
 )
 
 // createRecord stores a record and marks it converged at once: records

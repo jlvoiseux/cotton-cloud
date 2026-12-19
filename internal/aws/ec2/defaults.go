@@ -13,7 +13,7 @@ import (
 // Every VPC has a main route table, a default security group and a default
 // network ACL. They are synthesized from the VPC, with ids derived from its
 // own (the default security group is in sg.go). Changing them is not
-// implemented, but another route table can be made the main one.
+// implemented.
 
 func (s *service) liveVPCs() ([]*store.Object, error) {
 	objs, err := s.store.List(model.KindVPC)

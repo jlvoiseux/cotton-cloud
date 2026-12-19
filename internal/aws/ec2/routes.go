@@ -24,16 +24,10 @@ type rtRoute struct {
 	PeeringID    string `json:"vpcPeeringConnectionId,omitempty"`
 }
 
+// rtAssoc associates a subnet with a table.
 type rtAssoc struct {
-	ID        string `json:"id"`
-	SubnetID  string `json:"subnetId,omitempty"`
-	GatewayID string `json:"gatewayId,omitempty"`
-}
-
-// mainSpec moves a VPC's main association off the synthesized table.
-type mainSpec struct {
-	RouteTableID  string `json:"routeTableId"`
-	AssociationID string `json:"associationId"`
+	ID       string `json:"id"`
+	SubnetID string `json:"subnetId"`
 }
 
 // --- wire shapes ---
@@ -65,7 +59,6 @@ type routeTableAssociation struct {
 	RouteTableAssociationID string `xml:"routeTableAssociationId"`
 	RouteTableID            string `xml:"routeTableId"`
 	SubnetID                string `xml:"subnetId,omitempty"`
-	GatewayID               string `xml:"gatewayId,omitempty"`
 	Main                    bool   `xml:"main"`
 	AssociationState        struct {
 		State string `xml:"state"`
@@ -79,7 +72,7 @@ type table struct {
 	spec   rtSpec
 	tags   map[string]string
 	record bool
-	// mainAssoc is the main association's id when this is the VPC's main
+	// mainAssoc is the main association's id on the synthesized main
 	// table, else "".
 	mainAssoc string
 }
@@ -91,21 +84,10 @@ func (s *service) tables() ([]table, error) {
 	if err != nil {
 		return nil, err
 	}
-	main := map[string]mainSpec{} // by VPC
-	for _, vpc := range vpcs {
-		m := mainSpec{RouteTableID: mainTableID(vpc.ID), AssociationID: "rtbassoc-" + suffix(vpc.ID)}
-		if o, err := s.store.Get(KindMainRouteTable, vpc.ID); err == nil {
-			o.DecodeSpec(&m)
-		}
-		main[vpc.ID] = m
-	}
 	var out []table
 	for _, vpc := range vpcs {
-		t := table{id: mainTableID(vpc.ID), spec: rtSpec{VPCID: vpc.ID}, tags: map[string]string{}}
-		if m := main[vpc.ID]; m.RouteTableID == t.id {
-			t.mainAssoc = m.AssociationID
-		}
-		out = append(out, t)
+		out = append(out, table{id: mainTableID(vpc.ID), spec: rtSpec{VPCID: vpc.ID}, tags: map[string]string{},
+			mainAssoc: "rtbassoc-" + suffix(vpc.ID)})
 	}
 	objs, err := s.store.List(KindRouteTable)
 	if err != nil {
@@ -114,11 +96,7 @@ func (s *service) tables() ([]table, error) {
 	for _, o := range objs {
 		var spec rtSpec
 		o.DecodeSpec(&spec)
-		t := table{id: o.ID, spec: spec, tags: o.Tags, record: true}
-		if m := main[spec.VPCID]; m.RouteTableID == o.ID {
-			t.mainAssoc = m.AssociationID
-		}
-		out = append(out, t)
+		out = append(out, table{id: o.ID, spec: spec, tags: o.Tags, record: true})
 	}
 	return out, nil
 }
@@ -177,16 +155,16 @@ func (s *service) tableItem(t table) routeTableItem {
 		item.RouteSet.Items = append(item.RouteSet.Items, routeItem{DestinationCidrBlock: r.Destination, GatewayID: r.GatewayID,
 			NatGatewayID: r.NATGatewayID, VpcPeeringConnectionID: r.PeeringID, State: s.routeState(r), Origin: "CreateRoute"})
 	}
-	assoc := func(id, subnet, gateway string, main bool) {
-		a := routeTableAssociation{RouteTableAssociationID: id, RouteTableID: t.id, SubnetID: subnet, GatewayID: gateway, Main: main}
+	assoc := func(id, subnet string, main bool) {
+		a := routeTableAssociation{RouteTableAssociationID: id, RouteTableID: t.id, SubnetID: subnet, Main: main}
 		a.AssociationState.State = "associated"
 		item.AssociationSet.Items = append(item.AssociationSet.Items, a)
 	}
 	if t.mainAssoc != "" {
-		assoc(t.mainAssoc, "", "", true)
+		assoc(t.mainAssoc, "", true)
 	}
 	for _, a := range t.spec.Associations {
-		assoc(a.ID, a.SubnetID, a.GatewayID, false)
+		assoc(a.ID, a.SubnetID, false)
 	}
 	return item
 }
@@ -260,7 +238,6 @@ func (s *service) describeRouteTables(ctx context.Context, p aws.Params) (any, e
 				add("association.main", "false")
 			}
 			add("association.subnet-id", a.SubnetID)
-			add("association.gateway-id", a.GatewayID)
 			add("association.route-table-association-id", a.RouteTableAssociationID)
 			add("association.route-table-id", a.RouteTableID)
 			add("association.association-state", a.AssociationState.State)
@@ -418,32 +395,30 @@ func (s *service) associateRouteTable(ctx context.Context, p aws.Params) (any, e
 	if err != nil {
 		return nil, err
 	}
-	a := rtAssoc{ID: aws.NewID("rtbassoc"), SubnetID: p.String("SubnetId"), GatewayID: p.String("GatewayId")}
-	switch {
-	case a.SubnetID != "" && a.GatewayID == "":
-		sub, err := s.store.Get(model.KindSubnet, a.SubnetID)
-		if err != nil {
-			return nil, notFound("InvalidSubnetID.NotFound", a.SubnetID)
-		}
-		var spec model.SubnetSpec
-		sub.DecodeSpec(&spec)
-		if spec.VPCID != t.spec.VPCID {
-			return nil, clientError("InvalidParameterValue", "route table "+t.id+" and subnet "+a.SubnetID+" belong to different networks")
-		}
-	case a.GatewayID != "" && a.SubnetID == "":
-		if _, _, err := s.internetGateway(a.GatewayID); err != nil {
-			return nil, err
-		}
-	default:
-		return nil, clientError("InvalidParameterCombination", "associate a route table with a subnet or a gateway")
+	if p.Has("GatewayId") {
+		return nil, &apierr.NotImplementedError{Service: "ec2", Operation: "AssociateRouteTable with a gateway"}
+	}
+	subnetID, err := p.Required("SubnetId")
+	if err != nil {
+		return nil, err
+	}
+	sub, err := s.store.Get(model.KindSubnet, subnetID)
+	if err != nil {
+		return nil, notFound("InvalidSubnetID.NotFound", subnetID)
+	}
+	var spec model.SubnetSpec
+	sub.DecodeSpec(&spec)
+	if spec.VPCID != t.spec.VPCID {
+		return nil, clientError("InvalidParameterValue", "route table "+t.id+" and subnet "+subnetID+" belong to different networks")
 	}
 	all, err := s.tables()
 	if err != nil {
 		return nil, err
 	}
+	a := rtAssoc{ID: aws.NewID("rtbassoc"), SubnetID: subnetID}
 	for _, other := range all {
 		for _, have := range other.spec.Associations {
-			if (a.SubnetID != "" && have.SubnetID == a.SubnetID) || (a.GatewayID != "" && have.GatewayID == a.GatewayID) {
+			if have.SubnetID == a.SubnetID {
 				return nil, clientError("Resource.AlreadyAssociated", "the specified association for route table "+other.id+" conflicts with an existing association")
 			}
 		}
@@ -517,35 +492,26 @@ func (s *service) replaceRouteTableAssociation(ctx context.Context, p aws.Params
 	if from.spec.VPCID != to.spec.VPCID {
 		return nil, clientError("InvalidParameterValue", "route tables "+from.id+" and "+to.id+" belong to different networks")
 	}
-	newID := aws.NewID("rtbassoc")
 	if main {
-		m := mainSpec{RouteTableID: to.id, AssociationID: newID}
-		if _, err := s.store.Get(KindMainRouteTable, to.spec.VPCID); err == nil {
-			err = s.updateRecord(KindMainRouteTable, to.spec.VPCID, m)
-		} else {
-			_, err = s.createRecord(KindMainRouteTable, to.spec.VPCID, to.spec.VPCID, m, nil)
-		}
-		if err != nil {
-			return nil, err
-		}
+		return nil, &apierr.NotImplementedError{Service: "ec2", Operation: "moving a VPC's main route table association"}
+	}
+	if !to.record {
+		return nil, &apierr.NotImplementedError{Service: "ec2", Operation: "associating subnets with a VPC's default main route table"}
+	}
+	newID := aws.NewID("rtbassoc")
+	a := from.spec.Associations[i]
+	a.ID = newID
+	if from.id == to.id {
+		to.spec.Associations[i] = a
 	} else {
-		if !to.record {
-			return nil, &apierr.NotImplementedError{Service: "ec2", Operation: "associating subnets with a VPC's default main route table"}
-		}
-		a := from.spec.Associations[i]
-		a.ID = newID
-		if from.id == to.id {
-			to.spec.Associations[i] = a
-		} else {
-			from.spec.Associations = slices.Delete(from.spec.Associations, i, i+1)
-			if err := s.saveTable(from); err != nil {
-				return nil, err
-			}
-			to.spec.Associations = append(to.spec.Associations, a)
-		}
-		if err := s.saveTable(to); err != nil {
+		from.spec.Associations = slices.Delete(from.spec.Associations, i, i+1)
+		if err := s.saveTable(from); err != nil {
 			return nil, err
 		}
+		to.spec.Associations = append(to.spec.Associations, a)
+	}
+	if err := s.saveTable(to); err != nil {
+		return nil, err
 	}
 	res := &replaceRouteTableAssociationResult{NewAssociationID: newID}
 	res.AssociationState.State = "associated"

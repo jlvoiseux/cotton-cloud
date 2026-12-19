@@ -302,27 +302,6 @@ func TestEgressRouting(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// The main association moves to the public table and back.
-	mains, _ := c.DescribeRouteTables(ctx, &sdkec2.DescribeRouteTablesInput{Filters: []types.Filter{filter("association.main", "true"), filter("vpc-id", vpc)}})
-	if len(mains.RouteTables) != 1 {
-		t.Fatalf("main tables = %+v", mains)
-	}
-	origMain := *mains.RouteTables[0].RouteTableId
-	moved, err := c.ReplaceRouteTableAssociation(ctx, &sdkec2.ReplaceRouteTableAssociationInput{AssociationId: mains.RouteTables[0].Associations[0].RouteTableAssociationId, RouteTableId: &pubID})
-	if err != nil {
-		t.Fatal(err)
-	}
-	mains, _ = c.DescribeRouteTables(ctx, &sdkec2.DescribeRouteTablesInput{Filters: []types.Filter{filter("association.main", "true"), filter("vpc-id", vpc)}})
-	if len(mains.RouteTables) != 1 || *mains.RouteTables[0].RouteTableId != pubID {
-		t.Errorf("main after replace = %+v", mains)
-	}
-	if _, err := c.DeleteRouteTable(ctx, &sdkec2.DeleteRouteTableInput{RouteTableId: &pubID}); code(err) != "DependencyViolation" {
-		t.Errorf("delete main table: %v", err)
-	}
-	if _, err := c.ReplaceRouteTableAssociation(ctx, &sdkec2.ReplaceRouteTableAssociationInput{AssociationId: moved.NewAssociationId, RouteTableId: &origMain}); err != nil {
-		t.Fatal(err)
-	}
-
 	// Destroy, in dependency order.
 	if _, err := c.DeleteSubnet(ctx, &sdkec2.DeleteSubnetInput{SubnetId: &public}); code(err) != "DependencyViolation" {
 		t.Errorf("delete subnet with a NAT gateway: %v", err)

@@ -170,11 +170,6 @@ func (s *service) deleteVpc(ctx context.Context, p aws.Params) (any, error) {
 		return nil, &aws.Error{Code: "DependencyViolation", Status: 400,
 			Message: "The vpc '" + id + "' has dependencies and cannot be deleted (" + igw + ")."}
 	}
-	if _, err := s.store.Get(KindMainRouteTable, id); err == nil {
-		if err := s.store.Remove(KindMainRouteTable, id); err != nil {
-			return nil, err
-		}
-	}
 	if err := s.store.MarkDeleting(model.KindVPC, id); err != nil {
 		return nil, err
 	}
