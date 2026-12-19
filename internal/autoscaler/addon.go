@@ -8,6 +8,8 @@ import (
 	rbacv1 "k8s.io/api/rbac/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	"github.com/jlvoiseux/cotton_cloud/internal/eks"
 )
 
 // Image is the upstream cluster autoscaler, matching the clusters' minor
@@ -37,10 +39,6 @@ var Args = []string{
 	"--v=2",
 }
 
-func typeMeta(apiVersion, kind string) metav1.TypeMeta {
-	return metav1.TypeMeta{APIVersion: apiVersion, Kind: kind}
-}
-
 // Objects are the autoscaler's Kubernetes objects, in apply order. It
 // reaches its provider at host:port (host.k3d.internal and the cluster's
 // listener).
@@ -49,11 +47,10 @@ func Objects(host string, port int) []any {
 	meta := metav1.ObjectMeta{Name: name, Namespace: namespace, Labels: labels}
 	clusterMeta := metav1.ObjectMeta{Name: name, Labels: labels}
 	read := []string{"get", "list", "watch"}
-	one := int32(1)
 	config := fmt.Sprintf("address: %s:%d\ngrpc_timeout: 10s\n", host, port)
 	return []any{
-		&corev1.ServiceAccount{TypeMeta: typeMeta("v1", "ServiceAccount"), ObjectMeta: meta},
-		&rbacv1.ClusterRole{TypeMeta: typeMeta("rbac.authorization.k8s.io/v1", "ClusterRole"), ObjectMeta: clusterMeta,
+		&corev1.ServiceAccount{TypeMeta: eks.TypeMeta("v1", "ServiceAccount"), ObjectMeta: meta},
+		&rbacv1.ClusterRole{TypeMeta: eks.TypeMeta("rbac.authorization.k8s.io/v1", "ClusterRole"), ObjectMeta: clusterMeta,
 			Rules: []rbacv1.PolicyRule{
 				// It simulates scheduling, so it reads nearly everything.
 				{APIGroups: []string{"*"}, Resources: []string{"*"}, Verbs: read},
@@ -65,12 +62,12 @@ func Objects(host string, port int) []any {
 				{APIGroups: []string{""}, Resources: []string{"configmaps"}, Verbs: []string{"create", "update", "patch", "delete"}},
 				{APIGroups: []string{"coordination.k8s.io"}, Resources: []string{"leases"}, Verbs: []string{"create", "update", "patch"}},
 			}},
-		&rbacv1.ClusterRoleBinding{TypeMeta: typeMeta("rbac.authorization.k8s.io/v1", "ClusterRoleBinding"), ObjectMeta: clusterMeta,
+		&rbacv1.ClusterRoleBinding{TypeMeta: eks.TypeMeta("rbac.authorization.k8s.io/v1", "ClusterRoleBinding"), ObjectMeta: clusterMeta,
 			RoleRef:  rbacv1.RoleRef{APIGroup: "rbac.authorization.k8s.io", Kind: "ClusterRole", Name: name},
 			Subjects: []rbacv1.Subject{{Kind: "ServiceAccount", Name: name, Namespace: namespace}}},
-		&corev1.ConfigMap{TypeMeta: typeMeta("v1", "ConfigMap"), ObjectMeta: meta, Data: map[string]string{"cloud-config": config}},
-		&appsv1.Deployment{TypeMeta: typeMeta("apps/v1", "Deployment"), ObjectMeta: meta, Spec: appsv1.DeploymentSpec{
-			Replicas: &one,
+		&corev1.ConfigMap{TypeMeta: eks.TypeMeta("v1", "ConfigMap"), ObjectMeta: meta, Data: map[string]string{"cloud-config": config}},
+		&appsv1.Deployment{TypeMeta: eks.TypeMeta("apps/v1", "Deployment"), ObjectMeta: meta, Spec: appsv1.DeploymentSpec{
+			Replicas: eks.Ptr(int32(1)),
 			Selector: &metav1.LabelSelector{MatchLabels: labels},
 			Template: corev1.PodTemplateSpec{
 				ObjectMeta: metav1.ObjectMeta{Labels: labels, Annotations: map[string]string{

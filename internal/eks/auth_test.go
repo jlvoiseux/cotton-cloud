@@ -18,7 +18,7 @@ func token(query string) string {
 const validQuery = "Action=GetCallerIdentity&Version=2011-06-15&X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=AKIDEXAMPLE%2F20261219%2Fus-east-1%2Fsts%2Faws4_request&X-Amz-Date=20261219T000000Z&X-Amz-Expires=60&X-Amz-SignedHeaders=host%3Bx-k8s-aws-id&X-Amz-Signature=abc"
 
 func TestParseToken(t *testing.T) {
-	if ak, ok := ParseToken(token(validQuery)); !ok || ak != "AKIDEXAMPLE" {
+	if ak, ok := parseToken(token(validQuery)); !ok || ak != "AKIDEXAMPLE" {
 		t.Errorf("valid token: %q %v", ak, ok)
 	}
 	bad := map[string]string{
@@ -29,7 +29,7 @@ func TestParseToken(t *testing.T) {
 		"unsigned":           token("Action=GetCallerIdentity&X-Amz-SignedHeaders=x-k8s-aws-id&X-Amz-Credential=A/x"),
 	}
 	for name, tok := range bad {
-		if _, ok := ParseToken(tok); ok {
+		if _, ok := parseToken(tok); ok {
 			t.Errorf("%s: accepted", name)
 		}
 	}
@@ -51,7 +51,7 @@ func TestWebhook(t *testing.T) {
 		t.Fatalf("valid token not authenticated: %v", ok)
 	}
 	user := status["user"].(map[string]any)
-	if user["username"] != AdminUsername || user["groups"].([]any)[0] != "system:masters" {
+	if user["username"] != adminUsername || user["groups"].([]any)[0] != "system:masters" {
 		t.Errorf("user = %v", user)
 	}
 	if spec := ok["spec"].(map[string]any); spec["token"] != nil && spec["token"] != "" {

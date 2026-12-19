@@ -2,8 +2,10 @@ package eks
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
+	"github.com/jlvoiseux/cotton_cloud/internal/apierr"
 	"github.com/jlvoiseux/cotton_cloud/internal/model"
 	"github.com/jlvoiseux/cotton_cloud/internal/observability"
 	"github.com/jlvoiseux/cotton_cloud/internal/reconcile"
@@ -55,10 +57,8 @@ func (r *AddonReconciler) Reconcile(ctx context.Context, o *store.Object) (recon
 	if err != nil {
 		return reconcile.Outcome{}, err
 	}
-	for _, obj := range objs {
-		if err := apply(ctx, kube, obj); err != nil {
-			return reconcile.Outcome{}, err
-		}
+	if err := ApplyObjects(ctx, kube, objs); err != nil {
+		return reconcile.Outcome{}, err
 	}
 	// Active once its pods run, which needs a node to run on.
 	ok, err := ready(ctx, kube, objs)
@@ -78,16 +78,34 @@ func (r *AddonReconciler) objects(spec model.EKSAddonSpec, cluster *store.Object
 		if !r.Observability {
 			return nil, fmt.Errorf("the observability stack is off (cotton serve -observability=false)")
 		}
+	case model.AddonPodIdentity:
+		if r.PodIdentity == nil || r.PodIdentity.WebhookURL == "" {
+			return nil, fmt.Errorf("the pod identity webhook is not running yet")
+		}
+	}
+	return addonObjects(spec, cluster, r.PodIdentity)
+}
+
+// addonObjects are an add-on's objects. Removing them needs their names
+// only, which do not depend on cfg.
+func addonObjects(spec model.EKSAddonSpec, cluster *store.Object, cfg *PodIdentityConfig) ([]any, error) {
+	switch spec.Name {
+	case model.AddonObservability:
 		return observability.AddonObjects(spec.Cluster, model.Env(cluster.Tags)), nil
 	case model.AddonEBSCSI:
 		return ebsObjects(), nil
 	case model.AddonPodIdentity:
-		return podIdentityObjects(r.PodIdentity, spec.Cluster)
+		if cfg == nil {
+			cfg = &PodIdentityConfig{}
+		}
+		return podIdentityObjects(cfg, spec.Cluster), nil
 	}
 	return nil, fmt.Errorf("add-on %s is not served", spec.Name)
 }
 
-// Finalize removes what the add-on installed, if its cluster still runs.
+// Finalize removes what the add-on installed. Objects go with their
+// cluster when it is deleted; otherwise the cluster must run for them to
+// be removed, and Finalize fails, to be retried, until it does.
 func (r *AddonReconciler) Finalize(ctx context.Context, o *store.Object) error {
 	var spec model.EKSAddonSpec
 	if err := o.DecodeSpec(&spec); err != nil {
@@ -97,29 +115,33 @@ func (r *AddonReconciler) Finalize(ctx context.Context, o *store.Object) error {
 		return nil
 	}
 	cluster, err := r.Store.Get(model.KindEKSCluster, spec.Cluster)
-	if err != nil {
-		return nil // gone with its cluster
-	}
-	objs, err := r.objects(spec, cluster)
-	if err != nil {
+	var nf *apierr.NotFoundError
+	if errors.As(err, &nf) {
 		return nil
+	} else if err != nil {
+		return err
+	}
+	if cluster.Deleting {
+		return nil
+	}
+	objs, err := addonObjects(spec, cluster, nil)
+	if err != nil {
+		return err
 	}
 	name := model.K3dClusterName(r.Instance, spec.Cluster)
 	info, err := r.Clusters.Get(ctx, name)
 	if err != nil {
 		return err
 	}
-	if info == nil || !info.Running {
-		return nil
+	if info == nil {
+		return nil // gone with its cluster
+	}
+	if !info.Running {
+		return fmt.Errorf("cluster %s is not running: add-on %s is removed once it is", spec.Cluster, spec.Name)
 	}
 	kube, err := r.Clusters.Kube(ctx, name)
 	if err != nil {
 		return err
 	}
-	for i := len(objs) - 1; i >= 0; i-- {
-		if err := remove(ctx, kube, objs[i]); err != nil {
-			return err
-		}
-	}
-	return nil
+	return RemoveObjects(ctx, kube, objs)
 }
