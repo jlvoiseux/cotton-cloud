@@ -25,6 +25,8 @@ type FakeDocker struct {
 	Execs map[string][][]string
 	// ExecOutput is what Exec prints, keyed by the command's first word.
 	ExecOutput map[string]string
+	// ExecFunc, when set, answers Exec instead of ExecExit and ExecOutput.
+	ExecFunc func(container string, cmd []string) (int, string)
 	// FakeStats replaces what Stats reports for a container.
 	FakeStats map[string]ContainerStats
 	// FakeDisk is what DiskUsage reports; without volumes, every volume
@@ -309,6 +311,10 @@ func (f *FakeDocker) Exec(ctx context.Context, name string, cmd []string) (int, 
 		f.Execs = map[string][][]string{}
 	}
 	f.Execs[name] = append(f.Execs[name], cmd)
+	if f.ExecFunc != nil {
+		code, out := f.ExecFunc(name, cmd)
+		return code, out, nil
+	}
 	return f.ExecExit, f.ExecOutput[cmd[0]], nil
 }
 

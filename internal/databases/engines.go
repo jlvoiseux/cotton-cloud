@@ -5,6 +5,7 @@
 package databases
 
 import (
+	"encoding/json"
 	"fmt"
 	"math"
 	"net/url"
@@ -23,6 +24,10 @@ type Engine struct {
 	// 0 (and prints ReadyOutput, if set).
 	Ready       []string
 	ReadyOutput string
+	// SetPassword, if set, is the command that sets the master password to
+	// the engine's, run in the container while the database may still hold
+	// old, the password before.
+	SetPassword func(old string) []string
 }
 
 // Images are pinned to major versions, checked on arm64.
@@ -56,6 +61,11 @@ func Postgres(version, user, password, dbName string, port int, memory int64) (E
 		// During initialization Postgres listens on its socket only, so a
 		// TCP check passes only once the real server is up.
 		Ready: []string{"pg_isready", "-h", "127.0.0.1", "-p", p, "-U", user},
+		// The socket trusts local users: the old password is not needed.
+		SetPassword: func(string) []string {
+			return []string{"psql", "-p", p, "-U", user, "-d", "postgres", "-v", "ON_ERROR_STOP=1", "-qc",
+				"ALTER ROLE " + quoteIdent(user) + " PASSWORD " + quoteLiteral(password)}
+		},
 	}, nil
 }
 
@@ -86,7 +96,20 @@ func MongoDB(version, user, password string, port int, memory int64) (Engine, er
 		// (the first one: a peered VPC gives the container more).
 		Ready:       []string{"sh", "-c", `mongosh --quiet --host "$(hostname -i | cut -d' ' -f1)" --port ` + p + ` --eval 'db.adminCommand({ping: 1}).ok'`},
 		ReadyOutput: "1",
+		SetPassword: func(old string) []string {
+			return []string{"mongosh", "--quiet", "--port", p, "-u", user, "-p", old, "--authenticationDatabase", "admin",
+				"--eval", "db.getSiblingDB('admin').changeUserPassword(" + jsString(user) + ", " + jsString(password) + ")"}
+		},
 	}, nil
+}
+
+func quoteIdent(s string) string   { return `"` + strings.ReplaceAll(s, `"`, `""`) + `"` }
+func quoteLiteral(s string) string { return "'" + strings.ReplaceAll(s, "'", "''") + "'" }
+
+// jsString is s as a JavaScript string literal (JSON's is one).
+func jsString(s string) string {
+	b, _ := json.Marshal(s)
+	return string(b)
 }
 
 // DefaultValkeyVersion and DefaultRedisVersion are reported when

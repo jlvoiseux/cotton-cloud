@@ -170,6 +170,37 @@ func rejectUnsupported(p aws.Params, op string, names ...string) error {
 	return nil
 }
 
+// sameEngineVersion accepts an EngineVersion that names the current one
+// (the AWS provider sends it after every restore); upgrades are not
+// implemented.
+func sameEngineVersion(p aws.Params, op, current string) error {
+	v := p.String("EngineVersion")
+	if v == "" || v == current || strings.HasPrefix(current, v+".") || strings.HasPrefix(v, current+".") {
+		return nil
+	}
+	return notImplemented(op + " with EngineVersion (an upgrade from " + current + " to " + v + ")")
+}
+
+// maxPasswordHistory bounds the earlier passwords a spec keeps.
+const maxPasswordHistory = 5
+
+// changePassword sets a new master password, keeping the old one until the
+// database has applied it.
+func changePassword(password *string, history *[]string, next string) error {
+	if len(next) < 8 || len(next) > 128 || strings.ContainsAny(next, `/"@ `) {
+		return invalid("The parameter MasterUserPassword is not a valid password: it must hold 8 to 128 printable characters other than /, \", @ and space.")
+	}
+	if next == *password {
+		return nil
+	}
+	*history = append(*history, *password)
+	if len(*history) > maxPasswordHistory {
+		*history = (*history)[len(*history)-maxPasswordHistory:]
+	}
+	*password = next
+	return nil
+}
+
 func (s *service) createInstance(ctx context.Context, p aws.Params) (any, error) {
 	if err := rejectUnsupported(p, "CreateDBInstance", "ManageMasterUserPassword", "ReplicationSourceIdentifier",
 		"Domain", "EnableCustomerOwnedIp", "CustomIamInstanceProfile", "DBSnapshotIdentifier", "MultiTenant"); err != nil {
@@ -385,12 +416,23 @@ func (s *service) modifyInstance(ctx context.Context, p aws.Params) (any, error)
 	if err != nil {
 		return nil, err
 	}
-	if err := rejectUnsupported(p, "ModifyDBInstance", "EngineVersion", "MasterUserPassword", "DBPortNumber",
+	if err := rejectUnsupported(p, "ModifyDBInstance", "DBPortNumber",
 		"NewDBInstanceIdentifier", "DBSubnetGroupName", "ManageMasterUserPassword", "DBClusterIdentifier"); err != nil {
 		return nil, err
 	}
 	var spec model.DBInstanceSpec
 	o.DecodeSpec(&spec)
+	if err := sameEngineVersion(p, "ModifyDBInstance", spec.EngineVersion); err != nil {
+		return nil, err
+	}
+	if p.Has("MasterUserPassword") {
+		if spec.Cluster != "" {
+			return nil, invalid("The master password of a DocumentDB instance is its cluster's: use ModifyDBCluster")
+		}
+		if err := changePassword(&spec.MasterPassword, &spec.PasswordHistory, p.String("MasterUserPassword")); err != nil {
+			return nil, err
+		}
+	}
 	// Everything else is a record.
 	setString(p, "DBInstanceClass", &spec.Class)
 	setString(p, "StorageType", &spec.StorageType)

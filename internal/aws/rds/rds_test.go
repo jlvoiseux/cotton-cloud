@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	sdkaws "github.com/aws/aws-sdk-go-v2/aws"
@@ -105,8 +106,24 @@ func TestPostgresInstance(t *testing.T) {
 		t.Errorf("modify = %+v, %v", mod, err)
 	}
 	if _, err := f.rds.ModifyDBInstance(ctx, &sdkrds.ModifyDBInstanceInput{DBInstanceIdentifier: sdkaws.String("game-db"),
-		MasterUserPassword: sdkaws.String("x")}); code(err) != aws.NotImplementedCode {
+		MasterUserPassword: sdkaws.String("x")}); code(err) != "InvalidParameterValue" {
+		t.Errorf("short password: %v", err)
+	}
+	// What the AWS provider sends after a restore: the version it has, and
+	// its password.
+	if _, err := f.rds.ModifyDBInstance(ctx, &sdkrds.ModifyDBInstanceInput{DBInstanceIdentifier: sdkaws.String("game-db"),
+		EngineVersion: sdkaws.String("17"), MasterUserPassword: sdkaws.String("another-secret")}); err != nil {
 		t.Errorf("password change: %v", err)
+	}
+	o, _ := f.st.Get(model.KindDBInstance, "game-db")
+	var changed model.DBInstanceSpec
+	o.DecodeSpec(&changed)
+	if changed.MasterPassword != "another-secret" || len(changed.PasswordHistory) != 1 || changed.PasswordHistory[0] != "secret" {
+		t.Errorf("password = %q, history %v", changed.MasterPassword, changed.PasswordHistory)
+	}
+	if _, err := f.rds.ModifyDBInstance(ctx, &sdkrds.ModifyDBInstanceInput{DBInstanceIdentifier: sdkaws.String("game-db"),
+		EngineVersion: sdkaws.String("16")}); code(err) != aws.NotImplementedCode {
+		t.Errorf("version change: %v", err)
 	}
 
 	del := &sdkrds.DeleteDBInstanceInput{DBInstanceIdentifier: sdkaws.String("game-db"), SkipFinalSnapshot: sdkaws.Bool(true)}
@@ -179,6 +196,7 @@ func TestSnapshots(t *testing.T) {
 		DBInstanceIdentifier: sdkaws.String("prod-db"), Engine: sdkaws.String("postgres"), EngineVersion: sdkaws.String("17"),
 		DBInstanceClass: sdkaws.String("db.t4g.small"), AllocatedStorage: sdkaws.Int32(20), DBName: sdkaws.String("game"),
 		MasterUsername: sdkaws.String("app"), MasterUserPassword: sdkaws.String("secret"), DBSubnetGroupName: sdkaws.String("db"),
+		StorageEncrypted: sdkaws.Bool(true),
 	})
 	snap, err := f.rds.CreateDBSnapshot(ctx, &sdkrds.CreateDBSnapshotInput{DBInstanceIdentifier: sdkaws.String("prod-db"), DBSnapshotIdentifier: sdkaws.String("nightly")})
 	if err != nil || *snap.DBSnapshot.Status != "creating" || *snap.DBSnapshot.DBSnapshotArn != "arn:aws:rds:us-east-1:123456789012:snapshot:nightly" {
@@ -201,7 +219,8 @@ func TestSnapshots(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if db := restored.DBInstance; *db.DBInstanceClass != "db.t4g.micro" || *db.MasterUsername != "app" || *db.DBName != "game" {
+	if db := restored.DBInstance; *db.DBInstanceClass != "db.t4g.micro" || *db.MasterUsername != "app" || *db.DBName != "game" ||
+		!*db.StorageEncrypted {
 		t.Errorf("restored %+v", db)
 	}
 	o, _ := f.st.Get(model.KindDBInstance, "dev-db")
@@ -240,6 +259,14 @@ func TestClusterSnapshots(t *testing.T) {
 		MasterUsername: sdkaws.String("horde"), MasterUserPassword: sdkaws.String("pw"), DBSubnetGroupName: sdkaws.String("db")}); err != nil {
 		t.Fatal(err)
 	}
+	// The snapshot keeps the password at the time.
+	if _, err := f.docdb.ModifyDBCluster(ctx, &docdb.ModifyDBClusterInput{DBClusterIdentifier: sdkaws.String("horde"),
+		EngineVersion: sdkaws.String("5.0.0"), MasterUserPassword: sdkaws.String("rotated-password")}); err != nil {
+		t.Errorf("modify cluster password: %v", err)
+	}
+	if o, _ := f.st.Get(model.KindDBCluster, "horde"); !strings.Contains(string(o.Spec), `"passwordHistory":["pw"]`) {
+		t.Errorf("cluster spec = %s", o.Spec)
+	}
 	if _, err := f.docdb.CreateDBClusterSnapshot(ctx, &docdb.CreateDBClusterSnapshotInput{DBClusterIdentifier: sdkaws.String("horde"),
 		DBClusterSnapshotIdentifier: sdkaws.String("before-upgrade")}); err != nil {
 		t.Fatal(err)
@@ -256,7 +283,7 @@ func TestClusterSnapshots(t *testing.T) {
 	o, _ := f.st.Get(model.KindDBCluster, "horde-copy")
 	var spec model.DBClusterSpec
 	o.DecodeSpec(&spec)
-	if spec.RestoreFrom != "before-upgrade" || spec.MasterPassword != "pw" || spec.SubnetGroup != "db" {
+	if spec.RestoreFrom != "before-upgrade" || spec.MasterPassword != "rotated-password" || spec.SubnetGroup != "db" {
 		t.Errorf("restored %+v", spec)
 	}
 	if _, err := f.docdb.DeleteDBCluster(ctx, &docdb.DeleteDBClusterInput{DBClusterIdentifier: sdkaws.String("horde"),

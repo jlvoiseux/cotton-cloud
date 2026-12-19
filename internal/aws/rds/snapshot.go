@@ -89,7 +89,7 @@ func (s *service) dbSnapshot(o *store.Object) xmlDBSnapshot {
 		AllocatedStorage: spec.AllocatedStorage, Status: status, Port: spec.Port, AvailabilityZone: spec.AvailabilityZone,
 		VpcId: spec.VPCID, InstanceCreateTime: spec.SourceCreatedAt, MasterUsername: spec.MasterUsername,
 		EngineVersion: spec.EngineVersion, LicenseModel: licenseModel(spec.Engine), SnapshotType: spec.Type,
-		PercentProgress: progress, StorageType: spec.StorageType, DBSnapshotArn: spec.ARN,
+		PercentProgress: progress, StorageType: spec.StorageType, DBSnapshotArn: spec.ARN, Encrypted: spec.StorageEncrypted,
 		DbiResourceId: "db-" + strings.ToUpper(o.ID), TagList: tagList(o.Tags), SnapshotTarget: "region",
 	}
 	if status == "available" {
@@ -107,6 +107,7 @@ func (s *service) clusterSnapshot(o *store.Object) xmlDBClusterSnapshot {
 		Engine: spec.Engine, Status: status, Port: spec.Port, VpcId: spec.VPCID, ClusterCreateTime: spec.SourceCreatedAt,
 		MasterUsername: spec.MasterUsername, EngineVersion: spec.EngineVersion, LicenseModel: "docdb",
 		SnapshotType: spec.Type, PercentProgress: progress, DBClusterSnapshotArn: spec.ARN, TagList: tagList(o.Tags),
+		StorageEncrypted: spec.StorageEncrypted,
 	}
 	if status == "available" {
 		x.SnapshotCreateTime = spec.CreatedAt
@@ -121,6 +122,7 @@ func SnapshotOfInstance(id aws.Identity, snapshot, instance string, spec model.D
 		Type: typ, MasterUsername: spec.MasterUsername, MasterPassword: spec.MasterPassword, DBName: spec.DBName,
 		Port: spec.Port, VPCID: spec.VPCID, SubnetGroup: spec.SubnetGroup, Class: spec.Class,
 		AllocatedStorage: spec.AllocatedStorage, StorageType: spec.StorageType, AvailabilityZone: spec.AvailabilityZone,
+		StorageEncrypted: spec.StorageEncrypted, KMSKeyID: spec.KMSKeyID,
 		SourceCreatedAt: spec.CreatedAt, CreatedAt: time.Now().UTC().Format(time.RFC3339),
 	}
 }
@@ -131,6 +133,7 @@ func SnapshotOfCluster(id aws.Identity, snapshot, cluster string, spec model.DBC
 		ARN: id.ARN("rds", "cluster-snapshot:"+snapshot), Source: cluster, Engine: spec.Engine, EngineVersion: spec.EngineVersion,
 		Type: typ, MasterUsername: spec.MasterUsername, MasterPassword: spec.MasterPassword, Port: spec.Port,
 		VPCID: spec.VPCID, SubnetGroup: spec.SubnetGroup, StorageType: spec.StorageType,
+		StorageEncrypted: spec.StorageEncrypted, KMSKeyID: spec.KMSKeyID,
 		SourceCreatedAt: spec.CreatedAt, CreatedAt: time.Now().UTC().Format(time.RFC3339),
 	}
 }
@@ -367,6 +370,7 @@ func (s *service) restoreDBInstanceFromDBSnapshot(ctx context.Context, p aws.Par
 		"AllocatedStorage": fmt.Sprint(snap.AllocatedStorage), "StorageType": snap.StorageType,
 		"DBSubnetGroupName": snap.SubnetGroup, "Port": fmt.Sprint(snap.Port),
 	})
+	inheritEncryption(q, snap)
 	delete(q, "DBSnapshotIdentifier")
 	q[restoreFromKey] = snapID
 	return s.createInstance(ctx, q)
@@ -386,9 +390,21 @@ func (s *service) restoreDBClusterFromSnapshot(ctx context.Context, p aws.Params
 		"Engine": snap.Engine, "EngineVersion": snap.EngineVersion, "MasterUsername": snap.MasterUsername,
 		"MasterUserPassword": snap.MasterPassword, "DBSubnetGroupName": snap.SubnetGroup, "Port": fmt.Sprint(snap.Port),
 	})
+	inheritEncryption(q, snap)
 	delete(q, "SnapshotIdentifier")
 	q[restoreFromKey] = snapID
 	return s.createCluster(ctx, q)
+}
+
+// inheritEncryption encrypts a restore as its snapshot was (the restore
+// calls take no StorageEncrypted; a cluster restore may name a KMS key).
+func inheritEncryption(q aws.Params, snap model.DBSnapshotSpec) {
+	if snap.StorageEncrypted {
+		q["StorageEncrypted"] = "true"
+		if !q.Has("KmsKeyId") && snap.KMSKeyID != "" {
+			q["KmsKeyId"] = snap.KMSKeyID
+		}
+	}
 }
 
 // restoreFromKey passes the snapshot of a restore to the create calls; no

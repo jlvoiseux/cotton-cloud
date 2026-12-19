@@ -236,12 +236,20 @@ func (s *service) modifyCluster(ctx context.Context, p aws.Params) (any, error) 
 	if err != nil {
 		return nil, err
 	}
-	if err := rejectUnsupported(p, "ModifyDBCluster", "EngineVersion", "MasterUserPassword", "Port",
+	if err := rejectUnsupported(p, "ModifyDBCluster", "Port",
 		"NewDBClusterIdentifier", "ManageMasterUserPassword"); err != nil {
 		return nil, err
 	}
 	var spec model.DBClusterSpec
 	o.DecodeSpec(&spec)
+	if err := sameEngineVersion(p, "ModifyDBCluster", spec.EngineVersion); err != nil {
+		return nil, err
+	}
+	if p.Has("MasterUserPassword") {
+		if err := changePassword(&spec.MasterPassword, &spec.PasswordHistory, p.String("MasterUserPassword")); err != nil {
+			return nil, err
+		}
+	}
 	setString(p, "PreferredBackupWindow", &spec.BackupWindow)
 	setString(p, "PreferredMaintenanceWindow", &spec.MaintenanceWindow)
 	setString(p, "DBClusterParameterGroupName", &spec.ParameterGroup)

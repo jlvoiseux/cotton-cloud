@@ -2,6 +2,8 @@ package databases
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"strings"
 	"time"
@@ -27,6 +29,10 @@ type Desired struct {
 	// once the database is up.
 	Backup  Backup
 	Restore *Restore
+	// Password is the master password, which the database is set to once
+	// up; it may hold one of PasswordHistory (newest last) until then.
+	Password        string
+	PasswordHistory []string
 	// FinalSnapshot (of FinalSnapshotKind) is taken before the container
 	// is removed.
 	FinalSnapshotKind, FinalSnapshot string
@@ -105,6 +111,9 @@ func (r *Reconciler) Reconcile(ctx context.Context, o *store.Object) (reconcile.
 	code, out, err := r.Docker.Exec(ctx, name, d.Engine.Ready)
 	if err != nil || code != 0 || !strings.Contains(out, d.Engine.ReadyOutput) {
 		return reconcile.Outcome{Phase: store.PhasePending, Status: status, RequeueAfter: 2 * time.Second}, nil
+	}
+	if err := r.syncPassword(ctx, name, d, &status, prev.PasswordHash); err != nil {
+		return reconcile.Outcome{Phase: store.PhasePending, Status: status}, err
 	}
 	if d.Restore != nil && status.Restored != d.Restore.ID {
 		if d.Restore.File == "" {
@@ -202,4 +211,38 @@ func (c Choose) Reconcile(ctx context.Context, o *store.Object) (reconcile.Outco
 
 func (c Choose) Finalize(ctx context.Context, o *store.Object) error {
 	return c.Pick(o).Finalize(ctx, o)
+}
+
+func passwordHash(p string) string {
+	sum := sha256.Sum256([]byte(p))
+	return hex.EncodeToString(sum[:])
+}
+
+// syncPassword sets the database's master password to d.Password, once
+// per change (ModifyDBInstance and ModifyDBCluster change it, and a
+// container initialized with another password keeps that one).
+func (r *Reconciler) syncPassword(ctx context.Context, name string, d Desired, status *model.DBStatus, applied string) error {
+	want := passwordHash(d.Password)
+	status.PasswordHash = applied
+	if d.Engine.SetPassword == nil || d.Password == "" || applied == want {
+		return nil
+	}
+	// The newest password first: the container may already hold it.
+	candidates := []string{d.Password}
+	for i := len(d.PasswordHistory) - 1; i >= 0; i-- {
+		candidates = append(candidates, d.PasswordHistory[i])
+	}
+	var last string
+	for _, old := range candidates {
+		code, out, err := r.Docker.Exec(ctx, name, d.Engine.SetPassword(old))
+		if err == nil && code == 0 {
+			status.PasswordHash = want
+			return nil
+		}
+		last = strings.TrimSpace(out)
+		if err != nil {
+			last = err.Error()
+		}
+	}
+	return fmt.Errorf("set the master password: %s", last)
 }

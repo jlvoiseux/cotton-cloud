@@ -34,6 +34,9 @@ type DBSnapshotSpec struct {
 	AllocatedStorage int    `json:"allocatedStorage"`
 	StorageType      string `json:"storageType"`
 	AvailabilityZone string `json:"availabilityZone,omitempty"`
+	// A restore is encrypted as the source was.
+	StorageEncrypted bool   `json:"storageEncrypted,omitempty"`
+	KMSKeyID         string `json:"kmsKeyId,omitempty"`
 	SourceCreatedAt  string `json:"sourceCreatedAt"`
 	CreatedAt        string `json:"createdAt"`
 	// Imported snapshots come from cotton restore: their file is already
@@ -65,15 +68,18 @@ type SubnetGroupSpec struct {
 // its VPC's network) or a DocumentDB instance (a record served by its
 // cluster's container).
 type DBInstanceSpec struct {
-	ARN                 string   `json:"arn"`
-	ResourceID          string   `json:"resourceId"` // db-..., the provider's id
-	Engine              string   `json:"engine"`
-	EngineVersion       string   `json:"engineVersion"`
-	Class               string   `json:"class"`
-	Cluster             string   `json:"cluster,omitempty"` // DocumentDB
-	DBName              string   `json:"dbName,omitempty"`
-	MasterUsername      string   `json:"masterUsername,omitempty"`
-	MasterPassword      string   `json:"masterPassword,omitempty"`
+	ARN            string `json:"arn"`
+	ResourceID     string `json:"resourceId"` // db-..., the provider's id
+	Engine         string `json:"engine"`
+	EngineVersion  string `json:"engineVersion"`
+	Class          string `json:"class"`
+	Cluster        string `json:"cluster,omitempty"` // DocumentDB
+	DBName         string `json:"dbName,omitempty"`
+	MasterUsername string `json:"masterUsername,omitempty"`
+	MasterPassword string `json:"masterPassword,omitempty"`
+	// PasswordHistory are the earlier master passwords, newest last: the
+	// database may still hold one until the change is applied.
+	PasswordHistory     []string `json:"passwordHistory,omitempty"`
 	Port                int      `json:"port"`
 	SubnetGroup         string   `json:"subnetGroup"`
 	VPCID               string   `json:"vpcId"`
@@ -115,6 +121,7 @@ type DBClusterSpec struct {
 	EngineVersion      string   `json:"engineVersion"`
 	MasterUsername     string   `json:"masterUsername"`
 	MasterPassword     string   `json:"masterPassword"`
+	PasswordHistory    []string `json:"passwordHistory,omitempty"` // as DBInstanceSpec's
 	Port               int      `json:"port"`
 	SubnetGroup        string   `json:"subnetGroup"`
 	VPCID              string   `json:"vpcId"`
@@ -179,6 +186,9 @@ type DBStatus struct {
 	// Restored is the dump loaded into the database (a snapshot id or a
 	// seed file), so it is loaded once.
 	Restored string `json:"restored,omitempty"`
+	// PasswordHash is the SHA-256 of the master password the database was
+	// last set to.
+	PasswordHash string `json:"passwordHash,omitempty"`
 }
 
 // TagMaxMemoryPolicy sets an ElastiCache group's eviction policy

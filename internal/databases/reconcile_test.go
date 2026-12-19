@@ -2,6 +2,8 @@ package databases
 
 import (
 	"context"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/jlvoiseux/cotton_cloud/internal/environments"
@@ -112,5 +114,61 @@ func TestEngineVersions(t *testing.T) {
 	}
 	if _, err := MongoDB("5.0.0", "u", "p", 27017, 0); err != nil {
 		t.Error(err)
+	}
+}
+
+// A password changed by ModifyDBCluster is set in the database, which
+// still holds an older one.
+func TestPasswordChange(t *testing.T) {
+	st, _ := store.Open(":memory:")
+	defer st.Close()
+	ctx := context.Background()
+	docker := runtime.NewFakeDocker()
+	st.Create(model.KindVPC, "vpc-1", "", model.VPCSpec{}, nil)
+	st.UpdateStatus(model.KindVPC, "vpc-1", store.StatusUpdate{Phase: store.PhaseActive})
+	docker.EnsureNetwork(ctx, "t-vpc-1", nil)
+	o, _ := st.Create(model.KindDBCluster, "horde", "", model.DBClusterSpec{}, nil)
+
+	held := "first-password" // what the database holds
+	var changes int
+	docker.ExecFunc = func(_ string, cmd []string) (int, string) {
+		if cmd[0] != "mongosh" || cmd[len(cmd)-2] != "--eval" || !strings.Contains(cmd[len(cmd)-1], "changeUserPassword") {
+			return 0, "1" // the readiness check
+		}
+		if old := cmd[slices.Index(cmd, "-p")+1]; old != held {
+			return 1, "MongoServerError: Authentication failed."
+		}
+		changes++
+		held = cmd[len(cmd)-1][strings.LastIndex(cmd[len(cmd)-1], `, "`)+3 : len(cmd[len(cmd)-1])-2]
+		return 0, ""
+	}
+	password, history := "first-password", []string(nil)
+	r := &Reconciler{Instance: "t", Store: st, Docker: docker, Desired: func(*store.Object) (Desired, error) {
+		e, err := MongoDB("5.0.0", "horde", password, 27017, 0)
+		return Desired{VPCID: "vpc-1", Service: "docdb", Engine: e, Password: password, PasswordHistory: history}, err
+	}}
+	reconcileOnce := func() model.DBStatus {
+		t.Helper()
+		out, err := r.Reconcile(ctx, o)
+		if err != nil || out.Phase != "" {
+			t.Fatalf("reconcile: %+v, %v", out, err)
+		}
+		st.UpdateStatus(o.Kind, o.ID, store.StatusUpdate{Phase: store.PhaseActive, Status: out.Status})
+		o, _ = st.Get(o.Kind, o.ID)
+		return out.Status.(model.DBStatus)
+	}
+
+	first := reconcileOnce()
+	if first.PasswordHash != passwordHash("first-password") {
+		t.Errorf("hash = %q", first.PasswordHash)
+	}
+	reconcileOnce()
+	if changes != 1 {
+		t.Errorf("set %d times for one password", changes)
+	}
+	// Two changes before the database was reached: it holds the oldest.
+	password, history = "third-password", []string{"first-password", "second-password"}
+	if s := reconcileOnce(); held != "third-password" || s.PasswordHash != passwordHash("third-password") {
+		t.Errorf("database holds %q, hash %q", held, s.PasswordHash)
 	}
 }
