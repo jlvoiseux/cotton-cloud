@@ -126,8 +126,9 @@ func (s *service) putParameter(ctx context.Context, p aws.Params) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := p.Unsupported("ssm", "PutParameter", "AllowedPattern"); err != nil {
-		return nil, err
+	// The Terraform provider sends an empty AllowedPattern when none is set.
+	if p.String("AllowedPattern") != "" {
+		return nil, aws.NotImplemented("ssm", "PutParameter with AllowedPattern")
 	}
 	value := p.String("Value")
 	if value == "" {

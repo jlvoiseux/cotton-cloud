@@ -128,3 +128,16 @@ func TestParameters(t *testing.T) {
 		}
 	}
 }
+
+// The Terraform provider sends an empty AllowedPattern on every put.
+func TestEmptyAllowedPattern(t *testing.T) {
+	c, ctx := setup(t), context.Background()
+	if _, err := c.PutParameter(ctx, &sdkssm.PutParameterInput{Name: sdkaws.String("/p/empty"), Value: sdkaws.String("v"),
+		Type: types.ParameterTypeString, AllowedPattern: sdkaws.String("")}); err != nil {
+		t.Fatalf("empty AllowedPattern: %v", err)
+	}
+	if _, err := c.PutParameter(ctx, &sdkssm.PutParameterInput{Name: sdkaws.String("/p/pattern"), Value: sdkaws.String("v"),
+		Type: types.ParameterTypeString, AllowedPattern: sdkaws.String("^v$")}); code(err) != "CottonCloudNotImplemented" {
+		t.Fatalf("AllowedPattern: %v", err)
+	}
+}
