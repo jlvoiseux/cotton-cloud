@@ -92,13 +92,16 @@ environment.
   filter and route nothing; launch templates are refused.
 - Peering is one-way (requester to accepter); every client sees every Route 53 zone.
 - Node group version updates are not implemented.
-- One container per database: no replicas, failover or Aurora.
+- One container per database: no replicas, failover or Aurora. Engine version
+  upgrades are not implemented; master password changes are.
 - The CloudWatch API itself (metrics, logs, alarms) is not served: dashboards and alerts
   are Grafana and Prometheus configuration.
 - The per-cluster Headlamp add-on is not implemented.
 - Start an environment before applying to it: the Kubernetes and Helm providers cannot
   reach a stopped cluster. An add-on deleted while its environment is stopped stays in
   the cluster.
+- In-cluster workloads that call S3's ListBuckets on the store directly get an empty
+  list: only the proxy on the Mac answers it (from the store's filer).
 - After Docker restarts, S3 can answer 502 for up to 30 s, until the next resync finds
   the store's new port.
 
