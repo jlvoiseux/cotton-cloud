@@ -128,7 +128,7 @@ func ParseFlags(name string, args []string) (Config, error) {
 }
 
 // loopback refuses an address other machines could reach: the API has no
-// authentication (see SECURITY.md).
+// authentication (see Security in the README).
 func loopback(addr string) error {
 	host, _, err := net.SplitHostPort(addr)
 	if err != nil {
