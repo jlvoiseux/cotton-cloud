@@ -452,53 +452,53 @@ func (s *service) updateNodegroupConfig(r *http.Request) (any, error) {
 	if present(req.NodeRepair) {
 		return nil, &apierr.NotImplementedError{Service: "eks", Operation: "UpdateNodegroupConfig with nodeRepairConfig"}
 	}
-	if o.Deleting {
-		return nil, inUse("Node group is being deleted")
-	}
-	var spec model.EKSNodegroupSpec
-	o.DecodeSpec(&spec)
-	if err := applyScaling(&spec, req.ScalingConfig); err != nil {
-		return nil, err
-	}
-	if err := applyUpdateConfig(&spec, req.UpdateConfig); err != nil {
-		return nil, err
-	}
-	if l := req.Labels; l != nil {
-		if spec.Labels == nil {
-			spec.Labels = map[string]string{}
+	// Read, change and write in one go: the cluster autoscaler resizes
+	// the same spec.
+	err = store.MutateSpec(s.store, o.Kind, o.ID, func(o *store.Object, spec *model.EKSNodegroupSpec) error {
+		if o.Deleting {
+			return inUse("Node group is being deleted")
 		}
-		for k, v := range l.AddOrUpdate {
-			spec.Labels[k] = v
+		if err := applyScaling(spec, req.ScalingConfig); err != nil {
+			return err
 		}
-		for _, k := range l.Remove {
-			delete(spec.Labels, k)
+		if err := applyUpdateConfig(spec, req.UpdateConfig); err != nil {
+			return err
 		}
-	}
-	if t := req.Taints; t != nil {
-		var kept []model.Taint
-		for _, old := range spec.Taints {
-			drop := false
-			for _, r := range append(append([]model.Taint{}, t.Remove...), t.AddOrUpdate...) {
-				if r.Key == old.Key && (r.Effect == "" || r.Effect == old.Effect) {
-					drop = true
+		if l := req.Labels; l != nil {
+			if spec.Labels == nil {
+				spec.Labels = map[string]string{}
+			}
+			for k, v := range l.AddOrUpdate {
+				spec.Labels[k] = v
+			}
+			for _, k := range l.Remove {
+				delete(spec.Labels, k)
+			}
+		}
+		if t := req.Taints; t != nil {
+			var kept []model.Taint
+			for _, old := range spec.Taints {
+				drop := false
+				for _, r := range append(append([]model.Taint{}, t.Remove...), t.AddOrUpdate...) {
+					if r.Key == old.Key && (r.Effect == "" || r.Effect == old.Effect) {
+						drop = true
+					}
+				}
+				if !drop {
+					kept = append(kept, old)
 				}
 			}
-			if !drop {
-				kept = append(kept, old)
+			for _, n := range t.AddOrUpdate {
+				if _, ok := model.KubeEffects[n.Effect]; !ok || n.Key == "" {
+					return invalid(fmt.Sprintf("invalid taint %+v", n))
+				}
+				kept = append(kept, n)
 			}
+			spec.Taints = kept
 		}
-		for _, n := range t.AddOrUpdate {
-			if _, ok := model.KubeEffects[n.Effect]; !ok || n.Key == "" {
-				return nil, invalid(fmt.Sprintf("invalid taint %+v", n))
-			}
-			kept = append(kept, n)
-		}
-		spec.Taints = kept
-	}
-	if err := s.checkHostPorts(o.ID, spec); err != nil {
-		return nil, err
-	}
-	if err := s.store.UpdateSpec(o.Kind, o.ID, spec); err != nil {
+		return s.checkHostPorts(o.ID, *spec)
+	})
+	if err != nil {
 		return nil, err
 	}
 	o, _ = s.store.Get(o.Kind, o.ID)

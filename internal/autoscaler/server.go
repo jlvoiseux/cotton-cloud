@@ -17,7 +17,6 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
-	"sync"
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -48,8 +47,6 @@ type Server struct {
 	Instance string
 	Cluster  string
 	Store    *store.Store
-
-	mu sync.Mutex // serializes size changes
 }
 
 type group struct {
@@ -149,21 +146,25 @@ func (s *Server) NodeGroupTargetSize(ctx context.Context, req *protos.NodeGroupT
 	return &protos.NodeGroupTargetSizeResponse{TargetSize: int32(g.spec.DesiredSize)}, nil
 }
 
+// resize changes a group's spec. The API may change it at the same time:
+// the change is retried on the latest spec rather than lost.
 func (s *Server) resize(id string, change func(g group, spec *model.EKSNodegroupSpec) error) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	g, err := s.group(id)
 	if err != nil {
 		return err
 	}
-	spec := g.spec
-	if err := change(g, &spec); err != nil {
-		return err
-	}
-	if err := s.Store.UpdateSpec(model.KindEKSNodegroup, g.o.ID, spec); err != nil {
+	err = store.MutateSpec(s.Store, model.KindEKSNodegroup, g.o.ID, func(o *store.Object, spec *model.EKSNodegroupSpec) error {
+		if o.Deleting || !Enabled(o.Tags) {
+			return status.Errorf(codes.NotFound, "node group %s is not autoscaled in cluster %s", id, s.Cluster)
+		}
+		g := group{o: o, spec: *spec}
+		o.DecodeStatus(&g.status)
+		return change(g, spec)
+	})
+	if _, ok := status.FromError(err); !ok {
 		return status.Error(codes.Internal, err.Error())
 	}
-	return nil
+	return err
 }
 
 func (s *Server) NodeGroupIncreaseSize(ctx context.Context, req *protos.NodeGroupIncreaseSizeRequest) (*protos.NodeGroupIncreaseSizeResponse, error) {
