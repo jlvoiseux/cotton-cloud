@@ -45,11 +45,26 @@ var defaultCodes = ErrorCodes{
 	InvalidParameter: "InvalidParameterValue",
 }
 
+// withDefaults fills the fields a service left empty.
+func (c ErrorCodes) withDefaults() ErrorCodes {
+	if c.NotFound == "" {
+		c.NotFound = defaultCodes.NotFound
+	}
+	if c.NotFoundStatus == 0 {
+		c.NotFoundStatus = defaultCodes.NotFoundStatus
+	}
+	if c.AlreadyExists == "" {
+		c.AlreadyExists = defaultCodes.AlreadyExists
+	}
+	if c.InvalidParameter == "" {
+		c.InvalidParameter = defaultCodes.InvalidParameter
+	}
+	return c
+}
+
 // toAWSError maps any error a service returns to the error the client sees.
 func toAWSError(err error, codes ErrorCodes) *Error {
-	if codes == (ErrorCodes{}) {
-		codes = defaultCodes
-	}
+	codes = codes.withDefaults()
 	var (
 		awsErr  *Error
 		nf      *apierr.NotFoundError
@@ -63,11 +78,7 @@ func toAWSError(err error, codes ErrorCodes) *Error {
 	case errors.As(err, &notImpl):
 		return NotImplemented(notImpl.Service, notImpl.Operation)
 	case errors.As(err, &nf):
-		status := codes.NotFoundStatus
-		if status == 0 {
-			status = http.StatusBadRequest
-		}
-		return &Error{Code: codes.NotFound, Message: err.Error(), Status: status}
+		return &Error{Code: codes.NotFound, Message: err.Error(), Status: codes.NotFoundStatus}
 	case errors.As(err, &ae):
 		return &Error{Code: codes.AlreadyExists, Message: err.Error(), Status: http.StatusConflict}
 	case errors.As(err, &inv):
