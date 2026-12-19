@@ -47,6 +47,9 @@ type Config struct {
 	// WebhookPort serves Kubernetes admission webhooks over TLS (0 picks
 	// a free port).
 	WebhookPort int
+	// DNSPort serves the Route 53 zones on the Mac's loopback, UDP and
+	// TCP (0 picks a free port).
+	DNSPort int
 	// Mirror runs pull-through caches of the public registries for the
 	// clusters' nodes.
 	Mirror bool
@@ -72,6 +75,7 @@ func ParseFlags(name string, args []string) (Config, error) {
 	fs.Float64Var(&c.MemoryScale, "memory-scale", envFloat("MEMORY_SCALE", 0.5), "share of an instance's AWS memory its container gets")
 	fs.StringVar(&c.VolumesDir, "volumes-dir", env("VOLUMES_DIR", filepath.Join(home, "CottonData")), "Mac folder behind the st1 volume class")
 	fs.StringVar(&c.ServerMemory, "server-memory", env("SERVER_MEMORY", "2g"), "memory cap of each cluster's control plane node")
+	fs.IntVar(&c.DNSPort, "dns-port", envInt("DNS_PORT", 4572), "DNS port on the Mac for the Route 53 zones (UDP and TCP)")
 	fs.IntVar(&c.WebhookPort, "webhook-port", envInt("WEBHOOK_PORT", 4571), "admission webhook (TLS) port on the Mac")
 	fs.BoolVar(&c.Mirror, "mirror", env("MIRROR", "true") == "true", "cache public images pulled by cluster nodes")
 	minMem := fs.String("min-vm-memory", env("MIN_VM_MEMORY", "32Gi"), "Docker VM memory below which a warning is shown")

@@ -194,6 +194,22 @@ func (f *FakeDocker) Connect(ctx context.Context, network, container string, ali
 	return nil
 }
 
+func (f *FakeDocker) NetworkContainers(ctx context.Context, network string) ([]string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.Fail != nil {
+		return nil, f.Fail
+	}
+	var out []string
+	for name, c := range f.Containers {
+		if _, ok := c.Networks[network]; ok {
+			out = append(out, name)
+		}
+	}
+	sort.Strings(out)
+	return out, nil
+}
+
 func (f *FakeDocker) Disconnect(ctx context.Context, network, container string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()

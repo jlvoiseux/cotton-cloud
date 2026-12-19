@@ -105,6 +105,9 @@ type Docker interface {
 	// Connect attaches a container to a network, if not attached already.
 	Connect(ctx context.Context, network, container string, aliases []string) error
 	Disconnect(ctx context.Context, network, container string) error
+	// NetworkContainers lists the containers attached to a network (none
+	// when it does not exist).
+	NetworkContainers(ctx context.Context, network string) ([]string, error)
 	RemoveVolume(ctx context.Context, name string) error
 	// ListVolumes lists the volumes whose names start with prefix. Volumes
 	// created by mounting carry no labels, so they are found by name.
@@ -370,6 +373,22 @@ func (d *dockerClient) Disconnect(ctx context.Context, net, ctr string) error {
 		return nil
 	}
 	return err
+}
+
+func (d *dockerClient) NetworkContainers(ctx context.Context, name string) ([]string, error) {
+	n, err := d.c.NetworkInspect(ctx, name, network.InspectOptions{})
+	if client.IsErrNotFound(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, c := range n.Containers {
+		out = append(out, c.Name)
+	}
+	sort.Strings(out)
+	return out, nil
 }
 
 func (d *dockerClient) RemoveVolume(ctx context.Context, name string) error {

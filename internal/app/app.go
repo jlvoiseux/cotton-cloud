@@ -20,10 +20,12 @@ import (
 	"github.com/jlvoiseux/cotton_cloud/internal/aws/elasticache"
 	"github.com/jlvoiseux/cotton_cloud/internal/aws/iam"
 	"github.com/jlvoiseux/cotton_cloud/internal/aws/rds"
+	"github.com/jlvoiseux/cotton_cloud/internal/aws/route53"
 	"github.com/jlvoiseux/cotton_cloud/internal/aws/s3control"
 	"github.com/jlvoiseux/cotton_cloud/internal/aws/ssm"
 	"github.com/jlvoiseux/cotton_cloud/internal/aws/sts"
 	"github.com/jlvoiseux/cotton_cloud/internal/console"
+	"github.com/jlvoiseux/cotton_cloud/internal/dns"
 	"github.com/jlvoiseux/cotton_cloud/internal/eks"
 	"github.com/jlvoiseux/cotton_cloud/internal/environments"
 	"github.com/jlvoiseux/cotton_cloud/internal/metrics"
@@ -42,6 +44,8 @@ import (
 
 type App struct {
 	registry *registry.Client
+	// DNS answers for the Route 53 zones.
+	DNS *dns.Responder
 
 	Config   Config
 	Store    *store.Store
@@ -106,6 +110,7 @@ func New(cfg Config) (*App, error) {
 		Docker: docker, VolumesDir: cfg.VolumesDir, ServerMemory: cfg.ServerMemory}
 	a.Manager.Register(regional.Kind, &regional.Reconciler{Set: a.Regional, Docker: docker})
 	a.Manager.Register(model.KindVPC, &vpc.Reconciler{Instance: cfg.Instance, Docker: docker, Regional: a.Regional})
+	a.Manager.Register(model.KindVPCPeering, &vpc.PeeringReconciler{Instance: cfg.Instance, Docker: docker, Regional: a.Regional})
 	a.Manager.Register(model.KindEKSCluster, a.clusterReconciler)
 	a.registerDatabases()
 	a.registerSnapshots()
@@ -127,6 +132,9 @@ func New(cfg Config) (*App, error) {
 	a.registry = reg
 	a.Facade.AddJSON(ecr.New(id, st, reg, a.registryHost))
 	a.Facade.AddJSON(ssm.New(id, st))
+	a.Facade.AddRest(route53.New(id, st))
+	a.DNS = &dns.Responder{Store: st, Addr: fmt.Sprintf("127.0.0.1:%d", cfg.DNSPort)}
+	a.Facade.HandleInternal("GET /_cotton/dns", a.dnsHandler())
 	a.Facade.HandleInternal("POST /_cotton/eks/authenticate", eks.WebhookHandler(cfg.AccountID))
 	a.Facade.HandleInternal("GET /_cotton/eks/pod-identity/{cluster}/credentials", eks.PodIdentityCredentials(cfg.Instance, id, st, a.Clusters))
 	tlsConfig, ca, err := server.SelfSigned(filepath.Join(cfg.DataDir, "webhook"), []string{"host.k3d.internal", "host.docker.internal", "localhost", "127.0.0.1"})
@@ -186,6 +194,9 @@ func (a *App) Run(ctx context.Context) error {
 	if err := a.Webhooks.Start(); err != nil {
 		return err
 	}
+	if err := a.DNS.Start(); err != nil {
+		return err
+	}
 	if a.Config.Observability {
 		// Prometheus scrapes the API on its actual port.
 		hash, err := a.Stack.WriteConfig(portOf(a.Server.Addr()))
@@ -219,12 +230,13 @@ func (a *App) Run(ctx context.Context) error {
 	go a.Usage.Run(ctx)
 	go a.runAutomatedSnapshots(ctx)
 	go a.runRetention(ctx)
+	go a.runCoreDNSSync(ctx)
 	done := make(chan struct{})
 	go func() {
 		a.Manager.Run(ctx)
 		close(done)
 	}()
-	log := []any{"api", "http://" + a.Server.Addr(), "data", a.Config.DataDir}
+	log := []any{"api", "http://" + a.Server.Addr(), "dns", a.DNS.Addr, "data", a.Config.DataDir}
 	if a.Console != nil {
 		log = append(log, "console", "http://"+a.Console.Addr())
 	}
@@ -236,6 +248,7 @@ func (a *App) Run(ctx context.Context) error {
 	a.Server.Shutdown(shutdownCtx)
 	a.S3Proxy.Shutdown(shutdownCtx)
 	a.Webhooks.Shutdown(shutdownCtx)
+	a.DNS.Shutdown(shutdownCtx)
 	if a.Console != nil {
 		a.Console.Shutdown(shutdownCtx)
 	}

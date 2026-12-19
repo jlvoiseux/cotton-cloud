@@ -154,6 +154,27 @@ func (s *service) deleteVpc(ctx context.Context, p aws.Params) (any, error) {
 		return nil, &aws.Error{Code: "DependencyViolation", Status: 400,
 			Message: "The vpc '" + id + "' has dependencies and cannot be deleted (subnet " + subnets[0].ID + ")."}
 	}
+	for _, kind := range []string{KindSecurityGroup, KindRouteTable} {
+		deps, err := s.store.ListChildren(kind, id)
+		if err != nil {
+			return nil, err
+		}
+		if len(deps) > 0 {
+			return nil, &aws.Error{Code: "DependencyViolation", Status: 400,
+				Message: "The vpc '" + id + "' has dependencies and cannot be deleted (" + deps[0].ID + ")."}
+		}
+	}
+	if igw, err := s.vpcInternetGateway(id); err != nil {
+		return nil, err
+	} else if igw != "" {
+		return nil, &aws.Error{Code: "DependencyViolation", Status: 400,
+			Message: "The vpc '" + id + "' has dependencies and cannot be deleted (" + igw + ")."}
+	}
+	if _, err := s.store.Get(KindMainRouteTable, id); err == nil {
+		if err := s.store.Remove(KindMainRouteTable, id); err != nil {
+			return nil, err
+		}
+	}
 	if err := s.store.MarkDeleting(model.KindVPC, id); err != nil {
 		return nil, err
 	}

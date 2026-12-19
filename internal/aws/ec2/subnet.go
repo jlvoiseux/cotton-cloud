@@ -181,6 +181,16 @@ func (s *service) deleteSubnet(ctx context.Context, p aws.Params) (any, error) {
 	if _, err := s.store.Get(model.KindSubnet, id); err != nil {
 		return nil, notFound("InvalidSubnetID.NotFound", id)
 	}
+	nats, err := s.store.ListChildren(KindNATGateway, id)
+	if err != nil {
+		return nil, err
+	}
+	if len(nats) > 0 {
+		return nil, dependency("The subnet '" + id + "' has dependencies and cannot be deleted (" + nats[0].ID + ").")
+	}
+	if err := s.dropSubnetAssociations(id); err != nil {
+		return nil, err
+	}
 	return ok(), s.store.Remove(model.KindSubnet, id)
 }
 
