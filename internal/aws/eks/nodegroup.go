@@ -126,7 +126,18 @@ func (s *service) createNodegroup(r *http.Request) (any, error) {
 		spec.InstanceTypes = []string{"t3.medium"}
 	}
 	if spec.AMIType == "" {
-		spec.AMIType = "AL2023_x86_64_STANDARD"
+		spec.AMIType = model.DefaultAMIType
+	}
+	if _, err := model.NodeArch(spec.AMIType); err != nil {
+		return nil, &apierr.NotImplementedError{Service: "eks", Operation: err.Error()}
+	}
+	for _, t := range spec.InstanceTypes {
+		if _, err := model.InstanceType(t); err != nil {
+			return nil, invalid(err.Error())
+		}
+	}
+	if _, err := model.Scaled(model.Resources{}, 0, req.Tags, 0); err != nil {
+		return nil, invalid(err.Error())
 	}
 	if spec.CapacityType == "" {
 		spec.CapacityType = "ON_DEMAND"
@@ -377,10 +388,9 @@ func (s *service) deleteNodegroup(r *http.Request) (any, error) {
 	return map[string]any{"nodegroup": nodegroup(o)}, nil
 }
 
-// update-config changes the scaling and update configs. The update is
-// reported in progress until the reconciler has converged (see
-// describeUpdate). Labels and taints are fixed when a node registers, so
-// changing them is not implemented.
+// update-config changes the scaling and update configs, labels and taints.
+// The update is reported in progress until the reconciler has converged
+// (see describeUpdate): it relabels and retaints the existing nodes.
 func (s *service) updateNodegroupConfig(r *http.Request) (any, error) {
 	o, err := s.getNodegroup(r)
 	if err != nil {
@@ -402,10 +412,6 @@ func (s *service) updateNodegroupConfig(r *http.Request) (any, error) {
 	if err := decode(r, &req); err != nil {
 		return nil, err
 	}
-	if (req.Labels != nil && (len(req.Labels.AddOrUpdate) > 0 || len(req.Labels.Remove) > 0)) ||
-		(req.Taints != nil && (len(req.Taints.AddOrUpdate) > 0 || len(req.Taints.Remove) > 0)) {
-		return nil, &apierr.NotImplementedError{Service: "eks", Operation: "UpdateNodegroupConfig of labels or taints (replace the node group)"}
-	}
 	if present(req.NodeRepair) {
 		return nil, &apierr.NotImplementedError{Service: "eks", Operation: "UpdateNodegroupConfig with nodeRepairConfig"}
 	}
@@ -419,6 +425,38 @@ func (s *service) updateNodegroupConfig(r *http.Request) (any, error) {
 	}
 	if err := applyUpdateConfig(&spec, req.UpdateConfig); err != nil {
 		return nil, err
+	}
+	if l := req.Labels; l != nil {
+		if spec.Labels == nil {
+			spec.Labels = map[string]string{}
+		}
+		for k, v := range l.AddOrUpdate {
+			spec.Labels[k] = v
+		}
+		for _, k := range l.Remove {
+			delete(spec.Labels, k)
+		}
+	}
+	if t := req.Taints; t != nil {
+		var kept []model.Taint
+		for _, old := range spec.Taints {
+			drop := false
+			for _, r := range append(append([]model.Taint{}, t.Remove...), t.AddOrUpdate...) {
+				if r.Key == old.Key && (r.Effect == "" || r.Effect == old.Effect) {
+					drop = true
+				}
+			}
+			if !drop {
+				kept = append(kept, old)
+			}
+		}
+		for _, n := range t.AddOrUpdate {
+			if _, ok := model.KubeEffects[n.Effect]; !ok || n.Key == "" {
+				return nil, invalid(fmt.Sprintf("invalid taint %+v", n))
+			}
+			kept = append(kept, n)
+		}
+		spec.Taints = kept
 	}
 	if err := s.checkHostPorts(o.ID, spec); err != nil {
 		return nil, err

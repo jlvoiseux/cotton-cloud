@@ -34,6 +34,7 @@ import (
 	"github.com/jlvoiseux/cotton_cloud/internal/s3proxy"
 	"github.com/jlvoiseux/cotton_cloud/internal/server"
 	"github.com/jlvoiseux/cotton_cloud/internal/store"
+	"github.com/jlvoiseux/cotton_cloud/internal/usage"
 	"github.com/jlvoiseux/cotton_cloud/internal/vpc"
 )
 
@@ -50,8 +51,16 @@ type App struct {
 	Regional *regional.Set
 	Stack    *observability.Stack
 
+	Usage    *usage.Sampler
+	Orphans  *usage.Orphans
+
 	clusterReconciler *eks.ClusterReconciler
+	// VM is the Docker VM's capacity, read at startup.
+	VM runtime.VM
 }
+
+// vmCPUs bounds CPU quotas: the VM's CPUs, or none when unknown.
+func (a *App) vmCPUs() float64 { return float64(a.VM.CPUs) }
 
 // New opens the store, connects to Docker and builds every component,
 // without starting them.
@@ -79,13 +88,21 @@ func New(cfg Config) (*App, error) {
 		Regional: regionalServices(cfg),
 		Stack:    observabilityStack(cfg),
 	}
-	a.clusterReconciler = &eks.ClusterReconciler{Instance: cfg.Instance, Store: st, Clusters: a.Clusters, Registries: a.registriesConfig}
+	if vm, err := docker.VM(context.Background()); err == nil {
+		a.VM = vm
+	} else {
+		slog.Warn("read the Docker VM's size", "error", err)
+	}
+	a.newUsage()
+	a.clusterReconciler = &eks.ClusterReconciler{Instance: cfg.Instance, Store: st, Clusters: a.Clusters, Registries: a.registriesConfig,
+		Docker: docker, VolumesDir: cfg.VolumesDir, ServerMemory: cfg.ServerMemory}
 	a.Manager.Register(regional.Kind, &regional.Reconciler{Set: a.Regional, Docker: docker})
 	a.Manager.Register(model.KindVPC, &vpc.Reconciler{Instance: cfg.Instance, Docker: docker, Regional: a.Regional})
 	a.Manager.Register(model.KindEKSCluster, a.clusterReconciler)
 	a.registerDatabases()
 	a.Manager.Register(model.KindEKSAddon, &eks.AddonReconciler{Instance: cfg.Instance, Store: st, Clusters: a.Clusters, Observability: cfg.Observability})
-	a.Manager.Register(model.KindEKSNodegroup, &eks.NodegroupReconciler{Instance: cfg.Instance, Store: st, Clusters: a.Clusters})
+	a.Manager.Register(model.KindEKSNodegroup, &eks.NodegroupReconciler{Instance: cfg.Instance, Store: st, Clusters: a.Clusters,
+		Docker: docker, MemoryScale: cfg.MemoryScale, VolumesDir: cfg.VolumesDir, MaxCPUs: a.vmCPUs})
 
 	a.Facade.AddQuery(sts.New(id))
 	a.Facade.AddQuery(ec2.New(id, st))
@@ -104,6 +121,9 @@ func New(cfg Config) (*App, error) {
 	a.Facade.HandleInternal("GET /_cotton/metrics", metrics.Handler())
 	envs := environments.Handler(st, a.Manager.Resync)
 	a.Facade.HandleInternal("GET /_cotton/environments", envs)
+	usageAPI := a.usageHandler()
+	a.Facade.HandleInternal("GET /_cotton/usage", usageAPI)
+	a.Facade.HandleInternal("PUT /_cotton/budget/{line}", usageAPI)
 	a.Facade.HandleInternal("POST /_cotton/environments/{env}/stop", envs)
 	a.Facade.HandleInternal("POST /_cotton/environments/{env}/start", envs)
 	a.Server = server.New(cfg.Listen, server.Local(a.Facade))
@@ -117,6 +137,7 @@ func New(cfg Config) (*App, error) {
 			APIURL:        func() string { return "http://127.0.0.1:" + portOf(a.Server.Addr()) },
 			S3URL:         func() string { return "http://127.0.0.1:" + portOf(a.S3Proxy.Addr()) },
 			Observability: cfg.Observability,
+			Usage:         a.Usage, Orphans: a.Orphans,
 		})
 		if err != nil {
 			return nil, fmt.Errorf("console: %w", err)
@@ -157,6 +178,7 @@ func (a *App) Run(ctx context.Context) error {
 	// Cluster nodes reach the API on the host through host.k3d.internal,
 	// which k3d maps to the host on every platform.
 	a.clusterReconciler.WebhookURL = "http://host.k3d.internal:" + portOf(a.Server.Addr()) + "/_cotton/eks/authenticate"
+	go a.Usage.Run(ctx)
 	done := make(chan struct{})
 	go func() {
 		a.Manager.Run(ctx)
@@ -257,6 +279,14 @@ func (a *App) registriesConfig() (string, bool) {
 	}
 	endpoint := fmt.Sprintf("http://%s:5000", registryHostname)
 	ecrHost := fmt.Sprintf("%s.dkr.ecr.%s.amazonaws.com", a.Config.AccountID, a.Config.Region)
-	return fmt.Sprintf("mirrors:\n  %q:\n    endpoint:\n      - %q\n  %q:\n    endpoint:\n      - %q\n",
-		host, endpoint, ecrHost, endpoint), true
+	conf := fmt.Sprintf("mirrors:\n  %q:\n    endpoint:\n      - %q\n  %q:\n    endpoint:\n      - %q\n",
+		host, endpoint, ecrHost, endpoint)
+	// Public registries go through their cache when it runs; containerd
+	// falls back to the upstream when the cache does not answer.
+	for _, m := range mirrors {
+		if _, ok := a.Regional.Services[m.service()]; ok {
+			conf += fmt.Sprintf("  %q:\n    endpoint:\n      - %q\n", m.Registry, "http://"+m.hostname()+":5000")
+		}
+	}
+	return conf, true
 }

@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+
+	"github.com/jlvoiseux/cotton_cloud/internal/model"
 )
 
 type Config struct {
@@ -31,6 +33,20 @@ type Config struct {
 	// ConsolePort is the web console on the Mac (0 picks a free port, -1
 	// turns it off).
 	ConsolePort int
+	// MemoryScale is the share of an instance type's or class's AWS
+	// memory its container gets.
+	MemoryScale float64
+	// VolumesDir holds the Mac folders behind the st1 volume class.
+	VolumesDir string
+	// ServerMemory caps each cluster's control plane node.
+	ServerMemory string
+	// MinVMMemory and MinVMDisk are what the Docker VM should have; less is
+	// reported at startup and on the Usage page.
+	MinVMMemory int64
+	MinVMDisk   int64
+	// Mirror runs pull-through caches of the public registries for the
+	// clusters' nodes.
+	Mirror bool
 }
 
 // ParseFlags reads flags, with COTTON_<FLAG> environment variables as
@@ -50,8 +66,21 @@ func ParseFlags(name string, args []string) (Config, error) {
 	fs.BoolVar(&c.Observability, "observability", env("OBSERVABILITY", "true") == "true", "run the observability stack and database exporters")
 	fs.IntVar(&c.GrafanaPort, "grafana-port", envInt("GRAFANA_PORT", 4569), "Grafana port on the Mac")
 	fs.IntVar(&c.ConsolePort, "console-port", envInt("CONSOLE_PORT", 4570), "web console port on the Mac (-1: off)")
+	fs.Float64Var(&c.MemoryScale, "memory-scale", envFloat("MEMORY_SCALE", 0.5), "share of an instance's AWS memory its container gets")
+	fs.StringVar(&c.VolumesDir, "volumes-dir", env("VOLUMES_DIR", filepath.Join(home, "CottonData")), "Mac folder behind the st1 volume class")
+	fs.StringVar(&c.ServerMemory, "server-memory", env("SERVER_MEMORY", "2g"), "memory cap of each cluster's control plane node")
+	fs.BoolVar(&c.Mirror, "mirror", env("MIRROR", "true") == "true", "cache public images pulled by cluster nodes")
+	minMem := fs.String("min-vm-memory", env("MIN_VM_MEMORY", "32Gi"), "Docker VM memory below which a warning is shown")
+	minDisk := fs.String("min-vm-disk", env("MIN_VM_DISK", "300Gi"), "Docker VM disk below which a warning is shown")
 	if err := fs.Parse(args); err != nil {
 		return c, err
+	}
+	var err error
+	if c.MinVMMemory, err = model.ParseBytes(*minMem); err != nil {
+		return c, fmt.Errorf("-min-vm-memory: %w", err)
+	}
+	if c.MinVMDisk, err = model.ParseBytes(*minDisk); err != nil {
+		return c, fmt.Errorf("-min-vm-disk: %w", err)
 	}
 	if fs.NArg() > 0 {
 		return c, fmt.Errorf("unexpected arguments: %s", strings.Join(fs.Args(), " "))
@@ -63,6 +92,15 @@ func envInt(name string, def int) int {
 	if v := os.Getenv("COTTON_" + name); v != "" {
 		if n, err := strconv.Atoi(v); err == nil {
 			return n
+		}
+	}
+	return def
+}
+
+func envFloat(name string, def float64) float64 {
+	if v := os.Getenv("COTTON_" + name); v != "" {
+		if f, err := strconv.ParseFloat(v, 64); err == nil {
+			return f
 		}
 	}
 	return def

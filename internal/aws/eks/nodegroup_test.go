@@ -130,8 +130,29 @@ func TestNodegroupValidation(t *testing.T) {
 		t.Errorf("launch template: %v", err)
 	}
 	if _, err := f.c.UpdateNodegroupConfig(ctx, &sdkeks.UpdateNodegroupConfigInput{ClusterName: sdkaws.String("dev"), NodegroupName: sdkaws.String("a"),
-		Labels: &types.UpdateLabelsPayload{AddOrUpdateLabels: map[string]string{"x": "y"}}}); code(err) != aws.NotImplementedCode {
+		Labels: &types.UpdateLabelsPayload{AddOrUpdateLabels: map[string]string{"x": "y"}, RemoveLabels: []string{"role"}},
+		Taints: &types.UpdateTaintsPayload{
+			AddOrUpdateTaints: []types.Taint{{Key: sdkaws.String("y"), Value: sdkaws.String("1"), Effect: types.TaintEffectNoExecute}},
+			RemoveTaints:      []types.Taint{{Key: sdkaws.String("dedicated"), Effect: types.TaintEffectNoSchedule}}}}); err != nil {
 		t.Errorf("label update: %v", err)
+	}
+	ng, _ := f.c.DescribeNodegroup(ctx, &sdkeks.DescribeNodegroupInput{ClusterName: sdkaws.String("dev"), NodegroupName: sdkaws.String("a")})
+	if l := ng.Nodegroup.Labels; len(l) != 1 || l["x"] != "y" {
+		t.Errorf("labels = %v", l)
+	}
+	if tt := ng.Nodegroup.Taints; len(tt) != 1 || *tt[0].Key != "y" || tt[0].Effect != types.TaintEffectNoExecute {
+		t.Errorf("taints = %+v", tt)
+	}
+	if string(ng.Nodegroup.AmiType) != model.DefaultAMIType {
+		t.Errorf("AMI type = %s", ng.Nodegroup.AmiType)
+	}
+	if _, err := f.c.CreateNodegroup(ctx, &sdkeks.CreateNodegroupInput{ClusterName: sdkaws.String("dev"), NodegroupName: sdkaws.String("c"),
+		NodeRole: sdkaws.String("r"), Subnets: f.subnets, InstanceTypes: []string{"x9.huge"}}); code(err) != "InvalidParameterException" {
+		t.Errorf("unknown instance type: %v", err)
+	}
+	if _, err := f.c.CreateNodegroup(ctx, &sdkeks.CreateNodegroupInput{ClusterName: sdkaws.String("dev"), NodegroupName: sdkaws.String("c"),
+		NodeRole: sdkaws.String("r"), Subnets: f.subnets, AmiType: types.AMITypesWindowsCore2022X8664}); code(err) != aws.NotImplementedCode {
+		t.Errorf("windows AMI: %v", err)
 	}
 	if _, err := f.c.UpdateNodegroupVersion(ctx, &sdkeks.UpdateNodegroupVersionInput{ClusterName: sdkaws.String("dev"), NodegroupName: sdkaws.String("a")}); code(err) != aws.NotImplementedCode {
 		t.Errorf("version update: %v", err)

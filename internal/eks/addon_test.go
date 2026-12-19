@@ -2,6 +2,7 @@ package eks
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -100,5 +101,45 @@ func TestObservabilityAddon(t *testing.T) {
 	fc.Delete(ctx, "t-dev")
 	if err := r.Finalize(ctx, addonObj(t, st, id)); err != nil {
 		t.Errorf("finalize without cluster: %v", err)
+	}
+}
+
+func TestEBSAddon(t *testing.T) {
+	st, fc, r := addonFixture(t, model.AddonEBSCSI)
+	ctx := context.Background()
+	id := "dev/" + model.AddonEBSCSI
+	fc.Create(ctx, runtime.ClusterSpec{Name: "t-dev"})
+	st.UpdateStatus(model.KindEKSCluster, "dev", store.StatusUpdate{Phase: store.PhaseActive})
+	out, err := r.Reconcile(ctx, addonObj(t, st, id))
+	if err != nil || out.Phase != store.PhasePending {
+		t.Fatalf("out = %+v, %v; want pending until the provisioner runs", out, err)
+	}
+	kube := fc.Cluster("t-dev").Kube
+	classes, _ := kube.StorageV1().StorageClasses().List(ctx, metav1.ListOptions{})
+	got := map[string]string{}
+	for _, c := range classes.Items {
+		got[c.Name] = string(*c.ReclaimPolicy)
+		if c.Provisioner != EBSProvisioner {
+			t.Errorf("%s provisioner %s", c.Name, c.Provisioner)
+		}
+	}
+	if len(got) != 3 || got["gp3"] != "Delete" || got["gp3-retain"] != "Retain" || got["st1"] != "Retain" {
+		t.Errorf("classes = %v", got)
+	}
+	cm, _ := kube.CoreV1().ConfigMaps("kube-system").Get(ctx, "ebs-csi-config", metav1.GetOptions{})
+	if !strings.Contains(cm.Data["config.json"], `"sharedFileSystemPath": "/var/lib/cotton/ebs-retain"`) {
+		t.Errorf("config = %s", cm.Data["config.json"])
+	}
+	d, _ := kube.AppsV1().Deployments("kube-system").Get(ctx, "ebs-csi-controller", metav1.GetOptions{})
+	d.Status.ReadyReplicas = 1
+	kube.AppsV1().Deployments("kube-system").UpdateStatus(ctx, d, metav1.UpdateOptions{})
+	if out, err := r.Reconcile(ctx, addonObj(t, st, id)); err != nil || out.Phase != "" {
+		t.Fatalf("out = %+v, %v; want active", out, err)
+	}
+	if err := r.Finalize(ctx, addonObj(t, st, id)); err != nil {
+		t.Fatal(err)
+	}
+	if classes, _ := kube.StorageV1().StorageClasses().List(ctx, metav1.ListOptions{}); len(classes.Items) != 0 {
+		t.Errorf("classes left: %d", len(classes.Items))
 	}
 }

@@ -21,6 +21,8 @@ type Desired struct {
 	Engine  Engine
 	// Exporter, if set, runs next to the database once it is available.
 	Exporter *Exporter
+	// Size caps the container (zero: no cap).
+	Size model.Resources
 }
 
 // Reconciler runs one kind of database. Desired reads an object's spec.
@@ -85,11 +87,14 @@ func (r *Reconciler) Reconcile(ctx context.Context, o *store.Object) (reconcile.
 		Aliases: []string{address},
 		Ports:   []runtime.Port{{HostPort: hostPort, ContainerPort: d.Engine.Port}},
 		Mounts:  []string{volume(name) + ":" + d.Engine.DataPath},
+		Memory:  d.Size.MemoryBytes,
+		CPUs:    d.Size.VCPUs,
 	})
 	if err != nil {
 		return reconcile.Outcome{}, err
 	}
-	status := model.DBStatus{Container: name, Address: address, Port: d.Engine.Port, HostPort: c.HostPort(d.Engine.Port, "tcp")}
+	status := model.DBStatus{Container: name, Address: address, Port: d.Engine.Port, HostPort: c.HostPort(d.Engine.Port, "tcp"),
+		MemoryBytes: d.Size.MemoryBytes}
 	code, out, err := r.Docker.Exec(ctx, name, d.Engine.Ready)
 	if err != nil || code != 0 || !strings.Contains(out, d.Engine.ReadyOutput) {
 		return reconcile.Outcome{Phase: store.PhasePending, Status: status, RequeueAfter: 2 * time.Second}, nil

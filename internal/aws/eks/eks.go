@@ -9,8 +9,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"slices"
+	"strconv"
 	"sort"
 	"strings"
 	"time"
@@ -197,6 +199,9 @@ func (s *service) createCluster(r *http.Request) (any, error) {
 	if l := req.Logging; l != nil {
 		spec.LoggingTypes = enabledLogTypes(nil, l.ClusterLogging)
 	}
+	if err := s.clusterOptions(&spec, req.Tags); err != nil {
+		return nil, err
+	}
 	if _, err := s.store.Create(model.KindEKSCluster, req.Name, "", spec, req.Tags); err != nil {
 		var ae *apierr.AlreadyExistsError
 		if errors.As(err, &ae) {
@@ -206,6 +211,65 @@ func (s *service) createCluster(r *http.Request) (any, error) {
 	}
 	o, _ := s.store.Get(model.KindEKSCluster, req.Name)
 	return map[string]any{"cluster": s.cluster(o)}, nil
+}
+
+// clusterOptions reads Cotton Cloud's cluster tags and allocates the API
+// port.
+func (s *service) clusterOptions(spec *model.EKSClusterSpec, tags map[string]string) error {
+	if v, ok := tags[model.TagDisable]; ok {
+		for _, c := range strings.Split(v, ",") {
+			c = strings.TrimSpace(c)
+			if c == "" {
+				continue
+			}
+			if !model.DisableableComponents[c] {
+				return invalid(fmt.Sprintf("tag %s: %q cannot be disabled (only metrics-server, network-policy)", model.TagDisable, c))
+			}
+			spec.Disable = append(spec.Disable, c)
+		}
+	}
+	if v, ok := tags[model.TagSingleNode]; ok {
+		spec.SingleNode = v == "true"
+	}
+	others, err := s.store.List(model.KindEKSCluster)
+	if err != nil {
+		return err
+	}
+	used := map[int]string{}
+	for _, o := range others {
+		var c model.EKSClusterSpec
+		o.DecodeSpec(&c)
+		used[c.APIPort] = o.ID
+	}
+	if v, ok := tags[model.TagAPIPort]; ok {
+		p, err := strconv.Atoi(v)
+		if err != nil || p < 1024 || p > 65535 {
+			return invalid(fmt.Sprintf("tag %s: want a port, got %q", model.TagAPIPort, v))
+		}
+		if other, taken := used[p]; taken {
+			return invalid(fmt.Sprintf("tag %s: port %d is cluster %s's", model.TagAPIPort, p, other))
+		}
+		spec.APIPort = p
+		return nil
+	}
+	for p := model.APIPortFirst; p <= model.APIPortLast; p++ {
+		if _, taken := used[p]; !taken && portFree(p) {
+			spec.APIPort = p
+			return nil
+		}
+	}
+	return invalid(fmt.Sprintf("no free API port in %d-%d", model.APIPortFirst, model.APIPortLast))
+}
+
+// portFree reports whether nothing listens on a port of the Mac's
+// loopback.
+func portFree(p int) bool {
+	l, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", p))
+	if err != nil {
+		return false
+	}
+	l.Close()
+	return true
 }
 
 // vpcOfSubnets checks the subnets exist, share a VPC and span two zones, as

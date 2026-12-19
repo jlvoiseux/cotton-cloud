@@ -191,6 +191,9 @@ func (s *service) createInstance(ctx context.Context, p aws.Params) (any, error)
 	if err != nil {
 		return nil, err
 	}
+	if _, err := model.DBClass(class); err != nil {
+		return nil, invalid("%s", err)
+	}
 	spec := model.DBInstanceSpec{
 		ARN:                 s.id.ARN("rds", "db:"+id),
 		ResourceID:          "db-" + aws.NewUniqueID(""),
@@ -273,7 +276,7 @@ func (s *service) postgresInstance(p aws.Params, spec *model.DBInstanceSpec) err
 		return notImplemented("Aurora")
 	}
 	spec.Port = p.Int("Port", 5432)
-	if _, err := databases.Postgres(spec.EngineVersion, spec.MasterUsername, spec.MasterPassword, spec.DBName, spec.Port); err != nil {
+	if _, err := databases.Postgres(spec.EngineVersion, spec.MasterUsername, spec.MasterPassword, spec.DBName, spec.Port, 0); err != nil {
 		return invalid("%s", err)
 	}
 	if spec.StorageType == "" {

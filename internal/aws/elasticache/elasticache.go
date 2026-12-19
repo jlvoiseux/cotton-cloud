@@ -454,11 +454,14 @@ func (s *service) createReplicationGroup(ctx context.Context, p aws.Params) (any
 			spec.EngineVersion = databases.DefaultValkeyVersion
 		}
 	}
-	if _, err := databases.Valkey(spec.Engine, spec.EngineVersion, spec.AuthToken, spec.Port); err != nil {
+	if _, err := databases.Valkey(spec.Engine, spec.EngineVersion, spec.AuthToken, spec.Port, 0, ""); err != nil {
 		return nil, invalid("%s", err)
 	}
 	if spec.NodeType == "" {
 		spec.NodeType = "cache.t4g.micro"
+	}
+	if _, err := model.DBClass(spec.NodeType); err != nil {
+		return nil, invalid("%s", err)
 	}
 	if spec.NumCacheClusters < 1 || spec.NumCacheClusters > 6 {
 		return nil, invalid("NumCacheClusters must be between 1 and 6")

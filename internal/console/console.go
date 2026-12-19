@@ -24,6 +24,7 @@ import (
 
 	"github.com/jlvoiseux/cotton_cloud/internal/runtime"
 	"github.com/jlvoiseux/cotton_cloud/internal/store"
+	"github.com/jlvoiseux/cotton_cloud/internal/usage"
 )
 
 //go:embed templates/*.html
@@ -45,6 +46,10 @@ type Deps struct {
 	S3URL  func() string
 	// Observability is true when the CloudWatch stack runs.
 	Observability bool
+	// Usage measures the budget lines; Orphans finds orphaned storage.
+	// Either may be nil.
+	Usage   *usage.Sampler
+	Orphans *usage.Orphans
 }
 
 // Console serves the web console.

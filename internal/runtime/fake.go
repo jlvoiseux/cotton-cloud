@@ -3,6 +3,8 @@ package runtime
 import (
 	"context"
 	"fmt"
+	"io"
+	"path"
 	"sort"
 	"strings"
 	"sync"
@@ -21,8 +23,19 @@ type FakeDocker struct {
 	ExecExit int
 	// Execs records the commands run, per container.
 	Execs map[string][][]string
+	// ExecOutput is what Exec prints, keyed by the command's first word.
+	ExecOutput map[string]string
 	// FakeStats replaces what Stats reports for a container.
 	FakeStats map[string]ContainerStats
+	// FakeDisk is what DiskUsage reports; without volumes, every volume
+	// is listed empty.
+	FakeDisk DiskUsage
+	// Pulled records PullPlatform: tag -> ref@platform.
+	Pulled map[string]string
+	// Runs records RunOnce.
+	Runs []ContainerSpec
+	// Files holds copied files, "container:/path" -> content.
+	Files map[string][]byte
 }
 
 type FakeContainer struct {
@@ -106,6 +119,11 @@ func (f *FakeDocker) EnsureContainer(ctx context.Context, spec ContainerSpec) (*
 			c.Ports[fmt.Sprintf("%d/%s", p.ContainerPort, proto)] = hp
 		}
 		f.Containers[spec.Name] = c
+		for _, m := range spec.Mounts {
+			if src, _, _ := strings.Cut(m, ":"); !strings.HasPrefix(src, "/") {
+				f.Volumes[src] = true
+			}
+		}
 	}
 	c.Running = true
 	return f.inspect(spec.Name), nil
@@ -272,7 +290,7 @@ func (f *FakeDocker) Exec(ctx context.Context, name string, cmd []string) (int, 
 		f.Execs = map[string][][]string{}
 	}
 	f.Execs[name] = append(f.Execs[name], cmd)
-	return f.ExecExit, "", nil
+	return f.ExecExit, f.ExecOutput[cmd[0]], nil
 }
 
 // Stats reports every fake container whose name has one of prefixes, with
@@ -293,4 +311,95 @@ func (f *FakeDocker) Stats(ctx context.Context, prefixes []string) ([]ContainerS
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out, nil
+}
+
+// FakeVM is what VM reports.
+var FakeVM = VM{MemBytes: 32 << 30, CPUs: 10}
+
+func (f *FakeDocker) VM(ctx context.Context) (VM, error) {
+	if f.Fail != nil {
+		return VM{}, f.Fail
+	}
+	return FakeVM, nil
+}
+
+func (f *FakeDocker) DiskUsage(ctx context.Context) (DiskUsage, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.Fail != nil {
+		return DiskUsage{}, f.Fail
+	}
+	du := f.FakeDisk
+	if du.Volumes == nil {
+		du.Volumes = map[string]int64{}
+		for v := range f.Volumes {
+			du.Volumes[v] = 0
+		}
+	}
+	return du, nil
+}
+
+func (f *FakeDocker) PullPlatform(ctx context.Context, ref, platform, tag string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.Fail != nil {
+		return f.Fail
+	}
+	if f.Pulled == nil {
+		f.Pulled = map[string]string{}
+	}
+	f.Pulled[tag] = ref + "@" + platform
+	return nil
+}
+
+func (f *FakeDocker) RunOnce(ctx context.Context, spec ContainerSpec) (int, string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.Fail != nil {
+		return 0, "", f.Fail
+	}
+	f.Runs = append(f.Runs, spec)
+	return f.ExecExit, "", nil
+}
+
+func (f *FakeDocker) CopyFrom(ctx context.Context, ctr, path string, w io.Writer) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.Fail != nil {
+		return f.Fail
+	}
+	b, ok := f.Files[ctr+":"+path]
+	if !ok {
+		return fmt.Errorf("no file %s in %s", path, ctr)
+	}
+	_, err := w.Write(b)
+	return err
+}
+
+func (f *FakeDocker) CopyTo(ctx context.Context, ctr, dir, name string, r io.Reader, size int64) error {
+	b, err := io.ReadAll(r)
+	if err != nil {
+		return err
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.Fail != nil {
+		return f.Fail
+	}
+	if f.Files == nil {
+		f.Files = map[string][]byte{}
+	}
+	f.Files[ctr+":"+path.Join(dir, name)] = b
+	return nil
+}
+
+func (f *FakeDocker) StartContainer(ctx context.Context, name string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	c, ok := f.Containers[name]
+	if !ok {
+		return fmt.Errorf("container %s not found", name)
+	}
+	c.Running = true
+	return nil
 }

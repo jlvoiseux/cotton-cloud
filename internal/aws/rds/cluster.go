@@ -153,7 +153,7 @@ func (s *service) createCluster(ctx context.Context, p aws.Params) (any, error) 
 	if spec.MasterUsername == "" || spec.MasterPassword == "" {
 		return nil, invalid("MasterUsername and MasterUserPassword are required")
 	}
-	if _, err := databases.MongoDB(spec.EngineVersion, spec.MasterUsername, spec.MasterPassword, spec.Port); err != nil {
+	if _, err := databases.MongoDB(spec.EngineVersion, spec.MasterUsername, spec.MasterPassword, spec.Port, 0); err != nil {
 		return nil, invalid("%s", err)
 	}
 	if spec.ParameterGroup == "" {

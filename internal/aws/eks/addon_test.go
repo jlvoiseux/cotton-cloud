@@ -28,7 +28,7 @@ func TestAddonLifecycle(t *testing.T) {
 	if _, err := f.c.CreateAddon(ctx, &sdkeks.CreateAddonInput{ClusterName: sdkaws.String("dev"), AddonName: name}); code(err) != "ResourceInUseException" {
 		t.Errorf("duplicate: %v", err)
 	}
-	if _, err := f.c.CreateAddon(ctx, &sdkeks.CreateAddonInput{ClusterName: sdkaws.String("dev"), AddonName: sdkaws.String("aws-ebs-csi-driver")}); code(err) != "CottonCloudNotImplemented" {
+	if _, err := f.c.CreateAddon(ctx, &sdkeks.CreateAddonInput{ClusterName: sdkaws.String("dev"), AddonName: sdkaws.String("aws-efs-csi-driver")}); code(err) != "CottonCloudNotImplemented" {
 		t.Errorf("unknown add-on: %v", err)
 	}
 

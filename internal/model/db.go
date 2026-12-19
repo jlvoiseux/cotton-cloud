@@ -129,7 +129,13 @@ type DBStatus struct {
 	// Exporter is the Prometheus exporter's address on the VPC network, if
 	// one runs.
 	Exporter string `json:"exporter,omitempty"`
+	// MemoryBytes is the container's memory cap.
+	MemoryBytes int64 `json:"memoryBytes,omitempty"`
 }
+
+// TagMaxMemoryPolicy sets an ElastiCache group's eviction policy
+// (maxmemory-policy), volatile-lru by default.
+const TagMaxMemoryPolicy = "cotton.cloud/maxmemory-policy"
 
 // DBAddress is a database's hostname on its VPC network, by service
 // (rds, docdb, cache).

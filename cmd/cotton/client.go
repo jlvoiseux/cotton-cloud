@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -16,6 +17,7 @@ import (
 
 	"github.com/jlvoiseux/cotton_cloud/internal/app"
 	"github.com/jlvoiseux/cotton_cloud/internal/environments"
+	"github.com/jlvoiseux/cotton_cloud/internal/model"
 )
 
 // fetchEndpoints asks a running instance where its services are.
@@ -126,13 +128,94 @@ func listEnvironments(args []string) error {
 		return err
 	}
 	w := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
-	fmt.Fprintln(w, "ENV\tSTATE\tCLUSTERS\tDATABASES")
+	fmt.Fprintln(w, "ENV\tSTATE\tBRING-UP\tCLUSTERS\tDATABASES")
 	for _, e := range envs {
 		state := "running"
 		if e.Stopped {
 			state = "stopped"
 		}
-		fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", e.Name, state, strings.Join(e.Clusters, ","), strings.Join(e.Databases, ","))
+		bringUp := "-"
+		if e.BringUp > 0 {
+			bringUp = e.BringUp.Round(time.Second).String()
+		}
+		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\n", e.Name, state, bringUp, strings.Join(e.Clusters, ","), strings.Join(e.Databases, ","))
 	}
 	return w.Flush()
+}
+
+func showUsage(args []string) error {
+	cfg, err := app.ParseFlags("usage", args)
+	if err != nil {
+		return err
+	}
+	resp, err := http.Get("http://" + cfg.Listen + "/_cotton/usage")
+	if err != nil {
+		return fmt.Errorf("is cotton serve running on %s? %w", cfg.Listen, err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		b, _ := io.ReadAll(resp.Body)
+		return fmt.Errorf("%s: %s", resp.Status, b)
+	}
+	var rep app.UsageReport
+	if err := json.NewDecoder(resp.Body).Decode(&rep); err != nil {
+		return err
+	}
+	for _, warning := range rep.Warnings {
+		fmt.Println("warning:", warning)
+	}
+	fmt.Printf("Docker VM: %s memory, %d CPUs", model.FormatBytes(rep.VM.MemBytes), rep.VM.CPUs)
+	if rep.VM.DiskKnown {
+		fmt.Printf(", disk %s used of %s", model.FormatBytes(rep.VM.DiskUsed), model.FormatBytes(rep.VM.DiskBytes))
+	}
+	fmt.Println()
+	w := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
+	fmt.Fprintln(w, "LINE\tUSED\tTARGET\t")
+	for _, l := range rep.Lines {
+		used, flag := "?", ""
+		if l.Known {
+			used = model.FormatBytes(l.Used)
+		}
+		if l.Over() {
+			flag = "OVER"
+		}
+		fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", l.Name, used, model.FormatBytes(l.Target), flag)
+	}
+	w.Flush()
+	if len(rep.Orphans) > 0 {
+		fmt.Println("\norphaned storage (delete it from the console's Usage page):")
+		w = tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
+		for _, o := range rep.Orphans {
+			size := "?"
+			if o.Size >= 0 {
+				size = model.FormatBytes(o.Size)
+			}
+			fmt.Fprintf(w, "%s\t%s\t%s\n", o.Kind, o.Name, size)
+		}
+		w.Flush()
+	}
+	return nil
+}
+
+func setBudget(args []string) error {
+	if len(args) < 2 || args[0] == "" || args[0][0] == '-' {
+		return fmt.Errorf("usage: cotton budget LINE SIZE [flags]")
+	}
+	cfg, err := app.ParseFlags("budget", args[2:])
+	if err != nil {
+		return err
+	}
+	body, _ := json.Marshal(map[string]string{"target": args[1]})
+	req, _ := http.NewRequest(http.MethodPut, "http://"+cfg.Listen+"/_cotton/budget/"+url.PathEscape(args[0]), bytes.NewReader(body))
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return fmt.Errorf("is cotton serve running on %s? %w", cfg.Listen, err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusNoContent {
+		b, _ := io.ReadAll(resp.Body)
+		return fmt.Errorf("%s: %s", resp.Status, strings.TrimSpace(string(b)))
+	}
+	fmt.Printf("%s: target %s\n", args[0], args[1])
+	return nil
 }

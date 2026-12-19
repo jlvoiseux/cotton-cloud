@@ -18,8 +18,12 @@ func (a *App) registerDatabases() {
 			if err := o.DecodeSpec(&s); err != nil {
 				return databases.Desired{}, err
 			}
-			e, err := databases.Postgres(s.EngineVersion, s.MasterUsername, s.MasterPassword, s.DBName, s.Port)
-			d := databases.Desired{VPCID: s.VPCID, Service: "rds", Engine: e}
+			size, err := a.dbSize(s.Class, o.Tags)
+			if err != nil {
+				return databases.Desired{}, err
+			}
+			e, err := databases.Postgres(s.EngineVersion, s.MasterUsername, s.MasterPassword, s.DBName, s.Port, size.MemoryBytes)
+			d := databases.Desired{VPCID: s.VPCID, Service: "rds", Engine: e, Size: size}
 			if a.Config.Observability {
 				d.Exporter = databases.PostgresExporter(model.DBAddress(o.ID, "rds"), s.Port, s.MasterUsername, s.MasterPassword)
 			}
@@ -41,8 +45,12 @@ func (a *App) registerDatabases() {
 			if err := o.DecodeSpec(&s); err != nil {
 				return databases.Desired{}, err
 			}
-			e, err := databases.MongoDB(s.EngineVersion, s.MasterUsername, s.MasterPassword, s.Port)
-			d := databases.Desired{VPCID: s.VPCID, Service: "docdb", Engine: e}
+			size, err := a.dbSize(a.docdbClass(o.ID), o.Tags)
+			if err != nil {
+				return databases.Desired{}, err
+			}
+			e, err := databases.MongoDB(s.EngineVersion, s.MasterUsername, s.MasterPassword, s.Port, size.MemoryBytes)
+			d := databases.Desired{VPCID: s.VPCID, Service: "docdb", Engine: e, Size: size}
 			if a.Config.Observability {
 				d.Exporter = databases.MongoExporter(model.DBAddress(o.ID, "docdb"), s.Port, s.MasterUsername, s.MasterPassword)
 			}
@@ -54,13 +62,42 @@ func (a *App) registerDatabases() {
 			if err := o.DecodeSpec(&s); err != nil {
 				return databases.Desired{}, err
 			}
-			e, err := databases.Valkey(s.Engine, s.EngineVersion, s.AuthToken, s.Port)
-			d := databases.Desired{VPCID: s.VPCID, Service: "cache", Engine: e}
+			size, err := a.dbSize(s.NodeType, o.Tags)
+			if err != nil {
+				return databases.Desired{}, err
+			}
+			e, err := databases.Valkey(s.Engine, s.EngineVersion, s.AuthToken, s.Port, size.MemoryBytes, o.Tags[model.TagMaxMemoryPolicy])
+			d := databases.Desired{VPCID: s.VPCID, Service: "cache", Engine: e, Size: size}
 			if a.Config.Observability {
 				d.Exporter = databases.ValkeyExporter(model.DBAddress(o.ID, "cache"), s.Port, s.AuthToken)
 			}
 			return d, err
 		}})
+}
+
+// dbSize is a database container's cap: its class's memory, scaled, or
+// what its tags say.
+func (a *App) dbSize(class string, tags map[string]string) (model.Resources, error) {
+	r, err := model.DBClass(class)
+	if err != nil {
+		return model.Resources{}, err
+	}
+	return model.Scaled(r, a.Config.MemoryScale, tags, a.vmCPUs())
+}
+
+// docdbClass is the largest instance class of a DocumentDB cluster: its
+// one container serves every instance.
+func (a *App) docdbClass(cluster string) string {
+	class, best := "db.t4g.medium", int64(0)
+	members, _ := a.Store.ListChildren(model.KindDBInstance, cluster)
+	for _, m := range members {
+		var s model.DBInstanceSpec
+		m.DecodeSpec(&s)
+		if r, err := model.DBClass(s.Class); err == nil && r.MemoryBytes > best {
+			class, best = s.Class, r.MemoryBytes
+		}
+	}
+	return class
 }
 
 // databaseEndpoints lists every running database, keyed "<kind>/<id>":

@@ -5,12 +5,37 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/jlvoiseux/cotton_cloud/internal/environments"
 	"github.com/jlvoiseux/cotton_cloud/internal/model"
 	"github.com/jlvoiseux/cotton_cloud/internal/runtime"
+	"github.com/jlvoiseux/cotton_cloud/internal/usage"
 )
 
 func (c *Console) usageRoutes() {
 	c.mux.HandleFunc("GET /usage", c.handle(c.usage))
+	c.mux.HandleFunc("POST /usage/budget/{line}", c.handle(c.setBudget))
+	c.mux.HandleFunc("POST /usage/orphans/delete", c.handle(c.deleteOrphan))
+}
+
+func (c *Console) setBudget(r *http.Request) (*page, error) {
+	target, err := model.ParseBytes(r.FormValue("target"))
+	if err != nil || target <= 0 {
+		return nil, badRequest("target %q: give a size such as 40Gi", r.FormValue("target"))
+	}
+	if err := usage.SetTarget(c.Store, r.PathValue("line"), target); err != nil {
+		return nil, badRequest("%v", err)
+	}
+	return redirect("/usage"), nil
+}
+
+func (c *Console) deleteOrphan(r *http.Request) (*page, error) {
+	if c.Orphans == nil {
+		return nil, notFound("no orphaned storage")
+	}
+	if err := c.Orphans.Delete(r.Context(), r.FormValue("kind"), r.FormValue("name")); err != nil {
+		return nil, badRequest("%v", err)
+	}
+	return redirect("/usage"), nil
 }
 
 // usageGroup is the containers of one cluster, database or the regional
@@ -55,7 +80,7 @@ func (c *Console) usage(r *http.Request) (*page, error) {
 		list = append(list, g)
 	}
 	sort.Slice(list, func(i, j int) bool { return list[i].MemBytes > list[j].MemBytes })
-	return &page{Name: "usage", Title: "Usage", Nav: "usage", Data: map[string]any{
+	data := map[string]any{
 		"Groups": list, "Total": total, "Limit": limit, "CPU": cpu,
 		"Share": func(b uint64) float64 {
 			if limit == 0 {
@@ -63,7 +88,32 @@ func (c *Console) usage(r *http.Request) (*page, error) {
 			}
 			return float64(b) / float64(limit) * 100
 		},
-	}}, nil
+		"Ratio": func(used, target int64) float64 {
+			if target <= 0 {
+				return 0
+			}
+			return min(100, float64(used)/float64(target)*100)
+		},
+	}
+	if c.Usage != nil {
+		rep := c.Usage.Report()
+		data["Report"] = rep
+		data["Volumes"] = usage.SortedSizes(rep.Volumes)
+		data["Buckets"] = usage.SortedSizes(rep.Buckets)
+	}
+	if c.Orphans != nil {
+		orphans, err := c.Orphans.List(r.Context())
+		if err != nil {
+			return nil, err
+		}
+		data["Orphans"] = orphans
+	}
+	envs, err := environments.List(c.Store)
+	if err != nil {
+		return nil, err
+	}
+	data["Envs"] = envs
+	return &page{Name: "usage", Title: "Usage", Nav: "usage", Data: data}, nil
 }
 
 type owner struct{ Name, Env, Link string }
@@ -98,7 +148,10 @@ func (c *Console) containerOwners() (owners, error) {
 		return nil, err
 	}
 	for _, cl := range clusters {
-		add("k3d-"+model.K3dClusterName(c.Instance, cl.ID)+"-", owner{Name: "cluster " + cl.ID, Env: model.Env(cl.Tags), Link: "/eks/" + cl.ID})
+		o := owner{Name: "cluster " + cl.ID, Env: model.Env(cl.Tags), Link: "/eks/" + cl.ID}
+		add("k3d-"+model.K3dClusterName(c.Instance, cl.ID)+"-", o)
+		// Node group nodes are named <instance>-<cluster>-<group>-<n>.
+		add(model.K3dClusterName(c.Instance, cl.ID)+"-", o)
 	}
 	for _, k := range databaseKinds {
 		dbs, err := c.Store.List(k.Kind)

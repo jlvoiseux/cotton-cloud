@@ -52,3 +52,24 @@ func TestStopAndStart(t *testing.T) {
 		t.Errorf("events = %+v", events)
 	}
 }
+
+func TestBringUp(t *testing.T) {
+	st, _ := store.Open(":memory:")
+	defer st.Close()
+	st.Create(model.KindEKSCluster, "dev", "", model.EKSClusterSpec{}, map[string]string{"env": "dev"})
+	st.Create(model.KindDBInstance, "dev-db", "", map[string]any{}, map[string]string{"env": "dev"})
+	if _, ok, _ := BringUp(st, "dev"); ok {
+		t.Error("measured before convergence")
+	}
+	st.Record(model.KindEKSCluster, "dev", store.EventNormal, "Converged", "generation 1")
+	if _, ok, _ := BringUp(st, "dev"); ok {
+		t.Error("measured with one object pending")
+	}
+	st.Record(model.KindDBInstance, "dev-db", store.EventNormal, "Converged", "generation 1")
+	if d, ok, err := BringUp(st, "dev"); !ok || err != nil || d < 0 {
+		t.Errorf("bring-up %v %v %v", d, ok, err)
+	}
+	if _, ok, _ := BringUp(st, "none"); ok {
+		t.Error("empty environment measured")
+	}
+}

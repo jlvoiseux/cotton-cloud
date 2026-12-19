@@ -3,6 +3,7 @@ package app
 import (
 	"path/filepath"
 
+	"github.com/jlvoiseux/cotton_cloud/internal/model"
 	"github.com/jlvoiseux/cotton_cloud/internal/observability"
 	"github.com/jlvoiseux/cotton_cloud/internal/regional"
 )
@@ -17,7 +18,7 @@ const (
 func regionalServices(cfg Config) *regional.Set {
 	s3Volume := cfg.Instance + "-s3-data"
 	ecrVolume := cfg.Instance + "-ecr-data"
-	return &regional.Set{
+	set := &regional.Set{
 		Instance: cfg.Instance,
 		Services: map[string]regional.Service{
 			"s3": {
@@ -52,6 +53,41 @@ func regionalServices(cfg Config) *regional.Set {
 			},
 		},
 	}
+	if cfg.Mirror {
+		for _, m := range mirrors {
+			set.Services[m.service()] = regional.Service{
+				Name:  m.service(),
+				Image: imageRegistry,
+				// A pull-through cache: what a node pulls from the upstream
+				// is kept, so the next cluster's nodes pull it from here.
+				Env:           []string{"REGISTRY_PROXY_REMOTEURL=" + m.Remote, "REGISTRY_STORAGE_DELETE_ENABLED=true"},
+				ContainerPort: 5000,
+				Hostname:      m.hostname(),
+				ProbePath:     "/v2/",
+				Mounts:        []string{cfg.Instance + "-" + m.service() + "-data:/var/lib/registry"},
+				Memory:        128 * model.MiB,
+			}
+		}
+	}
+	return set
+}
+
+// mirror is an upstream registry the clusters pull through a cache.
+type mirror struct {
+	Registry string // as image names spell it
+	Remote   string
+	Name     string
+}
+
+func (m mirror) service() string  { return "mirror-" + m.Name }
+func (m mirror) hostname() string { return m.Name + ".mirror.cotton.internal" }
+
+// mirrors are the upstreams of the images the platform and the guide use.
+var mirrors = []mirror{
+	{"docker.io", "https://registry-1.docker.io", "docker"},
+	{"ghcr.io", "https://ghcr.io", "ghcr"},
+	{"quay.io", "https://quay.io", "quay"},
+	{"registry.k8s.io", "https://registry.k8s.io", "k8s"},
 }
 
 const registryHostname = "registry.cotton.internal"

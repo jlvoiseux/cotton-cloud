@@ -6,6 +6,7 @@ package databases
 
 import (
 	"fmt"
+	"math"
 	"net/url"
 	"strconv"
 	"strings"
@@ -32,7 +33,11 @@ const DefaultPostgresVersion = "17.6"
 
 // Postgres runs an RDS for PostgreSQL instance. version is "17" or "17.6":
 // the major version picks the image.
-func Postgres(version, user, password, dbName string, port int) (Engine, error) {
+//
+// memory is the container's cap (0: none): shared_buffers gets a quarter of
+// it and effective_cache_size half, as RDS's default parameter groups do
+// with the instance's memory.
+func Postgres(version, user, password, dbName string, port int, memory int64) (Engine, error) {
 	major, _, _ := strings.Cut(version, ".")
 	if !postgresMajors[major] {
 		return Engine{}, fmt.Errorf("unsupported postgres engine version %q (supported: 14 to 17)", version)
@@ -44,7 +49,7 @@ func Postgres(version, user, password, dbName string, port int) (Engine, error) 
 	p := strconv.Itoa(port)
 	return Engine{
 		Image:    "postgres:" + major + "-alpine",
-		Cmd:      []string{"postgres", "-p", p},
+		Cmd:      append([]string{"postgres", "-p", p}, postgresMemory(memory)...),
 		Env:      env,
 		Port:     port,
 		DataPath: "/var/lib/postgresql/data",
@@ -59,7 +64,11 @@ const DefaultDocDBVersion = "5.0.0"
 
 // MongoDB runs a DocumentDB cluster. Every DocumentDB version runs on
 // MongoDB 7, a superset of the API DocumentDB emulates.
-func MongoDB(version, user, password string, port int) (Engine, error) {
+//
+// With a memory cap, WiredTiger's cache gets what mongod would take of a
+// machine that size: half of (memory - 1 GiB), at least 0.25 GB. Without
+// one mongod sizes it from the VM's memory, half of which it would take.
+func MongoDB(version, user, password string, port int, memory int64) (Engine, error) {
 	switch major, _, _ := strings.Cut(version, "."); major {
 	case "3", "4", "5", "8":
 	default:
@@ -68,7 +77,7 @@ func MongoDB(version, user, password string, port int) (Engine, error) {
 	p := strconv.Itoa(port)
 	return Engine{
 		Image:    "mongo:7",
-		Cmd:      []string{"mongod", "--bind_ip_all", "--port", p},
+		Cmd:      append([]string{"mongod", "--bind_ip_all", "--port", p}, mongoMemory(memory)...),
 		Env:      []string{"MONGO_INITDB_ROOT_USERNAME=" + user, "MONGO_INITDB_ROOT_PASSWORD=" + password},
 		Port:     port,
 		DataPath: "/data/db",
@@ -88,7 +97,11 @@ const (
 
 // Valkey runs an ElastiCache replication group, for both engines: Redis OSS
 // versions run on Valkey 7.2, which is compatible with them.
-func Valkey(engine, version, authToken string, port int) (Engine, error) {
+//
+// With a memory cap, maxmemory is half of it (the rest is Valkey's own
+// overhead, the append-only file's rewrites and fragmentation), with
+// ElastiCache's default eviction policy unless policy names another.
+func Valkey(engine, version, authToken string, port int, memory int64, policy string) (Engine, error) {
 	tag := ""
 	switch major, _, _ := strings.Cut(version, "."); {
 	case engine == "valkey" && (major == "8" || version == ""):
@@ -102,6 +115,12 @@ func Valkey(engine, version, authToken string, port int) (Engine, error) {
 	}
 	p := strconv.Itoa(port)
 	cmd := []string{"valkey-server", "--port", p, "--appendonly", "yes"}
+	if memory > 0 {
+		if policy == "" {
+			policy = "volatile-lru"
+		}
+		cmd = append(cmd, "--maxmemory", strconv.FormatInt(memory/2, 10), "--maxmemory-policy", policy)
+	}
 	ready := []string{"valkey-cli", "-p", p}
 	if authToken != "" {
 		cmd = append(cmd, "--requirepass", authToken)
@@ -115,6 +134,27 @@ func Valkey(engine, version, authToken string, port int) (Engine, error) {
 		Ready:       append(ready, "ping"),
 		ReadyOutput: "PONG",
 	}, nil
+}
+
+func postgresMemory(memory int64) []string {
+	if memory <= 0 {
+		return nil
+	}
+	mb := memory >> 20
+	return []string{"-c", fmt.Sprintf("shared_buffers=%dMB", max(16, mb/4)), "-c", fmt.Sprintf("effective_cache_size=%dMB", max(32, mb/2))}
+}
+
+// MongoCacheGB is WiredTiger's cache for a memory cap.
+func MongoCacheGB(memory int64) float64 {
+	gb := (float64(memory) - float64(1<<30)) / 2 / float64(1<<30)
+	return max(0.25, math.Round(gb*100)/100)
+}
+
+func mongoMemory(memory int64) []string {
+	if memory <= 0 {
+		return nil
+	}
+	return []string{"--wiredTigerCacheSizeGB", strconv.FormatFloat(MongoCacheGB(memory), 'f', -1, 64)}
 }
 
 // Exporter is a Prometheus exporter run next to a database, on its VPC

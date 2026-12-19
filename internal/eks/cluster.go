@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"os"
 	"strings"
 
 	"github.com/jlvoiseux/cotton_cloud/internal/environments"
@@ -30,6 +31,12 @@ type ClusterReconciler struct {
 	// Registries returns the k3s registries.yaml every cluster is created
 	// with, or false while the registry it names is not up.
 	Registries func() (string, bool)
+	// Docker removes a deleted cluster's gp3 volume.
+	Docker runtime.Docker
+	// VolumesDir holds the Mac folders backing the st1 class.
+	VolumesDir string
+	// ServerMemory caps the control plane node ("2g").
+	ServerMemory string
 }
 
 var _ reconcile.Reconciler = (*ClusterReconciler)(nil)
@@ -75,7 +82,7 @@ func (r *ClusterReconciler) Reconcile(ctx context.Context, o *store.Object) (rec
 				return reconcile.Outcome{Phase: store.PhasePending, RequeueAfter: reconcile.DefaultPoll}, nil
 			}
 		}
-		if err := r.create(ctx, name, spec, registries); err != nil {
+		if err := r.create(ctx, o.ID, name, spec, registries); err != nil {
 			return reconcile.Outcome{}, err
 		}
 	} else if !info.Running {
@@ -97,19 +104,35 @@ func (r *ClusterReconciler) Reconcile(ctx context.Context, o *store.Object) (rec
 	}}, nil
 }
 
-func (r *ClusterReconciler) create(ctx context.Context, name string, spec model.EKSClusterSpec, registries string) error {
+func (r *ClusterReconciler) create(ctx context.Context, cluster, name string, spec model.EKSClusterSpec, registries string) error {
+	if r.VolumesDir != "" {
+		if err := os.MkdirAll(model.ST1Dir(r.VolumesDir, r.Instance, cluster), 0o755); err != nil {
+			return fmt.Errorf("st1 folder: %w", err)
+		}
+	}
 	image, err := model.K3sImage(spec.Version)
 	if err != nil {
 		return err
 	}
-	args := []string{
-		// EKS ships no ingress controller.
-		"--disable=traefik",
-		// The control plane runs no workloads; node groups do.
-		"--node-taint=node-role.kubernetes.io/control-plane:NoSchedule",
-		"--kube-apiserver-arg=authentication-token-webhook-config-file=" + webhookConfigPath,
-		"--kube-apiserver-arg=authentication-token-webhook-version=v1",
+	var args []string
+	for _, c := range append(append([]string{}, model.DefaultDisabled...), spec.Disable...) {
+		if c == "network-policy" {
+			args = append(args, "--disable-network-policy")
+			continue
+		}
+		args = append(args, "--disable="+c)
 	}
+	if !spec.SingleNode {
+		// The control plane runs no workloads; node groups do.
+		args = append(args, "--node-taint=node-role.kubernetes.io/control-plane:NoSchedule")
+	}
+	args = append(args,
+		"--kube-apiserver-arg=authentication-token-webhook-config-file="+webhookConfigPath,
+		"--kube-apiserver-arg=authentication-token-webhook-version=v1",
+		// Reachable by name from its VPC and peered ones.
+		"--tls-san="+model.ClusterHostname(cluster),
+		"--tls-san="+model.K3dServerName(r.Instance, cluster),
+	)
 	if spec.ServiceIPv4CIDR != "" {
 		dns, err := clusterDNS(spec.ServiceIPv4CIDR)
 		if err != nil {
@@ -124,7 +147,10 @@ func (r *ClusterReconciler) create(ctx context.Context, name string, spec model.
 		Labels:     runtime.ManagedLabels(r.Instance, model.KindEKSCluster, strings.TrimPrefix(name, r.Instance+"-")),
 		ServerArgs: args,
 		Files:      []runtime.File{{Path: webhookConfigPath, Content: webhookKubeconfig(r.WebhookURL)}},
-		Registries: registries,
+		Registries:   registries,
+		Volumes:      model.NodeVolumes(r.Instance, cluster, r.VolumesDir),
+		APIPort:      spec.APIPort,
+		ServerMemory: r.ServerMemory,
 	}
 	return r.Clusters.Create(ctx, cs)
 }
@@ -142,8 +168,16 @@ func clusterDNS(cidr string) (string, error) {
 	return net.IPv4(ip[0], ip[1], ip[2], ip[3]+10).String(), nil
 }
 
+// Finalize deletes the k3d cluster and its gp3 volume. The gp3-retain
+// volume and the st1 folder stay, as orphaned volumes.
 func (r *ClusterReconciler) Finalize(ctx context.Context, o *store.Object) error {
-	return r.Clusters.Delete(ctx, model.K3dClusterName(r.Instance, o.ID))
+	if err := r.Clusters.Delete(ctx, model.K3dClusterName(r.Instance, o.ID)); err != nil {
+		return err
+	}
+	if r.Docker == nil {
+		return nil
+	}
+	return r.Docker.RemoveVolume(ctx, model.ClusterVolume(r.Instance, o.ID))
 }
 
 // stop stops the k3d cluster, nodes included, while its environment is

@@ -35,6 +35,8 @@ type Service struct {
 	// ProbePath is fetched over HTTP from the Mac; the service is active once
 	// it answers with a status below 500.
 	ProbePath string
+	// Memory caps the container (0: no cap).
+	Memory int64
 }
 
 // Status is what the reconciler records for a service.
@@ -136,6 +138,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, o *store.Object) (reconcile.
 		Aliases: []string{svc.Hostname},
 		Ports:   []runtime.Port{{HostPort: svc.HostPort, ContainerPort: svc.ContainerPort}},
 		Mounts:  mounts,
+		Memory:  svc.Memory,
 	})
 	if err != nil {
 		return reconcile.Outcome{}, err

@@ -24,7 +24,10 @@ commands:
   env         print AWS_* exports for a shell: eval "$(cotton env)"
   stop ENV    stop an environment's clusters and databases, keeping their state
   start ENV   start a stopped environment again
-  envs        list environments and whether they are stopped
+  envs        list environments, whether they are stopped, and their bring-up time
+  usage       show the budget lines against their targets, and orphaned storage
+  budget LINE SIZE
+              set a budget line's target (cotton budget volumes 150Gi)
   reset       remove the instance's containers (-purge: also volumes, networks, state)
   version     print the version
 
@@ -49,6 +52,10 @@ func main() {
 		err = listEnvironments(args)
 	case "env":
 		err = env(args)
+	case "usage":
+		err = showUsage(args)
+	case "budget":
+		err = setBudget(args)
 	case "reset":
 		err = reset(args)
 	case "version":

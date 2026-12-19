@@ -12,6 +12,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/docker/docker/api/types/container"
+	"github.com/docker/docker/client"
 	"github.com/docker/go-connections/nat"
 	k3dclient "github.com/k3d-io/k3d/v5/pkg/client"
 	k3dconfig "github.com/k3d-io/k3d/v5/pkg/config"
@@ -19,6 +21,7 @@ import (
 	conf "github.com/k3d-io/k3d/v5/pkg/config/v1alpha5"
 	k3dlog "github.com/k3d-io/k3d/v5/pkg/logger"
 	"github.com/k3d-io/k3d/v5/pkg/runtimes"
+	k3ddocker "github.com/k3d-io/k3d/v5/pkg/runtimes/docker"
 	k3d "github.com/k3d-io/k3d/v5/pkg/types"
 	"github.com/sirupsen/logrus"
 	"k8s.io/client-go/kubernetes"
@@ -38,6 +41,14 @@ type ClusterSpec struct {
 	Files []File
 	// Registries is the k3s registries.yaml (mirrors), if any.
 	Registries string
+	// Volumes are mounted into the server ("volume:/path" or
+	// "/host/path:/path"); agents get theirs in NodeSpec.
+	Volumes []string
+	// APIPort is the Kubernetes API's port on the Mac; 0 picks a free one.
+	APIPort int
+	// ServerMemory caps the server node ("2g"), "" for none. k3d gives the
+	// node a matching /proc/meminfo, so the kubelet sees the cap.
+	ServerMemory string
 }
 
 type File struct {
@@ -67,6 +78,12 @@ type NodeSpec struct {
 	Taints     []string // key=value:Effect
 	Ports      []PortRange
 	Memory     string // Docker memory limit (e.g. "4g"), "" for none
+	// CPUs is a CPU quota in cores, 0 for none.
+	CPUs float64
+	// Volumes are mounted into the node, like ClusterSpec.Volumes.
+	Volumes []string
+	// KubeletArgs are extra kubelet flags (system-reserved=...).
+	KubeletArgs []string
 }
 
 // PortRange publishes Count consecutive ports from HostStart to
@@ -117,7 +134,8 @@ type Clusters interface {
 }
 
 type k3dClusters struct {
-	rt runtimes.Runtime
+	rt     runtimes.Runtime
+	docker client.APIClient
 	// nodeOps serializes adding and removing nodes and gathering the
 	// environment: k3d starts a shared "tools" container per cluster for
 	// each, and concurrent calls race on it.
@@ -130,7 +148,11 @@ func NewClusters() Clusters {
 	k3dlog.Log().SetLevel(logrus.WarnLevel)
 	k3dlog.Log().SetOutput(io.Discard)
 	k3dlog.Log().AddHook(&slogHook{})
-	return &k3dClusters{rt: runtimes.Docker}
+	c, err := k3ddocker.GetDockerClient()
+	if err != nil {
+		slog.Warn("docker client for node updates", "error", err)
+	}
+	return &k3dClusters{rt: runtimes.Docker, docker: c}
 }
 
 func (k *k3dClusters) Get(ctx context.Context, name string) (*ClusterInfo, error) {
@@ -164,9 +186,12 @@ func (k *k3dClusters) Get(ctx context.Context, name string) (*ClusterInfo, error
 
 func (k *k3dClusters) Create(ctx context.Context, spec ClusterSpec) error {
 	// k3d only writes the port into the kubeconfig when it is given one.
-	apiPort, err := FreePort()
-	if err != nil {
-		return err
+	apiPort := spec.APIPort
+	if apiPort == 0 {
+		var err error
+		if apiPort, err = FreePort(); err != nil {
+			return err
+		}
 	}
 	sc := conf.SimpleConfig{
 		TypeMeta:   cfgtypes.TypeMeta{Kind: "Simple", APIVersion: conf.ApiVersion},
@@ -180,6 +205,10 @@ func (k *k3dClusters) Create(ctx context.Context, spec ClusterSpec) error {
 			K3dOptions: conf.SimpleConfigOptionsK3d{Wait: true, Timeout: 4 * time.Minute, DisableLoadbalancer: true},
 		},
 		Registries: conf.SimpleConfigRegistries{Config: spec.Registries},
+	}
+	sc.Options.Runtime.ServersMemory = spec.ServerMemory
+	for _, v := range spec.Volumes {
+		sc.Volumes = append(sc.Volumes, conf.VolumeWithNodeFilters{Volume: v, NodeFilters: []string{"server:*"}})
 	}
 	for _, a := range spec.ServerArgs {
 		sc.Options.K3sOptions.ExtraArgs = append(sc.Options.K3sOptions.ExtraArgs, conf.K3sArgWithNodeFilters{Arg: a, NodeFilters: []string{"server:*"}})
@@ -330,6 +359,9 @@ func (k *k3dClusters) AddNode(ctx context.Context, cluster string, spec NodeSpec
 	for _, t := range spec.Taints {
 		args = append(args, "--node-taint="+t)
 	}
+	for _, a := range spec.KubeletArgs {
+		args = append(args, "--kubelet-arg="+a)
+	}
 	if len(args) == 0 {
 		args = []string{"--node-label=cotton.cloud/agent=true"}
 	}
@@ -344,12 +376,28 @@ func (k *k3dClusters) AddNode(ctx context.Context, cluster string, spec NodeSpec
 		Args:          args,
 		RuntimeLabels: labels,
 		Memory:        spec.Memory,
+		Volumes:       spec.Volumes,
 		Restart:       true,
 	}
 	k.nodeOps.Lock()
 	defer k.nodeOps.Unlock()
-	slog.Info("adding node", "cluster", cluster, "node", spec.Name)
-	return k3dclient.NodeAddToCluster(ctx, k.rt, node, cl, k3d.NodeCreateOpts{Wait: true, Timeout: 3 * time.Minute})
+	slog.Info("adding node", "cluster", cluster, "node", spec.Name, "memory", spec.Memory, "cpus", spec.CPUs, "image", spec.Image)
+	if err := k3dclient.NodeAddToCluster(ctx, k.rt, node, cl, k3d.NodeCreateOpts{Wait: true, Timeout: 3 * time.Minute}); err != nil {
+		return err
+	}
+	return k.setCPUs(ctx, spec.Name, spec.CPUs)
+}
+
+// setCPUs sets a node container's CPU quota: k3d has no flag for it.
+func (k *k3dClusters) setCPUs(ctx context.Context, ctr string, cpus float64) error {
+	if cpus <= 0 || k.docker == nil {
+		return nil
+	}
+	_, err := k.docker.ContainerUpdate(ctx, ctr, container.UpdateConfig{Resources: container.Resources{NanoCPUs: int64(cpus * 1e9)}})
+	if err != nil {
+		return fmt.Errorf("set CPU quota of %s: %w", ctr, err)
+	}
+	return nil
 }
 
 func (k *k3dClusters) StartNode(ctx context.Context, name string) error {

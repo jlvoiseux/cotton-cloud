@@ -3,6 +3,8 @@ package model
 import (
 	"fmt"
 	"strings"
+
+	corev1 "k8s.io/api/core/v1"
 )
 
 const (
@@ -33,6 +35,53 @@ type EKSClusterSpec struct {
 	UpgradeSupportType     string   `json:"upgradeSupportType"`
 	OIDCIssuer             string   `json:"oidcIssuer"`
 	CreatedAt              float64  `json:"createdAt"` // epoch seconds
+	// APIPort is the Kubernetes API's port on the Mac, fixed when the
+	// cluster is created (TagAPIPort, or the first free one of
+	// APIPortFirst..APIPortLast) and kept when it is recreated.
+	APIPort int `json:"apiPort,omitempty"`
+	// Disable lists k3s components turned off besides the defaults
+	// (TagDisable).
+	Disable []string `json:"disable,omitempty"`
+	// SingleNode lets the control plane run workloads (TagSingleNode).
+	SingleNode bool `json:"singleNode,omitempty"`
+}
+
+// Cluster tags that configure Cotton Cloud, read when the cluster is
+// created.
+const (
+	// TagAPIPort fixes the Kubernetes API's port on the Mac.
+	TagAPIPort = "cotton.cloud/api-port"
+	// TagDisable turns off more k3s components: a comma-separated subset
+	// of DisableableComponents.
+	TagDisable = "cotton.cloud/k3s-disable"
+	// TagSingleNode ("true") leaves the control plane schedulable, so a
+	// cluster can run without node groups.
+	TagSingleNode = "cotton.cloud/single-node"
+)
+
+// API ports are allocated from this range when a cluster names none.
+const (
+	APIPortFirst = 6440
+	APIPortLast  = 6499
+)
+
+// DefaultDisabled are the k3s components no cluster runs: EKS has no
+// ingress controller, no service load balancer and no default storage
+// (volumes come from the aws-ebs-csi-driver add-on).
+var DefaultDisabled = []string{"traefik", "servicelb", "local-storage"}
+
+// DisableableComponents can be turned off with TagDisable.
+var DisableableComponents = map[string]bool{"metrics-server": true, "network-policy": true}
+
+// ClusterHostname is a cluster's API server name on its VPC network (and
+// on peered ones), in its certificate.
+func ClusterHostname(cluster string) string {
+	return strings.ToLower(cluster) + ".eks.cotton.internal"
+}
+
+// K3dServerName is the server node's container.
+func K3dServerName(instance, cluster string) string {
+	return "k3d-" + K3dClusterName(instance, cluster) + "-server-0"
 }
 
 type EKSClusterStatus struct {
@@ -138,6 +187,13 @@ const MaxNodePorts = 1000
 
 type EKSNodegroupStatus struct {
 	Nodes []string `json:"nodes"` // Kubernetes node names
+	// Labels and Taints are what the group last applied to its nodes, so
+	// the ones it drops can be removed.
+	Labels map[string]string `json:"labels,omitempty"`
+	Taints []corev1.Taint    `json:"taints,omitempty"`
+	// MemoryBytes and VCPUs are each node's caps.
+	MemoryBytes int64   `json:"memoryBytes,omitempty"`
+	VCPUs       float64 `json:"vcpus,omitempty"`
 }
 
 // NodegroupID is the store id of a node group.
@@ -175,13 +231,18 @@ type EKSAddonSpec struct {
 // Add-ons Cotton Cloud serves. The observability add-on installs the
 // collector shipping to the regional stack; the others name components
 // k3s already runs, so they are records.
-const AddonObservability = "amazon-cloudwatch-observability"
+const (
+	AddonObservability = "amazon-cloudwatch-observability"
+	// AddonEBSCSI serves the volume classes (StorageClassGP3 and others).
+	AddonEBSCSI = "aws-ebs-csi-driver"
+)
 
 var Addons = map[string]struct {
 	Version string
 	Builtin bool // provided by k3s: a record
 }{
 	AddonObservability:       {"v4.3.0-eksbuild.1", false},
+	AddonEBSCSI:              {"v1.45.0-eksbuild.2", false},
 	"coredns":                {"v1.12.1-eksbuild.2", true},
 	"kube-proxy":             {"v1.33.0-eksbuild.2", true},
 	"vpc-cni":                {"v1.19.5-eksbuild.1", true},

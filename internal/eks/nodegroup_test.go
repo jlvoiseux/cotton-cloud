@@ -139,3 +139,56 @@ func TestNodegroupForgetsVanishedNode(t *testing.T) {
 		t.Error("stale node password kept: the new agent would be refused")
 	}
 }
+
+func TestNodegroupCapsAndRelabels(t *testing.T) {
+	st, fc, r := nodegroupFixture(t, model.EKSNodegroupSpec{
+		Name: "sys", MaxSize: 2, DesiredSize: 1, InstanceTypes: []string{"m7g.xlarge"}, AMIType: "AL2023_x86_64_STANDARD",
+		Labels: map[string]string{"role": "system", "old": "x"},
+		Taints: []model.Taint{{Key: "dedicated", Value: "sys", Effect: "NO_SCHEDULE"}},
+	})
+	docker := runtime.NewFakeDocker()
+	r.Clusters, r.Docker, r.MemoryScale, r.VolumesDir = fc, docker, 0.5, "/vols"
+	r.MaxCPUs = func() float64 { return 3 }
+	ctx := context.Background()
+	fc.Create(ctx, runtime.ClusterSpec{Name: "t-dev"})
+	st.UpdateStatus(model.KindEKSCluster, "dev", store.StatusUpdate{Phase: store.PhaseActive})
+	out, err := r.Reconcile(ctx, get(t, st, "dev/sys"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := fc.Cluster("t-dev").Nodes["t-dev-sys-0"]
+	if n.Spec.Memory != "8192m" || n.Spec.CPUs != 3 {
+		t.Errorf("caps = %s, %g; want half of 16 GiB and the VM's 3 CPUs", n.Spec.Memory, n.Spec.CPUs)
+	}
+	if n.Spec.Image != model.K3sImages["1.33"]+"-amd64" || docker.Pulled[n.Spec.Image] == "" {
+		t.Errorf("x86_64 node image = %s, pulled %v", n.Spec.Image, docker.Pulled)
+	}
+	if len(n.Spec.Volumes) != 3 || n.Spec.Volumes[2] != "/vols/t/dev/st1:"+model.NodePathST1 {
+		t.Errorf("volumes = %v", n.Spec.Volumes)
+	}
+	st.UpdateStatus(model.KindEKSNodegroup, "dev/sys", store.StatusUpdate{Phase: store.PhaseActive, Status: out.Status})
+
+	// A label and a taint change reach the registered node; labels set by
+	// others stay.
+	kube := fc.Cluster("t-dev").Kube
+	node, _ := kube.CoreV1().Nodes().Get(ctx, "t-dev-sys-0", metav1.GetOptions{})
+	node.Labels["kubernetes.io/hostname"] = "t-dev-sys-0"
+	node.Spec.Taints = append(node.Spec.Taints, corev1.Taint{Key: "node.kubernetes.io/not-ready", Effect: corev1.TaintEffectNoSchedule})
+	kube.CoreV1().Nodes().Update(ctx, node, metav1.UpdateOptions{})
+	o := get(t, st, "dev/sys")
+	var spec model.EKSNodegroupSpec
+	o.DecodeSpec(&spec)
+	spec.Labels = map[string]string{"role": "infra"}
+	spec.Taints = []model.Taint{{Key: "x", Effect: "NO_EXECUTE"}}
+	st.UpdateSpec(o.Kind, o.ID, spec)
+	if _, err := r.Reconcile(ctx, get(t, st, "dev/sys")); err != nil {
+		t.Fatal(err)
+	}
+	node, _ = kube.CoreV1().Nodes().Get(ctx, "t-dev-sys-0", metav1.GetOptions{})
+	if node.Labels["role"] != "infra" || node.Labels["old"] != "" || node.Labels["kubernetes.io/hostname"] == "" {
+		t.Errorf("labels = %v", node.Labels)
+	}
+	if len(node.Spec.Taints) != 2 || node.Spec.Taints[1].Key != "x" || node.Spec.Taints[0].Key != "node.kubernetes.io/not-ready" {
+		t.Errorf("taints = %v", node.Spec.Taints)
+	}
+}

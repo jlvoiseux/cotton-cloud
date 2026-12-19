@@ -17,7 +17,7 @@ func TestDatabaseContainer(t *testing.T) {
 	docker := runtime.NewFakeDocker()
 	st.Create(model.KindVPC, "vpc-1", "", model.VPCSpec{}, nil)
 	o, _ := st.Create(model.KindCacheReplicationGroup, "cache", "", model.CacheReplicationGroupSpec{}, nil)
-	engine, err := Valkey("valkey", "8.0", "secret", 6379)
+	engine, err := Valkey("valkey", "8.0", "secret", 6379, 0, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -97,20 +97,20 @@ func TestDatabaseContainer(t *testing.T) {
 
 func TestEngineVersions(t *testing.T) {
 	for _, v := range []string{"14", "16.4", "17"} {
-		if e, err := Postgres(v, "u", "p", "", 5432); err != nil || e.Image != "postgres:"+v[:2]+"-alpine" {
+		if e, err := Postgres(v, "u", "p", "", 5432, 0); err != nil || e.Image != "postgres:"+v[:2]+"-alpine" {
 			t.Errorf("postgres %s: %v, %v", v, e.Image, err)
 		}
 	}
-	if _, err := Postgres("12", "u", "p", "", 5432); err == nil {
+	if _, err := Postgres("12", "u", "p", "", 5432, 0); err == nil {
 		t.Error("postgres 12 accepted")
 	}
-	if e, _ := Valkey("redis", "7.1", "", 6379); e.Image != "valkey/valkey:7.2-alpine" {
+	if e, _ := Valkey("redis", "7.1", "", 6379, 0, ""); e.Image != "valkey/valkey:7.2-alpine" {
 		t.Errorf("redis 7.1 runs on %s", e.Image)
 	}
-	if _, err := Valkey("redis", "5.0.6", "", 6379); err == nil {
+	if _, err := Valkey("redis", "5.0.6", "", 6379, 0, ""); err == nil {
 		t.Error("redis 5 accepted")
 	}
-	if _, err := MongoDB("5.0.0", "u", "p", 27017); err != nil {
+	if _, err := MongoDB("5.0.0", "u", "p", 27017, 0); err != nil {
 		t.Error(err)
 	}
 }

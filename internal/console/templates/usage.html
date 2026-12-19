@@ -1,5 +1,69 @@
 {{define "content"}}
 {{$share := .Share}}
+{{$ratio := .Ratio}}
+{{with .Report}}
+{{range .Warnings}}<div class="message">{{.}}</div>{{end}}
+<h2>Budget</h2>
+<p class="muted">Each line against its target, from the resource budget. A line over its target fires the <code>CottonBudgetExceeded</code> alert.
+{{if not .Time.IsZero}}Measured {{ago .Time}}.{{else}}Not measured yet.{{end}}</p>
+<div class="panel">
+  <table class="kv">
+    <tr><th>Docker VM</th><td>{{bytes .VM.MemBytes}} of memory, {{.VM.CPUs}} CPUs{{if .VM.DiskKnown}}, disk {{bytes .VM.DiskUsed}} used of {{bytes .VM.DiskBytes}}{{end}}</td></tr>
+  </table>
+</div>
+<table class="list">
+<thead><tr><th>Line</th><th class="num">Used</th><th class="num">Target</th><th></th><th>Set target</th></tr></thead>
+<tbody>
+{{range .Lines}}
+<tr>
+  <td><strong>{{.Name}}</strong><br><span class="muted">{{.Description}}</span></td>
+  <td class="num">{{if .Known}}{{bytes .Used}}{{else}}<span class="muted">unknown</span>{{end}}</td>
+  <td class="num">{{bytes .Target}}</td>
+  <td>{{if .Known}}<span class="bar{{if .Over}} over{{end}}"><span style="width: {{printf "%.0f" (call $ratio .Used .Target)}}%"></span></span>{{if .Over}} <span class="badge failed">over</span>{{end}}{{end}}</td>
+  <td><form class="inline" method="post" action="/usage/budget/{{.Name}}"><input name="target" size="7" placeholder="40Gi" aria-label="target"> <button>Set</button></form></td>
+</tr>
+{{end}}
+</tbody>
+</table>
+{{end}}
+{{with .Envs}}
+<h2>Environments</h2>
+<table class="list">
+<thead><tr><th>Environment</th><th>State</th><th class="num">Bring-up</th></tr></thead>
+<tbody>
+{{range .}}<tr><td>{{.Name}}</td><td>{{if .Stopped}}<span class="badge stopped">stopped</span>{{else}}<span class="badge active">running</span>{{end}}</td>
+<td class="num">{{if .BringUp}}{{.BringUp.Round 1000000000}}{{else}}<span class="muted">converging</span>{{end}}</td></tr>{{end}}
+</tbody>
+</table>
+{{end}}
+{{if .Orphans}}
+<h2>Orphaned storage</h2>
+<p class="muted">Retained data nothing uses any more: volumes of deleted clusters, st1 folders on the Mac, and released volumes whose claim was deleted. Deleting frees the space for good.</p>
+<table class="list">
+<thead><tr><th>Kind</th><th>Name</th><th>Class</th><th class="num">Size</th><th></th></tr></thead>
+<tbody>
+{{range .Orphans}}
+<tr><td>{{.Kind}}</td><td><code>{{.Name}}</code> {{if .Detail}}<span class="muted">{{.Detail}}</span>{{end}}</td><td>{{.Class}}</td>
+<td class="num">{{if ge .Size 0}}{{bytes .Size}}{{else}}<span class="muted">unknown</span>{{end}}</td>
+<td><form class="inline" method="post" action="/usage/orphans/delete" onsubmit="return confirm('Delete {{.Name}} and its data for good?')">
+<input type="hidden" name="kind" value="{{.Kind}}"><input type="hidden" name="name" value="{{.Name}}"><button>Delete</button></form></td></tr>
+{{end}}
+</tbody>
+</table>
+{{end}}
+{{if .Volumes}}
+<h2>Volumes</h2>
+<table class="list"><thead><tr><th>Docker volume</th><th class="num">Size</th></tr></thead><tbody>
+{{range .Volumes}}<tr><td><code>{{.Name}}</code></td><td class="num">{{bytes .Size}}</td></tr>{{end}}
+</tbody></table>
+{{end}}
+{{if .Buckets}}
+<h2>Buckets</h2>
+<table class="list"><thead><tr><th>Bucket</th><th class="num">Size</th></tr></thead><tbody>
+{{range .Buckets}}<tr><td><a href="/s3/{{.Name}}">{{.Name}}</a></td><td class="num">{{bytes .Size}}</td></tr>{{end}}
+</tbody></table>
+{{end}}
+<h2>Containers</h2>
 <p class="muted">From <code>docker stats</code>: what each cluster and database costs the Docker VM. This is the local bill.</p>
 <div class="panel">
   <table class="kv">

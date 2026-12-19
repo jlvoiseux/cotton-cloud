@@ -4,6 +4,7 @@
 package runtime
 
 import (
+	"archive/tar"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -15,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/docker/docker/api/types"
 	"github.com/docker/docker/api/types/container"
 	"github.com/docker/docker/api/types/filters"
 	"github.com/docker/docker/api/types/image"
@@ -58,6 +60,12 @@ type ContainerSpec struct {
 	Aliases []string // DNS names on that network
 	Ports   []Port
 	Mounts  []string // "volume:/path" (named volume) or "/host/path:/path[:ro]"
+	// Memory caps the container in bytes, 0 for none.
+	Memory int64 `json:",omitempty"`
+	// CPUs is a CPU quota in cores, 0 for none.
+	CPUs float64 `json:",omitempty"`
+	// Entrypoint replaces the image's, if set.
+	Entrypoint []string `json:",omitempty"`
 }
 
 // hash identifies the spec; a container whose spec changed is recreated.
@@ -110,6 +118,39 @@ type Docker interface {
 	Exec(ctx context.Context, container string, cmd []string) (int, string, error)
 	// Stats samples the containers whose names start with one of prefixes.
 	Stats(ctx context.Context, prefixes []string) ([]ContainerStats, error)
+	// VM describes the machine Docker runs on (the Docker Desktop VM).
+	VM(ctx context.Context) (VM, error)
+	// DiskUsage measures volumes and images. It can take seconds.
+	DiskUsage(ctx context.Context) (DiskUsage, error)
+	// PullPlatform pulls an image for another platform (linux/amd64) and
+	// tags it as tag, so containers created from tag run it emulated.
+	PullPlatform(ctx context.Context, ref, platform, tag string) error
+	// RunOnce runs a container to completion and removes it, returning
+	// its exit code and output.
+	RunOnce(ctx context.Context, spec ContainerSpec) (int, string, error)
+	// CopyFrom writes the file at path in a container to w.
+	CopyFrom(ctx context.Context, container, path string, w io.Writer) error
+	// CopyTo writes r (size bytes) to dir/name in a container.
+	CopyTo(ctx context.Context, container, dir, name string, r io.Reader, size int64) error
+	// StartContainer starts an existing, stopped container.
+	StartContainer(ctx context.Context, name string) error
+}
+
+// VM is the Docker host's capacity.
+type VM struct {
+	MemBytes int64
+	CPUs     int
+}
+
+// DiskUsage is what Docker's data takes on the VM's disk.
+type DiskUsage struct {
+	Volumes     map[string]int64 // name -> bytes
+	ImagesBytes int64
+	// ContainersBytes is the containers' writable layers (k3d nodes keep
+	// their pulled images there).
+	ContainersBytes int64
+	Containers      map[string]int64
+	BuildCacheBytes int64
 }
 
 type dockerClient struct {
@@ -202,6 +243,7 @@ func (d *dockerClient) create(ctx context.Context, spec ContainerSpec, hash stri
 	}
 	cfg := &container.Config{
 		Image:        spec.Image,
+		Entrypoint:   spec.Entrypoint,
 		Cmd:          spec.Cmd,
 		Env:          spec.Env,
 		Labels:       labels,
@@ -212,6 +254,7 @@ func (d *dockerClient) create(ctx context.Context, spec ContainerSpec, hash stri
 		PortBindings:  bindings,
 		RestartPolicy: container.RestartPolicy{Name: container.RestartPolicyUnlessStopped},
 		ExtraHosts:    []string{"host.docker.internal:host-gateway"},
+		Resources:     container.Resources{Memory: spec.Memory, NanoCPUs: int64(spec.CPUs * 1e9)},
 	}
 	netCfg := &network.NetworkingConfig{}
 	if spec.Network != "" {
@@ -236,9 +279,13 @@ func (d *dockerClient) ensureImage(ctx context.Context, ref string) error {
 	if err != nil {
 		return fmt.Errorf("pull %s: %w", ref, err)
 	}
+	return drainPull(ref, rc)
+}
+
+// drainPull reads a pull's progress stream: the pull only completes once
+// it is drained, and errors arrive inside it.
+func drainPull(ref string, rc io.ReadCloser) error {
 	defer rc.Close()
-	// The pull only completes once the progress stream is drained; errors
-	// arrive inside it.
 	dec := json.NewDecoder(rc)
 	for {
 		var msg struct {
@@ -404,4 +451,121 @@ func (d *dockerClient) Exec(ctx context.Context, name string, cmd []string) (int
 		return 0, "", fmt.Errorf("exec in %s: %w", name, err)
 	}
 	return info.ExitCode, out.String(), nil
+}
+
+func (d *dockerClient) VM(ctx context.Context) (VM, error) {
+	info, err := d.c.Info(ctx)
+	if err != nil {
+		return VM{}, err
+	}
+	return VM{MemBytes: info.MemTotal, CPUs: info.NCPU}, nil
+}
+
+func (d *dockerClient) DiskUsage(ctx context.Context) (DiskUsage, error) {
+	du, err := d.c.DiskUsage(ctx, types.DiskUsageOptions{})
+	if err != nil {
+		return DiskUsage{}, err
+	}
+	out := DiskUsage{Volumes: map[string]int64{}, Containers: map[string]int64{}}
+	for _, v := range du.Volumes {
+		if v.UsageData != nil && v.UsageData.Size >= 0 {
+			out.Volumes[v.Name] = v.UsageData.Size
+		}
+	}
+	// Layers shared by several images are counted once.
+	out.ImagesBytes = du.LayersSize
+	for _, c := range du.Containers {
+		out.ContainersBytes += c.SizeRw
+		if len(c.Names) > 0 {
+			out.Containers[strings.TrimPrefix(c.Names[0], "/")] = c.SizeRw
+		}
+	}
+	for _, b := range du.BuildCache {
+		out.BuildCacheBytes += b.Size
+	}
+	return out, nil
+}
+
+func (d *dockerClient) PullPlatform(ctx context.Context, ref, platform, tag string) error {
+	if insp, err := d.c.ImageInspect(ctx, tag); err == nil && platform == insp.Os+"/"+insp.Architecture {
+		return nil
+	}
+	slog.Info("pulling image", "image", ref, "platform", platform)
+	rc, err := d.c.ImagePull(ctx, ref, image.PullOptions{Platform: platform})
+	if err != nil {
+		return fmt.Errorf("pull %s for %s: %w", ref, platform, err)
+	}
+	if err := drainPull(ref, rc); err != nil {
+		return err
+	}
+	return d.c.ImageTag(ctx, ref, tag)
+}
+
+func (d *dockerClient) RunOnce(ctx context.Context, spec ContainerSpec) (int, string, error) {
+	d.RemoveContainer(ctx, spec.Name)
+	if err := d.create(ctx, spec, spec.hash()); err != nil {
+		return 0, "", err
+	}
+	defer d.RemoveContainer(context.WithoutCancel(ctx), spec.Name)
+	if err := d.c.ContainerStart(ctx, spec.Name, container.StartOptions{}); err != nil {
+		return 0, "", fmt.Errorf("start %s: %w", spec.Name, err)
+	}
+	waitC, errC := d.c.ContainerWait(ctx, spec.Name, container.WaitConditionNotRunning)
+	var code int
+	select {
+	case w := <-waitC:
+		code = int(w.StatusCode)
+	case err := <-errC:
+		return 0, "", fmt.Errorf("wait for %s: %w", spec.Name, err)
+	}
+	logs, err := d.c.ContainerLogs(ctx, spec.Name, container.LogsOptions{ShowStdout: true, ShowStderr: true})
+	if err != nil {
+		return code, "", err
+	}
+	defer logs.Close()
+	var out strings.Builder
+	stdcopy.StdCopy(&out, &out, logs)
+	return code, out.String(), nil
+}
+
+func (d *dockerClient) CopyFrom(ctx context.Context, ctr, path string, w io.Writer) error {
+	rc, _, err := d.c.CopyFromContainer(ctx, ctr, path)
+	if err != nil {
+		return fmt.Errorf("copy %s from %s: %w", path, ctr, err)
+	}
+	defer rc.Close()
+	tr := tar.NewReader(rc)
+	for {
+		h, err := tr.Next()
+		if err != nil {
+			return fmt.Errorf("copy %s from %s: %w", path, ctr, err)
+		}
+		if h.Typeflag == tar.TypeReg {
+			_, err = io.Copy(w, tr)
+			return err
+		}
+	}
+}
+
+func (d *dockerClient) CopyTo(ctx context.Context, ctr, dir, name string, r io.Reader, size int64) error {
+	pr, pw := io.Pipe()
+	go func() {
+		tw := tar.NewWriter(pw)
+		err := tw.WriteHeader(&tar.Header{Name: name, Mode: 0o644, Size: size, Typeflag: tar.TypeReg})
+		if err == nil {
+			_, err = io.Copy(tw, r)
+		}
+		if err == nil {
+			err = tw.Close()
+		}
+		pw.CloseWithError(err)
+	}()
+	if err := d.c.CopyToContainer(ctx, ctr, dir, pr, container.CopyToContainerOptions{}); err != nil {
+		return fmt.Errorf("copy %s to %s: %w", name, ctr, err)
+	}
+	return nil
+}
+
+func (d *dockerClient) StartContainer(ctx context.Context, name string) error {
+	return d.c.ContainerStart(ctx, name, container.StartOptions{})
 }

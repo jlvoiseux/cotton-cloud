@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"sort"
+	"time"
 
 	"github.com/jlvoiseux/cotton_cloud/internal/model"
 	"github.com/jlvoiseux/cotton_cloud/internal/store"
@@ -38,6 +39,51 @@ type Environment struct {
 	Stopped   bool     `json:"stopped"`
 	Clusters  []string `json:"clusters"`
 	Databases []string `json:"databases"`
+	// BringUp is how long its objects took to converge, from the first
+	// one's creation to the last one's first convergence; 0 while some
+	// object has never converged.
+	BringUp time.Duration `json:"bringUpNanos"`
+}
+
+// BringUp measures an environment's bring-up from its objects' events:
+// the time from the first object created to the last one converged, and
+// whether every object has converged.
+func BringUp(st *store.Store, env string) (time.Duration, bool, error) {
+	objs, err := st.ListAll()
+	if err != nil {
+		return 0, false, err
+	}
+	var first, last time.Time
+	n := 0
+	for _, o := range objs {
+		if model.Env(o.Tags) != env || o.Kind == model.KindEnvironment {
+			continue
+		}
+		n++
+		if first.IsZero() || o.CreatedAt.Before(first) {
+			first = o.CreatedAt
+		}
+		events, err := st.Events(store.EventFilter{Kind: o.Kind, ID: o.ID, Limit: 1000})
+		if err != nil {
+			return 0, false, err
+		}
+		var converged time.Time
+		for _, e := range events { // newest first: keep the earliest
+			if e.Reason == "Converged" && !e.Time.Before(o.CreatedAt) {
+				converged = e.Time
+			}
+		}
+		if converged.IsZero() {
+			return 0, false, nil
+		}
+		if converged.After(last) {
+			last = converged
+		}
+	}
+	if n == 0 {
+		return 0, false, nil
+	}
+	return last.Sub(first), true, nil
 }
 
 // members are the kinds stopping an environment acts on directly. Node
@@ -89,6 +135,9 @@ func List(st *store.Store) ([]Environment, error) {
 	}
 	var out []Environment
 	for _, e := range envs {
+		if d, ok, err := BringUp(st, e.Name); err == nil && ok {
+			e.BringUp = d
+		}
 		sort.Strings(e.Clusters)
 		sort.Strings(e.Databases)
 		out = append(out, *e)

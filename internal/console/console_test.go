@@ -22,6 +22,7 @@ import (
 	"github.com/jlvoiseux/cotton_cloud/internal/model"
 	"github.com/jlvoiseux/cotton_cloud/internal/runtime"
 	"github.com/jlvoiseux/cotton_cloud/internal/store"
+	"github.com/jlvoiseux/cotton_cloud/internal/usage"
 )
 
 type fixture struct {
@@ -80,11 +81,17 @@ func setup(t *testing.T) *fixture {
 	}
 	docker.EnsureContainer(ctx, runtime.ContainerSpec{Name: "k3d-t-dev-server-0", Image: "rancher/k3s"})
 	docker.EnsureContainer(ctx, runtime.ContainerSpec{Name: "t-rds-game-db", Image: "postgres:17-alpine"})
+	docker.EnsureContainer(ctx, runtime.ContainerSpec{Name: "t-dev-game-0", Image: "rancher/k3s"})
+	docker.Volumes["t-gone-ebs-retain"] = true
+	sampler := &usage.Sampler{Instance: "t", Store: st, Docker: docker}
+	sampler.Sample(ctx)
 
 	c, err := New(Deps{
 		Instance: "t", Region: "us-east-1", Store: st, Docker: docker, Clusters: runtime.NewFakeClusters(),
-		APIURL: func() string { return api.URL },
-		S3URL:  func() string { return "http://127.0.0.1:1" },
+		APIURL:  func() string { return api.URL },
+		S3URL:   func() string { return "http://127.0.0.1:1" },
+		Usage:   sampler,
+		Orphans: &usage.Orphans{Instance: "t", Store: st, Docker: docker},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -116,7 +123,7 @@ func TestPages(t *testing.T) {
 		"/databases":                      {"game-db", "127.0.0.1:15432"},
 		"/databases/rds-instance/game-db": {"postgres://admin@127.0.0.1:15432/game", "postgres://admin:s3cret@", "game-db.rds.cotton.internal:5432"},
 		"/events?type=warning":            {"container exited"},
-		"/usage":                          {"cluster dev", "700.0 MiB", "RDS game-db"},
+		"/usage":                          {"cluster dev", "700.0 MiB", "RDS game-db", "node-memory", "t-gone-ebs-retain", "Bring-up"},
 		"/cloudwatch":                     {"stack is off"},
 		"/ecr":                            {"No repositories"},
 	} {
@@ -227,5 +234,24 @@ func TestStopEnvironment(t *testing.T) {
 	}
 	if _, body := f.get(t, "/"); !strings.Contains(body, `hx-post="/environments/dev/start"`) {
 		t.Error("no start button once stopped")
+	}
+}
+
+func TestUsageOwnersAndBudget(t *testing.T) {
+	f := setup(t)
+	_, body := f.get(t, "/usage")
+	if i := strings.Index(body, "regional services"); i >= 0 && strings.Contains(body[i:], "t-dev-game-0") {
+		t.Error("a node group's node is listed under the regional services")
+	}
+	resp, err := http.PostForm(f.console.URL+"/usage/budget/volumes", url.Values{"target": {"12Gi"}})
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("set target: %v %v", resp, err)
+	}
+	if _, body := f.get(t, "/usage"); !strings.Contains(body, "12.0 GiB") {
+		t.Error("target not shown")
+	}
+	resp, _ = http.PostForm(f.console.URL+"/usage/orphans/delete", url.Values{"kind": {usage.OrphanRetainVolume}, "name": {"t-gone-ebs-retain"}})
+	if resp.StatusCode != http.StatusOK || f.docker.Volumes["t-gone-ebs-retain"] {
+		t.Errorf("orphan not deleted: %d", resp.StatusCode)
 	}
 }
