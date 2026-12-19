@@ -60,8 +60,8 @@ var lines = []struct {
 	{"st1", "the Mac folders behind the st1 volume class", 60 * model.GiB},
 }
 
-// LineNames lists the budget lines.
-func LineNames() []string {
+// lineNames lists the budget lines.
+func lineNames() []string {
 	var out []string
 	for _, l := range lines {
 		out = append(out, l.Name)
@@ -76,7 +76,7 @@ func SetTarget(st *store.Store, line string, target int64) error {
 		known = known || l.Name == line
 	}
 	if !known {
-		return fmt.Errorf("unknown budget line %q (lines: %s)", line, strings.Join(LineNames(), ", "))
+		return fmt.Errorf("unknown budget line %q (lines: %s)", line, strings.Join(lineNames(), ", "))
 	}
 	if _, err := st.Get(KindBudget, line); err == nil {
 		return st.UpdateSpec(KindBudget, line, BudgetSpec{Target: target})

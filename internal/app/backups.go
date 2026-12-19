@@ -16,7 +16,6 @@ import (
 	"github.com/jlvoiseux/cotton_cloud/internal/aws/rds"
 	"github.com/jlvoiseux/cotton_cloud/internal/databases"
 	"github.com/jlvoiseux/cotton_cloud/internal/model"
-	"github.com/jlvoiseux/cotton_cloud/internal/server"
 	"github.com/jlvoiseux/cotton_cloud/internal/store"
 )
 
@@ -80,43 +79,16 @@ func automate(st *store.Store, o *store.Object, snapKind string, retention int, 
 	}
 }
 
-// SnapshotInfo is a snapshot as /_cotton/snapshots lists it.
-type SnapshotInfo struct {
-	Kind   string                 `json:"kind"`
-	ID     string                 `json:"id"`
-	Phase  string                 `json:"phase"`
-	Spec   model.DBSnapshotSpec   `json:"spec"`
-	Status model.DBSnapshotStatus `json:"status"`
-}
-
 // snapshotID is an identifier as RDS accepts it for a manual snapshot.
 var snapshotID = regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9-]{0,254}$`)
 
-// snapshotsHandler serves GET /_cotton/snapshots, GET
-// /_cotton/snapshots/{kind}/{id}/dump (the dump) and PUT
+// snapshotsHandler serves GET /_cotton/snapshots/{kind}/{id}/dump (the
+// dump) and PUT
 // /_cotton/snapshots/{kind}/{id} (an import: the spec in the
 // X-Cotton-Snapshot header as JSON, the dump as the body).
 func (a *App) snapshotsHandler() http.Handler {
 	mux := http.NewServeMux()
 	kinds := map[string]bool{model.KindDBSnapshot: true, model.KindDBClusterSnapshot: true}
-	mux.HandleFunc("GET /_cotton/snapshots", func(w http.ResponseWriter, r *http.Request) {
-		out := []SnapshotInfo{}
-		for kind := range kinds {
-			objs, err := a.Store.List(kind)
-			if err != nil {
-				http.Error(w, err.Error(), http.StatusInternalServerError)
-				return
-			}
-			for _, o := range objs {
-				info := SnapshotInfo{Kind: o.Kind, ID: o.ID, Phase: o.Phase}
-				o.DecodeSpec(&info.Spec)
-				o.DecodeStatus(&info.Status)
-				info.Spec.MasterPassword = "" // not over the wire twice: the import sends it
-				out = append(out, info)
-			}
-		}
-		server.WriteJSON(w, out)
-	})
 	mux.HandleFunc("GET /_cotton/snapshots/{kind}/{id}/dump", func(w http.ResponseWriter, r *http.Request) {
 		o, err := a.Store.Get(r.PathValue("kind"), r.PathValue("id"))
 		if err != nil || !kinds[o.Kind] || o.Phase != store.PhaseActive {

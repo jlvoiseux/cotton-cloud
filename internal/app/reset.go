@@ -15,7 +15,7 @@ import (
 // removes the data volumes, the networks and the state database. It is
 // refused while Cotton Cloud runs on the same data directory.
 func Reset(ctx context.Context, cfg Config, purge bool) error {
-	unlock, err := Lock(cfg.DataDir)
+	unlock, err := lockDataDir(cfg.DataDir)
 	if err != nil {
 		return err
 	}

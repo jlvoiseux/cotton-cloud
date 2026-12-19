@@ -92,7 +92,7 @@ func (a *App) vmCPUs() float64 { return float64(a.VM.CPUs) }
 // It holds the data directory's lock until Run returns: one instance
 // per data directory, and no reset under a running one.
 func New(cfg Config) (a *App, err error) {
-	unlock, err := Lock(cfg.DataDir)
+	unlock, err := lockDataDir(cfg.DataDir)
 	if err != nil {
 		return nil, err
 	}
@@ -177,7 +177,6 @@ func New(cfg Config) (a *App, err error) {
 	envs := environments.Handler(st, a.Manager.Resync)
 	a.Facade.HandleInternal("GET /_cotton/environments", envs)
 	snapshots := a.snapshotsHandler()
-	a.Facade.HandleInternal("GET /_cotton/snapshots", snapshots)
 	a.Facade.HandleInternal("GET /_cotton/snapshots/{kind}/{id}/dump", snapshots)
 	a.Facade.HandleInternal("PUT /_cotton/snapshots/{kind}/{id}", snapshots)
 	usageAPI := a.usageHandler()

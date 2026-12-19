@@ -8,10 +8,10 @@ import (
 	"syscall"
 )
 
-// Lock takes the data directory's lock, held by cotton serve while it
+// lockDataDir takes the data directory's lock, held by cotton serve while it
 // runs: a second serve, or a reset, on the same directory is refused. The
 // kernel releases it if the process dies.
-func Lock(dataDir string) (unlock func(), err error) {
+func lockDataDir(dataDir string) (unlock func(), err error) {
 	if err := os.MkdirAll(dataDir, 0o755); err != nil {
 		return nil, err
 	}

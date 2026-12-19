@@ -4,15 +4,15 @@ import "testing"
 
 func TestLockIsExclusive(t *testing.T) {
 	dir := t.TempDir()
-	unlock, err := Lock(dir)
+	unlock, err := lockDataDir(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Lock(dir); err == nil {
+	if _, err := lockDataDir(dir); err == nil {
 		t.Fatal("second lock taken")
 	}
 	unlock()
-	again, err := Lock(dir)
+	again, err := lockDataDir(dir)
 	if err != nil {
 		t.Fatalf("lock after unlock: %v", err)
 	}
