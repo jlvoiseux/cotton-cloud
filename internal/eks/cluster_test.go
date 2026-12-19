@@ -126,3 +126,34 @@ func TestClusterCreatedInAStoppedEnvironment(t *testing.T) {
 		t.Fatalf("second pass: %+v, %v", out, err)
 	}
 }
+
+func TestFinalizeRemovesEmptyRetainVolume(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		exit int
+		kept bool
+	}{{"empty", 0, false}, {"holds data", 1, true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, _, r, o := clusterFixture(t)
+			d := runtime.NewFakeDocker()
+			d.ExecExit = tc.exit
+			r.Docker = d
+			gp3, retain := model.ClusterVolume("t", o.ID), model.ClusterRetainVolume("t", o.ID)
+			d.Volumes[gp3], d.Volumes[retain] = true, true
+			if err := r.Finalize(context.Background(), o); err != nil {
+				t.Fatal(err)
+			}
+			if d.Volumes[gp3] || d.Volumes[retain] != tc.kept {
+				t.Errorf("volumes left: %v, want retain kept=%v", d.Volumes, tc.kept)
+			}
+		})
+	}
+
+	// A missing retain volume is not created by the check.
+	_, _, r, o := clusterFixture(t)
+	d := runtime.NewFakeDocker()
+	r.Docker = d
+	if err := r.Finalize(context.Background(), o); err != nil || len(d.Runs) != 0 {
+		t.Errorf("finalize: %v, runs %d", err, len(d.Runs))
+	}
+}

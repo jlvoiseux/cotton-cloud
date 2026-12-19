@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"slices"
 	"strings"
 
 	"github.com/jlvoiseux/cotton-cloud/internal/environments"
@@ -148,7 +149,8 @@ func (r *ClusterReconciler) create(ctx context.Context, cluster, name string, sp
 }
 
 // Finalize deletes the k3d cluster and its gp3 volume. The gp3-retain
-// volume and the st1 folder stay, as orphaned volumes.
+// volume goes too when nothing was ever stored in it; otherwise it stays,
+// with the st1 folder, as an orphaned volume.
 func (r *ClusterReconciler) Finalize(ctx context.Context, o *store.Object) error {
 	if err := r.Clusters.Delete(ctx, model.K3dClusterName(r.Instance, o.ID)); err != nil {
 		return err
@@ -156,7 +158,37 @@ func (r *ClusterReconciler) Finalize(ctx context.Context, o *store.Object) error
 	if r.Docker == nil {
 		return nil
 	}
-	return r.Docker.RemoveVolume(ctx, model.ClusterVolume(r.Instance, o.ID))
+	if err := r.Docker.RemoveVolume(ctx, model.ClusterVolume(r.Instance, o.ID)); err != nil {
+		return err
+	}
+	return r.removeEmptyRetain(ctx, o.ID)
+}
+
+// removeEmptyRetain removes the cluster's gp3-retain volume if it holds
+// nothing. A volume with data is kept, as an orphan.
+func (r *ClusterReconciler) removeEmptyRetain(ctx context.Context, cluster string) error {
+	vol := model.ClusterRetainVolume(r.Instance, cluster)
+	// Mounting a missing volume would create it.
+	if names, err := r.Docker.ListVolumes(ctx, vol); err != nil || !slices.Contains(names, vol) {
+		return err
+	}
+	code, out, err := r.Docker.RunOnce(ctx, runtime.ContainerSpec{
+		Name:   vol + "-check",
+		Image:  imageHelper,
+		Cmd:    []string{"sh", "-c", "[ -z \"$(ls -A /v)\" ]"},
+		Mounts: []string{vol + ":/v:ro"},
+		Labels: map[string]string{"cotton.cloud/instance": r.Instance},
+	})
+	if err != nil {
+		return fmt.Errorf("check %s: %w", vol, err)
+	}
+	if code != 0 {
+		if out != "" {
+			return fmt.Errorf("check %s: %s", vol, out)
+		}
+		return nil // holds data
+	}
+	return r.Docker.RemoveVolume(ctx, vol)
 }
 
 // stop stops the k3d cluster, nodes included, while its environment is
