@@ -20,9 +20,9 @@ writing infrastructure for it, and looking after the machine it runs on. The
 
 ## Before you start
 
-- **A Mac with plenty of memory.** Docker Desktop (or another Docker engine) should give its VM
-  at least 32 GiB of memory and 300 GiB of disk. Cotton Cloud starts with less, but shows a
-  warning (`-min-vm-memory`, `-min-vm-disk`).
+- **A Mac with plenty of memory.** The Docker engine (OrbStack or Docker Desktop) should give its
+  VM at least 32 GiB of memory and 300 GiB of disk. Cotton Cloud starts with less, but shows a
+  warning (`-min-vm-memory`, `-min-vm-disk`). See [Docker engines](#docker-engines).
 - **Go 1.26** to build the `cotton` binary.
 - **OpenTofu 1.10 or later**, or any other client of the AWS APIs: the AWS CLI, the SDKs.
 
@@ -30,6 +30,32 @@ Cotton Cloud is a development tool for one person on one machine. Everything lis
 127.0.0.1 with no authentication, so every container on the Mac can use it too; IAM policies
 are stored but not enforced, and passwords sit in plain text in its data directory and Docker
 volumes. See [Security](../README.md#security).
+
+### Docker engines
+
+Cotton Cloud talks to whatever engine the current Docker context points at. It is tested on
+OrbStack and works on Docker Desktop.
+
+**OrbStack.**
+
+- At first launch, pick **Docker**. Cotton Cloud runs its own Kubernetes clusters (k3d), so
+  OrbStack's Kubernetes is not needed; leave it off.
+- Give the VM the memory: `orb config set memory_mib 36864` (36 GiB on a 48 GiB Mac), then
+  `orb stop && orb start`. Keep a few cores for macOS: `orb config set cpu 10`. The disk grows on
+  demand, so the disk warning does not apply.
+- Turn off **Expose ports to LAN** (`orb config set docker.expose_ports_to_lan false`). Cotton
+  Cloud binds every port to 127.0.0.1 anyway; this keeps node group ports from leaking too.
+- Use its context: `docker context use orbstack`, and put `~/.orbstack/bin` on your `PATH`
+  (OrbStack's shell setup does this).
+- Leave **Use Rosetta** on only if you run x86_64 node groups (`ami_type = "AL2023_x86_64_STANDARD"`
+  and the like). Everything else Cotton Cloud starts is arm64 and runs natively; Rosetta is
+  used only for amd64 images.
+- Clusters reach Cotton Cloud's API through `host.k3d.internal`. On OrbStack, Cotton Cloud
+  points that name at the address behind `host.docker.internal` (k3d's default, the network
+  gateway, does not reach the Mac there). Nothing to configure.
+
+**Docker Desktop.** Set the memory and disk under Settings, Resources, and keep "Use Rosetta for
+x86_64/amd64 emulation" on only for x86_64 node groups, as above.
 
 ## Start Cotton Cloud
 
@@ -133,8 +159,9 @@ deploys into the cluster, including from zero. Do not install your own.
 The EBS CSI add-on installs three storage classes:
 
 - `gp3`: a Docker volume, deleted with its claim.
-- `gp3-retain`: a Docker volume kept when the claim is deleted. Kept volumes appear as
-  orphaned storage on the Usage page until you delete them.
+- `gp3-retain`: a Docker volume kept when the claim is deleted, and when its cluster is deleted
+  if anything was ever stored in it. Kept volumes appear as orphaned storage on the Usage page
+  until you delete them.
 - `st1`: a folder under `~/.cotton/volumes` on the Mac, for large data you want to see from the
   Mac.
 
@@ -349,5 +376,9 @@ Both refuse while `cotton serve` is running on the same data directory. After `-
   as the script's comments say: name them under `.internal` instead.
 - **`cotton` says it needs the operator token.** Run it with the same `-data-dir` (or
   `COTTON_DATA_DIR`) as `cotton serve`, which writes the token there.
+- **Clusters fail with `Unauthorized`, or pods cannot reach the AWS endpoint.** The nodes cannot
+  reach the Mac through `host.k3d.internal`. Check that `docker run --rm alpine getent hosts
+  host.docker.internal` answers, and that the Docker context is the engine you configured
+  (`docker context ls`).
 - **The Mac is short of memory.** Check `cotton usage`, stop environments you are not using, and
   lower `-memory-scale` if your workloads tolerate it.

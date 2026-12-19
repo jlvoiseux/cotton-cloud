@@ -24,7 +24,8 @@ the `cotton.cloud/` tags, environments, the resource budget, backups and trouble
 
 ## Run it
 
-Needs Docker Desktop (or another Docker), Go 1.26 and OpenTofu 1.10 or later.
+Needs a Docker engine (tested on OrbStack; Docker Desktop works too, see
+[Docker engines](docs/user-guide.md#docker-engines)), Go 1.26 and OpenTofu 1.10 or later.
 
 ```sh
 go build -o cotton ./cmd/cotton
@@ -86,7 +87,7 @@ enforce IAM: any request is accepted, with any credentials.
 - **Network.** Every port (the API, S3, the registry, the console, Grafana, DNS, the
   webhooks, the autoscaler, the Kubernetes APIs and node group ports) listens on
   127.0.0.1, and `-listen` refuses other addresses. Never forward or proxy them.
-- **Containers.** Docker Desktop forwards `host.docker.internal` to the Mac's loopback,
+- **Containers.** OrbStack and Docker Desktop forward `host.docker.internal` to the Mac's loopback,
   so every container on the Mac can use all of the above: create or delete resources,
   read buckets, reset database passwords. Run only images you trust with that. The
   endpoints only the CLI uses (backups, environments, the budget) also need the token

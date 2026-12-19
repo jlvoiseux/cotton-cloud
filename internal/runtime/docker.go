@@ -126,7 +126,7 @@ type Docker interface {
 	Exec(ctx context.Context, container string, cmd []string) (int, string, error)
 	// Stats samples the containers whose names start with one of prefixes.
 	Stats(ctx context.Context, prefixes []string) ([]ContainerStats, error)
-	// VM describes the machine Docker runs on (the Docker Desktop VM).
+	// VM describes the machine Docker runs on (the OrbStack or Docker Desktop VM).
 	VM(ctx context.Context) (VM, error)
 	// DiskUsage measures volumes and images. It can take seconds.
 	DiskUsage(ctx context.Context) (DiskUsage, error)
