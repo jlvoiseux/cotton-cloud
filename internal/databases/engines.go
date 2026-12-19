@@ -82,8 +82,9 @@ func MongoDB(version, user, password string, port int, memory int64) (Engine, er
 		Port:     port,
 		DataPath: "/data/db",
 		// The initialization server listens on 127.0.0.1 only: ask the
-		// container's own address, which answers once the real one is up.
-		Ready:       []string{"sh", "-c", `mongosh --quiet --host "$(hostname -i)" --port ` + p + ` --eval 'db.adminCommand({ping: 1}).ok'`},
+		// container's own address, which answers once the real one is up
+		// (the first one: a peered VPC gives the container more).
+		Ready:       []string{"sh", "-c", `mongosh --quiet --host "$(hostname -i | cut -d' ' -f1)" --port ` + p + ` --eval 'db.adminCommand({ping: 1}).ok'`},
 		ReadyOutput: "1",
 	}, nil
 }
