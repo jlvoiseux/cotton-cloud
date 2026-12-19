@@ -1,6 +1,7 @@
 package app
 
 import (
+	"errors"
 	"flag"
 	"fmt"
 	"os"
@@ -26,7 +27,7 @@ type Config struct {
 	// random port, which docker push cannot reach on Docker Desktop (the
 	// port differs inside its VM): for tests of the API only.
 	RegistryPort int
-	// Observability runs the CloudWatch stack (Prometheus, Loki,
+	// Observability runs the monitoring stack (Prometheus, Loki,
 	// Alertmanager, Grafana) and database exporters.
 	Observability bool
 	GrafanaPort   int // Grafana on the Mac (0 picks a free port)
@@ -60,6 +61,29 @@ type Config struct {
 func ParseFlags(name string, args []string) (Config, error) {
 	home, _ := os.UserHomeDir()
 	var c Config
+	var envErrs []error
+	envInt := func(name string, def int) int {
+		v := os.Getenv("COTTON_" + name)
+		if v == "" {
+			return def
+		}
+		n, err := strconv.Atoi(v)
+		if err != nil {
+			envErrs = append(envErrs, fmt.Errorf("COTTON_%s=%q: not a whole number", name, v))
+		}
+		return n
+	}
+	envFloat := func(name string, def float64) float64 {
+		v := os.Getenv("COTTON_" + name)
+		if v == "" {
+			return def
+		}
+		f, err := strconv.ParseFloat(v, 64)
+		if err != nil {
+			envErrs = append(envErrs, fmt.Errorf("COTTON_%s=%q: not a number", name, v))
+		}
+		return f
+	}
 	fs := flag.NewFlagSet(name, flag.ContinueOnError)
 	fs.StringVar(&c.Instance, "instance", env("INSTANCE", "cotton"), "name prefix of every Docker object")
 	fs.StringVar(&c.Listen, "listen", env("LISTEN", "127.0.0.1:4566"), "AWS API listen address")
@@ -80,6 +104,9 @@ func ParseFlags(name string, args []string) (Config, error) {
 	fs.BoolVar(&c.Mirror, "mirror", env("MIRROR", "true") == "true", "cache public images pulled by cluster nodes")
 	minMem := fs.String("min-vm-memory", env("MIN_VM_MEMORY", "32Gi"), "Docker VM memory below which a warning is shown")
 	minDisk := fs.String("min-vm-disk", env("MIN_VM_DISK", "300Gi"), "Docker VM disk below which a warning is shown")
+	if err := errors.Join(envErrs...); err != nil {
+		return c, err
+	}
 	if err := fs.Parse(args); err != nil {
 		return c, err
 	}
@@ -94,24 +121,6 @@ func ParseFlags(name string, args []string) (Config, error) {
 		return c, fmt.Errorf("unexpected arguments: %s", strings.Join(fs.Args(), " "))
 	}
 	return c, nil
-}
-
-func envInt(name string, def int) int {
-	if v := os.Getenv("COTTON_" + name); v != "" {
-		if n, err := strconv.Atoi(v); err == nil {
-			return n
-		}
-	}
-	return def
-}
-
-func envFloat(name string, def float64) float64 {
-	if v := os.Getenv("COTTON_" + name); v != "" {
-		if f, err := strconv.ParseFloat(v, 64); err == nil {
-			return f
-		}
-	}
-	return def
 }
 
 func env(name, def string) string {
