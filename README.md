@@ -13,11 +13,14 @@ into k3d clusters, Docker networks and containers, and keeps them converged.
 | S3 | SeaweedFS, behind a thin proxy on the Mac that also applies lifecycle rules |
 | ECR | an OCI registry, mirrored into every cluster; lifecycle policies applied |
 | RDS for PostgreSQL, ElastiCache, DocumentDB | one capped container each (Postgres, Valkey, MongoDB) on the VPC network; snapshots as dumps |
-| SSM Parameter Store | parameters with history and labels, in the store |
+| SSM Parameter Store | parameters, in the store |
 | CloudWatch | Prometheus, Loki, Alertmanager and Grafana, and the `amazon-cloudwatch-observability` add-on (Grafana Alloy, with an OTLP receiver) |
 | IAM, STS | records; nothing is enforced; pods get assumed-role credentials |
 
 Anything else returns `CottonCloudNotImplemented`.
+
+The [user guide](docs/user-guide.md) covers using it day to day: pointing tools at it,
+the `cotton.cloud/` tags, environments, the resource budget, backups and troubleshooting.
 
 ## Run it
 
