@@ -132,7 +132,7 @@
   {
    "id": 5,
    "type": "timeseries",
-   "title": "Retries after errors",
+   "title": "Failed reconcile passes",
    "datasource": {
     "type": "prometheus",
     "uid": "prometheus"
@@ -146,7 +146,7 @@
    "targets": [
     {
      "refId": "A",
-     "expr": "sum by (kind) (rate(cotton_reconcile_retries_total[5m]))",
+     "expr": "sum by (kind) (rate(cotton_reconcile_passes_total{result=\"error\"}[5m]))",
      "legendFormat": "{{kind}}"
     }
    ],

@@ -78,6 +78,9 @@ type Manager struct {
 
 	mu       sync.Mutex
 	failures map[store.Key]int
+
+	// OnConverged, if set, is called after an object converges.
+	OnConverged func(o *store.Object)
 }
 
 func NewManager(s *store.Store, opts Options) *Manager {
@@ -95,6 +98,12 @@ func NewManager(s *store.Store, opts Options) *Manager {
 // records: the facade manages them entirely.
 func (m *Manager) Register(kind string, r Reconciler) {
 	m.reconcilers[kind] = r
+}
+
+// Handles reports whether a kind has a reconciler.
+func (m *Manager) Handles(kind string) bool {
+	_, ok := m.reconcilers[kind]
+	return ok
 }
 
 // Run processes changes until ctx is cancelled. Every object is reconciled
@@ -175,7 +184,9 @@ func (m *Manager) process(ctx context.Context, k store.Key) {
 	if o.Deleting {
 		if err := r.Finalize(passCtx, o); err != nil {
 			log.Warn("finalize failed, retrying", "error", err)
-			m.store.Record(k.Kind, k.ID, store.EventWarning, "FinalizeError", err.Error())
+			if o.Message != err.Error() {
+				m.store.Record(k.Kind, k.ID, store.EventWarning, "FinalizeError", err.Error())
+			}
 			m.store.UpdateStatus(k.Kind, k.ID, store.StatusUpdate{Phase: store.PhaseDeleting, Message: err.Error()})
 			m.retry(k)
 			return
@@ -198,7 +209,10 @@ func (m *Manager) process(ctx context.Context, k store.Key) {
 			phase = store.PhasePending
 		}
 		log.Warn("reconcile failed, retrying", "error", err)
-		m.store.Record(k.Kind, k.ID, store.EventWarning, "ReconcileError", err.Error())
+		// The same error again is no news.
+		if o.Phase != phase || o.Message != err.Error() {
+			m.store.Record(k.Kind, k.ID, store.EventWarning, "ReconcileError", err.Error())
+		}
 		m.store.UpdateStatus(k.Kind, k.ID, store.StatusUpdate{Phase: phase, Status: out.Status, Message: err.Error()})
 		m.retry(k)
 		return
@@ -219,15 +233,19 @@ func (m *Manager) process(ctx context.Context, k store.Key) {
 		// the API reports it done rather than keep a client waiting.
 		update.ObservedGeneration = o.Generation
 	}
+	converged := false
 	if phase == store.PhaseActive {
 		update.ObservedGeneration = o.Generation
 		if o.Phase != store.PhaseActive || o.ObservedGeneration != o.Generation {
 			log.Info("active")
 			m.store.Record(k.Kind, k.ID, store.EventNormal, "Converged", fmt.Sprintf("generation %d", o.Generation))
+			converged = true
 		}
 	}
 	if err := m.store.UpdateStatus(k.Kind, k.ID, update); err != nil {
 		log.Error("record status", "error", err)
+	} else if converged && m.OnConverged != nil {
+		m.OnConverged(o)
 	}
 	m.forget(k)
 	if out.RequeueAfter > 0 {
@@ -236,7 +254,6 @@ func (m *Manager) process(ctx context.Context, k store.Key) {
 }
 
 func (m *Manager) retry(k store.Key) {
-	metrics.ReconcileRetries.WithLabelValues(k.Kind).Inc()
 	m.mu.Lock()
 	n := m.failures[k]
 	m.failures[k] = n + 1
