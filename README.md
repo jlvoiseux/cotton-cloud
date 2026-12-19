@@ -1,8 +1,8 @@
 # Cotton Cloud
 
-A local emulator of the AWS APIs an EKS platform needs, on one Mac. OpenTofu, the AWS CLI and the SDKs talk to Cotton
-Cloud's AWS API; Cotton Cloud turns what they ask for into k3d clusters, Docker
-networks and containers, and keeps them converged.
+A local emulator of the AWS APIs an EKS platform needs, on one Mac. OpenTofu, the AWS
+CLI and the SDKs talk to Cotton Cloud's AWS API; Cotton Cloud turns what they ask for
+into k3d clusters, Docker networks and containers, and keeps them converged.
 
 | AWS | On Cotton Cloud |
 |---|---|
@@ -36,6 +36,9 @@ eval "$(./cotton env)"         # point tofu, the AWS CLI and the SDKs at it
 | 4568 | ECR registry (`docker push 127.0.0.1:4568/<repo>:<tag>`) |
 | 4569 | Grafana |
 | 4570 | Console |
+
+Everything listens on 127.0.0.1 only, with no authentication. Web pages cannot drive
+it: cross-site writes and foreign `Host` names are refused.
 
 Every flag has a `COTTON_<FLAG>` environment variable (`COTTON_DATA_DIR`). State lives
 in `~/.cotton/state.db`; containers, clusters and volumes survive restarts of Cotton
@@ -82,6 +85,11 @@ environment.
 - The CloudWatch API itself (metrics, logs, alarms) is not served: dashboards and alerts
   are Grafana and Prometheus configuration.
 - The per-cluster Headlamp add-on is not implemented.
+- Start an environment before applying to it: the Kubernetes and Helm providers cannot
+  reach a stopped cluster. An add-on deleted while its environment is stopped stays in
+  the cluster.
+- After Docker restarts, S3 can answer 502 for up to 30 s, until the next resync finds
+  the store's new port.
 
 ## License
 

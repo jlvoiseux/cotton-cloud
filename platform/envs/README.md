@@ -22,7 +22,8 @@ done
 ```
 
 On AWS, drop `-backend-config` and `-var s3_use_path_style`. Nothing else
-changes.
+changes. The other way round, that means a shell without `cotton env` applies to
+real AWS with your real credentials: check `echo $AWS_ENDPOINT_URL` first.
 
 Game servers in dev answer on the Mac at `127.0.0.1:17000-17199` (node 0
 then node 1 of the `gameservers` group), prod at `127.0.0.1:18000-18299`.
