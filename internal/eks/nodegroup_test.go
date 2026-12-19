@@ -17,6 +17,9 @@ func nodegroupFixture(t *testing.T, spec model.EKSNodegroupSpec) (*store.Store, 
 	t.Cleanup(func() { st.Close() })
 	st.Create(model.KindEKSCluster, "dev", "", model.EKSClusterSpec{Version: "1.33"}, nil)
 	spec.Cluster, spec.Version, spec.CapacityType = "dev", "1.33", "ON_DEMAND"
+	if spec.InstanceTypes == nil {
+		spec.InstanceTypes = []string{"t3.medium"} // the API's default
+	}
 	st.Create(model.KindEKSNodegroup, "dev/"+spec.Name, "dev", spec, nil)
 	return st, runtime.NewFakeClusters(), &NodegroupReconciler{Instance: "t", Store: st}
 }

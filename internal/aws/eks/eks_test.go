@@ -123,3 +123,33 @@ func TestCreateClusterValidation(t *testing.T) {
 		t.Errorf("missing: %v", err)
 	}
 }
+
+func TestClusterLimits(t *testing.T) {
+	f := setup(t)
+	ctx := context.Background()
+	vpc := &types.VpcConfigRequest{SubnetIds: f.subnets}
+	if _, err := f.c.CreateCluster(ctx, &sdkeks.CreateClusterInput{Name: sdkaws.String("Dev_1"), RoleArn: sdkaws.String("r"), ResourcesVpcConfig: vpc}); code(err) != "InvalidParameterException" {
+		t.Errorf("name that is not a DNS label: %v", err)
+	}
+	if _, err := f.c.CreateCluster(ctx, &sdkeks.CreateClusterInput{Name: sdkaws.String("x"), RoleArn: sdkaws.String("r"), ResourcesVpcConfig: vpc,
+		KubernetesNetworkConfig: &types.KubernetesNetworkConfigRequest{ServiceIpv4Cidr: sdkaws.String("10.100.0.0/16")}}); code(err) != aws.NotImplementedCode {
+		t.Errorf("service CIDR: %v", err)
+	}
+	c := f.create(t, "dev")
+	out, _ := f.c.DescribeCluster(ctx, &sdkeks.DescribeClusterInput{Name: sdkaws.String("dev")})
+	if *out.Cluster.KubernetesNetworkConfig.ServiceIpv4Cidr != "10.43.0.0/16" {
+		t.Errorf("service CIDR = %s", *out.Cluster.KubernetesNetworkConfig.ServiceIpv4Cidr)
+	}
+	if _, err := f.c.UpdateClusterConfig(ctx, &sdkeks.UpdateClusterConfigInput{Name: sdkaws.String("dev"),
+		ResourcesVpcConfig: &types.VpcConfigRequest{EndpointPrivateAccess: sdkaws.Bool(true)}}); code(err) != aws.NotImplementedCode {
+		t.Errorf("endpoint access update: %v", err)
+	}
+
+	// Cotton Cloud's tags are read at create only.
+	if _, err := f.c.TagResource(ctx, &sdkeks.TagResourceInput{ResourceArn: c.Arn, Tags: map[string]string{model.TagSingleNode: "true"}}); code(err) != "InvalidParameterException" {
+		t.Errorf("adding a Cotton Cloud tag: %v", err)
+	}
+	if _, err := f.c.TagResource(ctx, &sdkeks.TagResourceInput{ResourceArn: c.Arn, Tags: map[string]string{"team": "a"}}); err != nil {
+		t.Errorf("adding a tag: %v", err)
+	}
+}

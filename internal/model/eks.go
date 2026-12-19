@@ -29,10 +29,8 @@ type EKSClusterSpec struct {
 	EndpointPublicAccess   bool     `json:"endpointPublicAccess"`
 	EndpointPrivateAccess  bool     `json:"endpointPrivateAccess"`
 	PublicAccessCIDRs      []string `json:"publicAccessCidrs"`
-	ServiceIPv4CIDR        string   `json:"serviceIpv4Cidr"`
 	AuthenticationMode     string   `json:"authenticationMode"`
 	BootstrapAdmin         bool     `json:"bootstrapClusterCreatorAdminPermissions"`
-	BootstrapAddons        bool     `json:"bootstrapSelfManagedAddons"`
 	LoggingTypes           []string `json:"loggingTypes"` // enabled control plane log types
 	UpgradeSupportType     string   `json:"upgradeSupportType"`
 	OIDCIssuer             string   `json:"oidcIssuer"`
@@ -471,11 +469,4 @@ type EKSAccessPolicyRef struct {
 	ScopeType    string   `json:"scopeType"`
 	Namespaces   []string `json:"namespaces,omitempty"`
 	AssociatedAt float64  `json:"associatedAt"`
-}
-
-// EKSAccessPolicies are the access policies EKS offers.
-var EKSAccessPolicies = []string{
-	"AmazonEKSAdminPolicy", "AmazonEKSClusterAdminPolicy", "AmazonEKSEditPolicy", "AmazonEKSViewPolicy",
-	"AmazonEKSAdminViewPolicy", "AmazonEKSAutoNodePolicy", "AmazonEKSBlockStoragePolicy",
-	"AmazonEKSComputePolicy", "AmazonEKSLoadBalancingPolicy", "AmazonEKSNetworkingPolicy",
 }

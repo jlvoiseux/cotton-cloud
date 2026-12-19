@@ -195,3 +195,38 @@ func TestNodegroupFixedPorts(t *testing.T) {
 		t.Errorf("UDP range over a fixed port: %v", err)
 	}
 }
+
+func TestNodegroupNamesAndCottonTags(t *testing.T) {
+	f := setup(t)
+	ctx := context.Background()
+	f.create(t, "dev")
+	f.create(t, "dev-a")
+	if _, err := f.nodegroup("Game", 1, nil); code(err) != "InvalidParameterException" {
+		t.Errorf("name that is not a DNS label: %v", err)
+	}
+	// Nodes of "a-b" in cluster "dev" and of "b" in cluster "dev-a" would
+	// share their names.
+	if _, err := f.c.CreateNodegroup(ctx, &sdkeks.CreateNodegroupInput{ClusterName: sdkaws.String("dev-a"), NodegroupName: sdkaws.String("b"),
+		NodeRole: sdkaws.String("arn:aws:iam::123456789012:role/node"), Subnets: f.subnets}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.nodegroup("a-b", 1, nil); code(err) != "InvalidParameterException" {
+		t.Errorf("clashing node names: %v", err)
+	}
+
+	ng, err := f.nodegroup("game", 1, map[string]string{model.TagMemory: "1Gi"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	again, _ := f.c.DescribeNodegroup(ctx, &sdkeks.DescribeNodegroupInput{ClusterName: sdkaws.String("dev"), NodegroupName: sdkaws.String("game")})
+	asg := *ng.Resources.AutoScalingGroups[0].Name
+	if asg != *again.Nodegroup.Resources.AutoScalingGroups[0].Name || !strings.HasPrefix(asg, "eks-game-") {
+		t.Errorf("auto scaling group name %s, then %s", asg, *again.Nodegroup.Resources.AutoScalingGroups[0].Name)
+	}
+	if _, err := f.c.UntagResource(ctx, &sdkeks.UntagResourceInput{ResourceArn: ng.NodegroupArn, TagKeys: []string{model.TagMemory}}); code(err) != "InvalidParameterException" {
+		t.Errorf("removing a Cotton Cloud tag: %v", err)
+	}
+	if _, err := f.c.TagResource(ctx, &sdkeks.TagResourceInput{ResourceArn: ng.NodegroupArn, Tags: map[string]string{model.TagMemory: "1Gi"}}); err != nil {
+		t.Errorf("same value: %v", err)
+	}
+}

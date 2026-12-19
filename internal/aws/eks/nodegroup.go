@@ -53,10 +53,6 @@ type createNodegroupRequest struct {
 	ReleaseVersion string          `json:"releaseVersion"`
 }
 
-func present(raw json.RawMessage) bool {
-	return len(raw) > 0 && string(raw) != "null"
-}
-
 func (s *service) createNodegroup(r *http.Request) (any, error) {
 	clusterName := r.PathValue("name")
 	cluster, err := s.getCluster(clusterName)
@@ -80,6 +76,9 @@ func (s *service) createNodegroup(r *http.Request) (any, error) {
 	}
 	if req.NodegroupName == "" || req.NodeRole == "" || len(req.Subnets) == 0 {
 		return nil, invalid("nodegroupName, nodeRole and subnets are required")
+	}
+	if !validName(req.NodegroupName) {
+		return nil, invalid("Cotton Cloud needs a node group name of lowercase letters, digits and hyphens: " + req.NodegroupName)
 	}
 	var cspec model.EKSClusterSpec
 	cluster.DecodeSpec(&cspec)
@@ -158,6 +157,11 @@ func (s *service) createNodegroup(r *http.Request) (any, error) {
 		}
 	}
 	id := model.NodegroupID(clusterName, req.NodegroupName)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.checkNodeNames(id, spec); err != nil {
+		return nil, err
+	}
 	if err := s.checkHostPorts(id, spec); err != nil {
 		return nil, err
 	}
@@ -209,6 +213,24 @@ func applyUpdateConfig(spec *model.EKSNodegroupSpec, uc *nodegroupUpdateConfig) 
 func validTaint(t model.Taint) error {
 	if _, ok := model.KubeEffects[t.Effect]; !ok || t.Key == "" {
 		return invalid(fmt.Sprintf("invalid taint %+v", t))
+	}
+	return nil
+}
+
+// checkNodeNames refuses a node group whose nodes would have the names of
+// another group's: "a" in cluster "x-y" and "y-a" in cluster "x" both
+// name their nodes <instance>-x-y-a-<i>.
+func (s *service) checkNodeNames(id string, spec model.EKSNodegroupSpec) error {
+	others, err := s.store.List(model.KindEKSNodegroup)
+	if err != nil {
+		return err
+	}
+	for _, o := range others {
+		var other model.EKSNodegroupSpec
+		o.DecodeSpec(&other)
+		if o.ID != id && other.Cluster+"-"+other.Name == spec.Cluster+"-"+spec.Name {
+			return invalid(fmt.Sprintf("node group %s's nodes would have the names of node group %s's", id, o.ID))
+		}
 	}
 	return nil
 }
@@ -279,23 +301,6 @@ func portsOverlap(a, b model.EKSNodegroupSpec) error {
 	return nil
 }
 
-func nodegroupStatus(o *store.Object) string {
-	switch {
-	case o.Deleting:
-		return "DELETING"
-	case o.ObservedGeneration > 0 && o.ObservedGeneration != o.Generation:
-		return "UPDATING"
-	case o.Phase == store.PhaseActive, o.Phase == store.PhaseStopped:
-		return "ACTIVE"
-	case o.Phase == store.PhaseFailed:
-		return "DEGRADED"
-	case o.ObservedGeneration > 0:
-		return "UPDATING"
-	default:
-		return "CREATING"
-	}
-}
-
 func nodegroup(o *store.Object) map[string]any {
 	var spec model.EKSNodegroupSpec
 	o.DecodeSpec(&spec)
@@ -315,7 +320,7 @@ func nodegroup(o *store.Object) map[string]any {
 		"releaseVersion": releaseVersion(spec.Version),
 		"createdAt":      spec.CreatedAt,
 		"modifiedAt":     float64(o.UpdatedAt.Unix()),
-		"status":         nodegroupStatus(o),
+		"status":         resourceStatus(o, "DEGRADED"),
 		"capacityType":   spec.CapacityType,
 		"scalingConfig": map[string]any{
 			"minSize": spec.MinSize, "maxSize": spec.MaxSize, "desiredSize": spec.DesiredSize,
@@ -328,7 +333,7 @@ func nodegroup(o *store.Object) map[string]any {
 		"taints":        taints,
 		"diskSize":      spec.DiskSize,
 		"resources": map[string]any{
-			"autoScalingGroups": []map[string]any{{"name": "eks-" + spec.Name + "-" + strings.ToLower(randomHex(4))}},
+			"autoScalingGroups": []map[string]any{{"name": "eks-" + spec.Name + "-" + spec.ARN[strings.LastIndex(spec.ARN, "/")+1:]}},
 		},
 		"health":       map[string]any{"issues": []any{}},
 		"updateConfig": map[string]any{"maxUnavailable": spec.MaxUnavailable},
@@ -426,6 +431,8 @@ func (s *service) updateNodegroupConfig(r *http.Request) (any, error) {
 	}
 	// Read, change and write in one go: the cluster autoscaler resizes
 	// the same spec.
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	err = store.MutateSpec(s.store, o.Kind, o.ID, func(o *store.Object, spec *model.EKSNodegroupSpec) error {
 		if o.Deleting {
 			return inUse("Node group is being deleted")
@@ -475,20 +482,8 @@ func (s *service) updateNodegroupConfig(r *http.Request) (any, error) {
 	}
 	o, _ = s.store.Get(o.Kind, o.ID)
 	u := doneUpdate("ConfigUpdate")
-	u["status"] = nodegroupUpdateStatus(o)
+	u["status"] = updateStatus(o)
 	return map[string]any{"update": u}, nil
-}
-
-// nodegroupUpdateStatus reports an update done once the reconciler has
-// converged on the latest spec.
-func nodegroupUpdateStatus(o *store.Object) string {
-	if o.Phase == store.PhaseFailed && o.ObservedGeneration == o.Generation {
-		return "Failed"
-	}
-	if o.Phase == store.PhaseActive && o.ObservedGeneration == o.Generation {
-		return "Successful"
-	}
-	return "InProgress"
 }
 
 func uuid() string {

@@ -57,6 +57,9 @@ func (r *NodegroupReconciler) Reconcile(ctx context.Context, o *store.Object) (r
 	if cluster.Phase != store.PhaseActive || cluster.Deleting {
 		return reconcile.Outcome{Phase: store.PhasePending, RequeueAfter: reconcile.DefaultPoll}, nil
 	}
+	if len(spec.InstanceTypes) == 0 {
+		return reconcile.Outcome{}, fmt.Errorf("node group %s has no instance type", o.ID)
+	}
 	k3dCluster := model.K3dClusterName(r.Instance, spec.Cluster)
 	image, err := r.image(ctx, spec)
 	if err != nil {
@@ -151,13 +154,9 @@ func (r *NodegroupReconciler) image(ctx context.Context, spec model.EKSNodegroup
 }
 
 // size is a node's memory and CPU cap: its first instance type's, scaled,
-// unless the group's tags set them.
+// unless the group's memory tag sets it.
 func (r *NodegroupReconciler) size(spec model.EKSNodegroupSpec, tags map[string]string) (model.Resources, error) {
-	it := "t3.medium"
-	if len(spec.InstanceTypes) > 0 {
-		it = spec.InstanceTypes[0]
-	}
-	aws, err := model.InstanceType(it)
+	aws, err := model.InstanceType(spec.InstanceTypes[0])
 	if err != nil {
 		return model.Resources{}, err
 	}
@@ -171,11 +170,9 @@ func (r *NodegroupReconciler) size(spec model.EKSNodegroupSpec, tags map[string]
 // kubeLabels are the labels every node of the group carries.
 func kubeLabels(spec model.EKSNodegroupSpec) map[string]string {
 	l := map[string]string{
-		model.KubeLabelNodegroup:    spec.Name,
-		model.KubeLabelCapacityType: spec.CapacityType,
-	}
-	if len(spec.InstanceTypes) > 0 {
-		l["node.kubernetes.io/instance-type"] = spec.InstanceTypes[0]
+		model.KubeLabelNodegroup:           spec.Name,
+		model.KubeLabelCapacityType:        spec.CapacityType,
+		"node.kubernetes.io/instance-type": spec.InstanceTypes[0],
 	}
 	for k, v := range spec.Labels {
 		l[k] = v
