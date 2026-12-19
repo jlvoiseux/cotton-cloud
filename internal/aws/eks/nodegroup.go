@@ -186,7 +186,7 @@ func applyScaling(spec *model.EKSNodegroupSpec, sc *scalingConfig) error {
 			spec.MaxSize = *sc.MaxSize
 		}
 		if sc.DesiredSize != nil {
-			spec.DesiredSize = *sc.DesiredSize
+			spec.Resize(*sc.DesiredSize)
 		}
 	}
 	if spec.MinSize < 0 || spec.MaxSize < 1 || spec.MinSize > spec.MaxSize ||

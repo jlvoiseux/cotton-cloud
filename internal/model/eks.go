@@ -2,6 +2,7 @@ package model
 
 import (
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -138,8 +139,66 @@ type EKSNodegroupSpec struct {
 	// UDP is the UDP port range published by every node, if any.
 	UDP *NodePorts `json:"udp,omitempty"`
 	// Ports are fixed ports node 0 publishes on 127.0.0.1 (TagPorts).
-	Ports     []FixedPort `json:"ports,omitempty"`
-	CreatedAt float64     `json:"createdAt"`
+	Ports []FixedPort `json:"ports,omitempty"`
+	// Skip are node indices left out: the cluster autoscaler removes the
+	// node it drained, which is not always the last one, and a node's
+	// index fixes its name and host ports. See NodeIndices.
+	Skip      []int   `json:"skip,omitempty"`
+	CreatedAt float64 `json:"createdAt"`
+}
+
+// NodeIndices are the group's nodes: the first DesiredSize indices not in
+// Skip.
+func (s EKSNodegroupSpec) NodeIndices() []int {
+	skip := map[int]bool{}
+	for _, i := range s.Skip {
+		skip[i] = true
+	}
+	var out []int
+	for i := 0; len(out) < s.DesiredSize; i++ {
+		if !skip[i] {
+			out = append(out, i)
+		}
+	}
+	return out
+}
+
+// Resize sets the desired size, filling the lowest holes first when it
+// grows, and drops holes past the last node.
+func (s *EKSNodegroupSpec) Resize(desired int) {
+	slices.Sort(s.Skip)
+	for grow := desired - s.DesiredSize; grow > 0 && len(s.Skip) > 0; grow-- {
+		s.Skip = s.Skip[1:]
+	}
+	s.DesiredSize = desired
+	s.trimSkip()
+}
+
+// RemoveNode takes node i out of the group, one fewer desired.
+func (s *EKSNodegroupSpec) RemoveNode(i int) bool {
+	if !slices.Contains(s.NodeIndices(), i) {
+		return false
+	}
+	s.Skip = append(s.Skip, i)
+	slices.Sort(s.Skip)
+	s.DesiredSize--
+	s.trimSkip()
+	return true
+}
+
+func (s *EKSNodegroupSpec) trimSkip() {
+	idx := s.NodeIndices()
+	last := -1
+	if len(idx) > 0 {
+		last = idx[len(idx)-1]
+	}
+	var keep []int
+	for _, i := range s.Skip {
+		if i < last {
+			keep = append(keep, i)
+		}
+	}
+	s.Skip = keep
 }
 
 // Taint is a node taint as the EKS API spells it (effect NO_SCHEDULE,

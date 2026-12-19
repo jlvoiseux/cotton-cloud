@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"github.com/jlvoiseux/cotton_cloud/internal/environments"
 	"log/slog"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -20,8 +21,9 @@ import (
 )
 
 // NodegroupReconciler keeps a node group's agent nodes at its desired size:
-// nodes 0..desired-1 exist and run, others are removed. Scaling down
-// removes the highest indices.
+// the nodes of spec.NodeIndices() exist and run, others are removed.
+// Scaling down removes the highest indices, unless the cluster autoscaler
+// chose a node (model.EKSNodegroupSpec.RemoveNode).
 type NodegroupReconciler struct {
 	Instance string
 	Store    *store.Store
@@ -80,10 +82,11 @@ func (r *NodegroupReconciler) Reconcile(ctx context.Context, o *store.Object) (r
 
 	// A node's index, in its name, fixes its host ports.
 	prefix := strings.TrimSuffix(model.K3dNodeName(r.Instance, spec.Cluster, spec.Name, 0), "0")
+	indices := spec.NodeIndices()
 	existing := map[int]runtime.NodeInfo{}
 	for _, n := range nodes {
 		i, err := strconv.Atoi(strings.TrimPrefix(n.Name, prefix))
-		if err != nil || !strings.HasPrefix(n.Name, prefix) || i >= spec.DesiredSize {
+		if err != nil || !strings.HasPrefix(n.Name, prefix) || !slices.Contains(indices, i) {
 			if err := r.removeNode(ctx, kube, n.Name); err != nil {
 				return reconcile.Outcome{}, err
 			}
@@ -92,7 +95,7 @@ func (r *NodegroupReconciler) Reconcile(ctx context.Context, o *store.Object) (r
 		existing[i] = n
 	}
 	var names []string
-	for i := 0; i < spec.DesiredSize; i++ {
+	for _, i := range indices {
 		n, ok := existing[i]
 		switch {
 		case !ok:

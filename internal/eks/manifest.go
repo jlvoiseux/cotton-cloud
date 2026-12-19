@@ -148,3 +148,23 @@ func hash(s string) string {
 	sum := sha256.Sum256([]byte(s))
 	return hex.EncodeToString(sum[:8])
 }
+
+// ApplyObjects server-side applies objects in order.
+func ApplyObjects(ctx context.Context, kube kubernetes.Interface, objs []any) error {
+	for _, o := range objs {
+		if err := apply(ctx, kube, o); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// RemoveObjects deletes objects in reverse order; missing ones are fine.
+func RemoveObjects(ctx context.Context, kube kubernetes.Interface, objs []any) error {
+	for i := len(objs) - 1; i >= 0; i-- {
+		if err := remove(ctx, kube, objs[i]); err != nil {
+			return err
+		}
+	}
+	return nil
+}
