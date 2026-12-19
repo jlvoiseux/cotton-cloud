@@ -28,7 +28,7 @@ func newFacade(t *testing.T) (*aws.Facade, *httptest.Server) {
 	f := aws.NewFacade()
 	st, _ := store.Open(":memory:")
 	t.Cleanup(func() { st.Close() })
-	f.AddQuery(stssvc.New(testID, st))
+	f.AddQuery(stssvc.New(testID))
 	srv := httptest.NewServer(f)
 	t.Cleanup(srv.Close)
 	return f, srv

@@ -292,11 +292,7 @@ func PodIdentityCredentials(instance string, id aws.Identity, st *store.Store, c
 		if len(session) > 64 {
 			session = session[:64]
 		}
-		creds, err := sts.Issue(st, role, session, "pod-identity:"+cluster, PodIdentitySessionTTL)
-		if err != nil {
-			fail(http.StatusInternalServerError, err.Error())
-			return
-		}
+		creds := sts.Issue(role, session, "pod-identity:"+cluster, PodIdentitySessionTTL)
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(map[string]string{
 			"AccessKeyId": creds.AccessKeyID, "SecretAccessKey": creds.SecretAccessKey, "Token": creds.SessionToken,
