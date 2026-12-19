@@ -46,7 +46,8 @@ it: cross-site writes and foreign `Host` names are refused.
 Every flag has a `COTTON_<FLAG>` environment variable (`COTTON_DATA_DIR`). State lives
 in `~/.cotton/state.db`; containers, clusters and volumes survive restarts of Cotton
 Cloud. `cotton reset` removes the instance's containers and clusters; `cotton reset
--purge` also removes volumes, networks and the state.
+-purge` also removes volumes, networks and the state. Both refuse while `cotton serve`
+runs on the same data directory.
 
 `cotton stop dev` stops an environment's clusters and databases, keeping their data, to
 leave memory to engine builds; `cotton start dev` brings them back and `cotton envs`
@@ -67,10 +68,13 @@ an ephemeral `envs/dev`, `envs/prod`) with remote state in S3. See
 
 ## Console
 
-<http://127.0.0.1:4570>: one page per service (EKS, ECR, VPC, S3, databases,
-CloudWatch), the reconcile history of every resource, and the CPU and memory each
-cluster and database costs. Actions go through the AWS API, like Tofu's; resources
-tagged as managed by OpenTofu are badged, and changing them asks first.
+<http://127.0.0.1:4570>: one page per service (EKS, ECR, VPC, S3, databases), a
+Monitoring page with the stack's status and links to Grafana and Alertmanager, the
+reconcile history of every resource, and a Usage page with the budget lines, each
+environment's bring-up time and the CPU and memory each cluster and database costs.
+It reads: infrastructure changes go through Tofu. Its only actions are stopping and
+starting environments and deleting orphaned storage; buckets can be browsed and
+objects downloaded. Resources tagged as managed by OpenTofu are badged.
 
 ## Tests
 
