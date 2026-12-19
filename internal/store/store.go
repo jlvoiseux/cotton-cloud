@@ -189,9 +189,9 @@ func (s *Store) Create(kind, id, parent string, spec any, tags map[string]string
 	if err != nil {
 		return nil, err
 	}
-	now := time.Now().UTC().Format(time.RFC3339Nano)
+	t := now()
 	_, err = s.db.Exec(`INSERT INTO objects (kind, id, parent, spec, tags, phase, generation, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?)`, kind, id, parent, string(specJSON), tagsJSON, PhasePending, now, now)
+		VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?)`, kind, id, parent, string(specJSON), tagsJSON, PhasePending, t, t)
 	if err != nil {
 		if isUniqueViolation(err) {
 			return nil, &apierr.AlreadyExistsError{Kind: kind, ID: id}
@@ -379,7 +379,11 @@ func marshalTags(tags map[string]string) (string, error) {
 	return string(b), err
 }
 
-func now() string { return time.Now().UTC().Format(time.RFC3339Nano) }
+// timeLayout is fixed-width, unlike RFC3339Nano, which drops trailing
+// zeros: stored times sort as text in time order (ORDER BY created_at).
+const timeLayout = "2006-01-02T15:04:05.000000000Z07:00"
+
+func now() string { return time.Now().UTC().Format(timeLayout) }
 
 func isUniqueViolation(err error) bool {
 	return err != nil && strings.Contains(err.Error(), "UNIQUE constraint failed")

@@ -3,6 +3,7 @@ package eks
 import (
 	"context"
 	"fmt"
+	"github.com/jlvoiseux/cotton_cloud/internal/environments"
 	"log/slog"
 	"strconv"
 	"strings"
@@ -37,8 +38,10 @@ func (r *NodegroupReconciler) Reconcile(ctx context.Context, o *store.Object) (r
 	if err != nil {
 		return reconcile.Outcome{}, fmt.Errorf("cluster %s: %w", spec.Cluster, err)
 	}
-	if cluster.Phase == store.PhaseStopped && !cluster.Deleting {
-		// Its nodes stopped with the cluster.
+	if (cluster.Phase == store.PhaseStopped || environments.Stopped(r.Store, cluster.Tags)) && !cluster.Deleting {
+		// Its nodes stop with the cluster. The flag is checked too: the
+		// cluster's phase lags while its stop runs, and starting a node
+		// it just stopped would leave that node running.
 		return reconcile.Outcome{Phase: store.PhaseStopped}, nil
 	}
 	if cluster.Phase != store.PhaseActive || cluster.Deleting {

@@ -2,6 +2,7 @@ package console
 
 import (
 	"fmt"
+	"github.com/jlvoiseux/cotton_cloud/internal/aws/s3control"
 	"io"
 	"net/http"
 	"net/url"
@@ -40,15 +41,13 @@ func (c *Console) buckets(r *http.Request) (*page, error) {
 	if err != nil {
 		return nil, fmt.Errorf("list buckets: %s", apiMessage(err))
 	}
+	tags := s3control.BucketTags{Store: c.Store}
 	var views []bucketView
 	for _, b := range out.Buckets {
-		v := bucketView{Name: sdkaws.ToString(b.Name), Created: sdkaws.ToTime(b.CreationDate), Tags: map[string]string{}}
-		if t, err := client.GetBucketTagging(r.Context(), &sdks3.GetBucketTaggingInput{Bucket: b.Name}); err == nil {
-			for _, tag := range t.TagSet {
-				v.Tags[sdkaws.ToString(tag.Key)] = sdkaws.ToString(tag.Value)
-			}
-		}
-		views = append(views, v)
+		// Tags live in Cotton Cloud's S3 Control records, not in the S3
+		// store behind the proxy.
+		name := sdkaws.ToString(b.Name)
+		views = append(views, bucketView{Name: name, Created: sdkaws.ToTime(b.CreationDate), Tags: tags.Get(name)})
 	}
 	return &page{Name: "s3", Title: "S3 buckets", Nav: "s3", Data: views}, nil
 }

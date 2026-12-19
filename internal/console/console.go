@@ -196,16 +196,21 @@ func (c *Console) live(w http.ResponseWriter, r *http.Request) {
 	flusher.Flush()
 	keepalive := time.NewTicker(25 * time.Second)
 	defer keepalive.Stop()
+	changed := c.Store.Changed()
 	for {
-		changed := c.Store.Changed()
 		select {
 		case <-r.Context().Done():
 			return
 		case <-keepalive.C:
 			fmt.Fprint(w, ": keepalive\n\n")
+			flusher.Flush()
+			continue
 		case <-changed:
-			fmt.Fprint(w, "event: change\ndata: store\n\n")
 		}
+		// Watch for the next change before sending: one that lands while
+		// the page re-fetches, or during the pause, is not lost.
+		changed = c.Store.Changed()
+		fmt.Fprint(w, "event: change\ndata: store\n\n")
 		flusher.Flush()
 		select {
 		case <-r.Context().Done():

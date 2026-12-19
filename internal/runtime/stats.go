@@ -42,7 +42,9 @@ func (d *dockerClient) Stats(ctx context.Context, prefixes []string) ([]Containe
 		}
 		s := ContainerStats{Name: name, Image: c.Image, Running: c.State == "running"}
 		if !s.Running {
+			mu.Lock()
 			out = append(out, s)
+			mu.Unlock()
 			continue
 		}
 		wg.Add(1)

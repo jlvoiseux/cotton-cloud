@@ -39,14 +39,22 @@ func (r *Reconciler) Reconcile(ctx context.Context, o *store.Object) (reconcile.
 		return reconcile.Outcome{}, err
 	}
 	if environments.Stopped(r.Store, o.Tags) {
-		// Stopped with its data: the volume stays, the status too.
+		// Stopped with its data: the volume stays, the status too. One not
+		// created yet is created first, so the API has an address to
+		// report; the next pass stops it.
 		name := model.DBContainerName(r.Instance, d.Service, o.ID)
-		for _, c := range []string{name + "-exporter", name} {
-			if err := r.Docker.StopContainer(ctx, c); err != nil {
-				return reconcile.Outcome{}, err
-			}
+		c, err := r.Docker.InspectContainer(ctx, name)
+		if err != nil {
+			return reconcile.Outcome{}, err
 		}
-		return reconcile.Outcome{Phase: store.PhaseStopped}, nil
+		if c != nil {
+			for _, c := range []string{name + "-exporter", name} {
+				if err := r.Docker.StopContainer(ctx, c); err != nil {
+					return reconcile.Outcome{}, err
+				}
+			}
+			return reconcile.Outcome{Phase: store.PhaseStopped}, nil
+		}
 	}
 	vpc, err := r.Store.Get(model.KindVPC, d.VPCID)
 	if err != nil {

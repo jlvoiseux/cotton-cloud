@@ -33,7 +33,7 @@
 <main>
   <h1>{{.Page.Title}}</h1>
   <div id="toast"></div>
-  <div id="live" hx-get="{{.Path}}" hx-trigger="sse:change throttle:2s" hx-select="#live" hx-swap="outerHTML">
+  <div id="live" hx-get="{{.Path}}" hx-trigger="sse:change delay:200ms" hx-select="#live" hx-swap="outerHTML">
   {{template "content" .Page.Data}}
   </div>
 </main>

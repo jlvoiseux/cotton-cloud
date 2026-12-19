@@ -182,9 +182,14 @@ them by name: no instance may be named after another one plus a dash (`cotton` a
   store, like stopping EC2 instances. Clusters (`k3d cluster stop`) and databases stop
   with their volumes; node groups and add-ons follow their cluster. `cotton start ENV`
   clears the flag and the next pass starts them.
-- The AWS API keeps reporting them as they were (`ACTIVE`, `available`; RDS and
-  DocumentDB say `stopped`, as AWS does), so a plan against a stopped environment is
-  clean. Writes to a stopped environment are accepted and applied on start.
+- The AWS API keeps reporting them as they were (`ACTIVE`, `available`), so a plan
+  against a stopped environment is clean. RDS could say `stopped`, but Tofu's waiters
+  would then fail any change.
+- Changes to a stopped environment are reported done at once and applied on start
+  (a node group scaled while stopped scales when it starts). A cluster or database
+  created in a stopped environment is created, so the API has an endpoint to report,
+  then stopped. Providers that talk to a stopped cluster (Kubernetes, Helm) cannot
+  work: start the environment before applying.
 - Events record who stopped what (`Stopped`, `Started`).
 
 ## Console
@@ -196,7 +201,7 @@ them by name: no instance may be named after another one plus a dash (`cotton` a
   so the API's validation and the reconcilers apply unchanged. API errors come back as
   a message on the page.
 - **Live.** `GET /live` sends a server-sent event on any store change, status included;
-  pages re-fetch their live region on it, at most every two seconds. Forms keep what
+  pages re-fetch their live region on it, at most once a second. Forms keep what
   is being typed.
 - **Events.** The store keeps a history per object: changes of desired state (Created,
   Updated, DeleteRequested, Deleted), written by the store, and what the reconcilers

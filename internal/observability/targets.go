@@ -41,7 +41,9 @@ func Targets(st *store.Store) ([]byte, error) {
 		for _, o := range objs {
 			var s model.DBStatus
 			o.DecodeStatus(&s)
-			if s.Exporter == "" || o.Deleting {
+			// A stopped environment's exporters are stopped too: not a
+			// target, or TargetDown fires for as long as it is stopped.
+			if s.Exporter == "" || o.Deleting || o.Phase == store.PhaseStopped {
 				continue
 			}
 			out = append(out, target{Targets: []string{s.Exporter}, Labels: map[string]string{

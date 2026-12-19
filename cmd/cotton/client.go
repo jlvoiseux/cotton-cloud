@@ -5,10 +5,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
-	"sort"
+	"slices"
 	"strings"
 	"text/tabwriter"
 	"time"
@@ -49,14 +50,11 @@ func endpoints(args []string) error {
 	if e.Console != "" {
 		fmt.Fprintf(w, "console\t%s\t-\t%v\n", e.Console, true)
 	}
-	names := make([]string, 0, len(e.Services))
-	for n := range e.Services {
-		names = append(names, n)
-	}
-	sort.Strings(names)
-	for _, n := range names {
-		s := e.Services[n]
-		fmt.Fprintf(w, "%s\t%s\t%s\t%v\n", n, s.Host, s.Network, s.Ready)
+	for _, group := range []map[string]app.Endpoint{e.Services, e.Databases} {
+		for _, n := range slices.Sorted(maps.Keys(group)) {
+			s := group[n]
+			fmt.Fprintf(w, "%s\t%s\t%s\t%v\n", n, s.Host, s.Network, s.Ready)
+		}
 	}
 	return w.Flush()
 }
@@ -74,7 +72,11 @@ func env(args []string) error {
 	}
 	// localhost, not 127.0.0.1: S3 Control prefixes the host with the
 	// account ID, and 123456789012.localhost resolves where an IP cannot.
-	fmt.Printf("export AWS_ENDPOINT_URL=http://localhost:%s\n", portOfURL(e.API.Host))
+	api, err := url.Parse(e.API.Host)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("export AWS_ENDPOINT_URL=http://localhost:%s\n", api.Port())
 	if s3, ok := e.Services["s3"]; ok && s3.Host != "" {
 		fmt.Printf("export AWS_ENDPOINT_URL_S3=%s\n", s3.Host)
 	}
@@ -83,15 +85,6 @@ func env(args []string) error {
 	fmt.Println("export AWS_SECRET_ACCESS_KEY=cotton")
 	fmt.Println("export AWS_EC2_METADATA_DISABLED=true")
 	return nil
-}
-
-func portOfURL(u string) string {
-	for i := len(u) - 1; i >= 0; i-- {
-		if u[i] == ':' {
-			return u[i+1:]
-		}
-	}
-	return u
 }
 
 // setEnvironment stops or starts an environment: cotton stop dev.

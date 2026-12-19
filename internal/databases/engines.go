@@ -6,6 +6,7 @@ package databases
 
 import (
 	"fmt"
+	"net/url"
 	"strconv"
 	"strings"
 )
@@ -148,7 +149,10 @@ func MongoExporter(address string, port int, user, password string) *Exporter {
 	return &Exporter{
 		Image: "percona/mongodb_exporter:0.47.0",
 		Cmd:   []string{"--collect-all", "--compatible-mode"},
-		Env:   []string{fmt.Sprintf("MONGODB_URI=mongodb://%s:%s@%s:%d/admin", user, password, address, port)},
-		Port:  9216,
+		Env: []string{"MONGODB_URI=" + (&url.URL{
+			Scheme: "mongodb", User: url.UserPassword(user, password),
+			Host: fmt.Sprintf("%s:%d", address, port), Path: "/admin",
+		}).String()},
+		Port: 9216,
 	}
 }

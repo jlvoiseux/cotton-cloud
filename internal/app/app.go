@@ -106,11 +106,11 @@ func New(cfg Config) (*App, error) {
 	a.Facade.HandleInternal("GET /_cotton/environments", envs)
 	a.Facade.HandleInternal("POST /_cotton/environments/{env}/stop", envs)
 	a.Facade.HandleInternal("POST /_cotton/environments/{env}/start", envs)
-	a.Server = server.New(cfg.Listen, a.Facade)
-	a.S3Proxy = server.New(fmt.Sprintf("127.0.0.1:%d", cfg.S3Port), s3proxy.New(func() string {
+	a.Server = server.New(cfg.Listen, server.Local(a.Facade))
+	a.S3Proxy = server.New(fmt.Sprintf("127.0.0.1:%d", cfg.S3Port), server.Local(s3proxy.New(func() string {
 		st, _ := regional.Endpoint(a.Store, "s3")
 		return st.HostEndpoint
-	}, s3control.BucketTags{Store: st}))
+	}, s3control.BucketTags{Store: st})))
 	if cfg.ConsolePort >= 0 {
 		c, err := console.New(console.Deps{
 			Instance: cfg.Instance, Region: cfg.Region, Store: st, Docker: docker, Clusters: a.Clusters,
@@ -121,7 +121,7 @@ func New(cfg Config) (*App, error) {
 		if err != nil {
 			return nil, fmt.Errorf("console: %w", err)
 		}
-		a.Console = server.New(fmt.Sprintf("127.0.0.1:%d", cfg.ConsolePort), c)
+		a.Console = server.New(fmt.Sprintf("127.0.0.1:%d", cfg.ConsolePort), server.Local(c))
 	}
 	return a, nil
 }

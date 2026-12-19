@@ -17,7 +17,16 @@ type queue struct {
 	queued     map[store.Key]bool
 	processing map[store.Key]bool
 	dirty      map[store.Key]bool
-	closed     bool
+	// waiting holds one timer per key added with a delay, and when it
+	// fires: a key has at most one pending delayed add, or every requeue
+	// and resync would start another chain of passes.
+	waiting map[store.Key]*delayed
+	closed  bool
+}
+
+type delayed struct {
+	timer *time.Timer
+	at    time.Time
 }
 
 func newQueue() *queue {
@@ -25,6 +34,7 @@ func newQueue() *queue {
 		queued:     map[store.Key]bool{},
 		processing: map[store.Key]bool{},
 		dirty:      map[store.Key]bool{},
+		waiting:    map[store.Key]*delayed{},
 	}
 	q.cond = sync.NewCond(&q.mu)
 	return q
@@ -50,7 +60,28 @@ func (q *queue) addAfter(k store.Key, d time.Duration) {
 		q.add(k)
 		return
 	}
-	time.AfterFunc(d, func() { q.add(k) })
+	at := time.Now().Add(d)
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if q.closed {
+		return
+	}
+	if w, ok := q.waiting[k]; ok {
+		// Keep the earlier of the two.
+		if !at.Before(w.at) || !w.timer.Stop() {
+			return
+		}
+	}
+	w := &delayed{at: at}
+	w.timer = time.AfterFunc(d, func() {
+		q.mu.Lock()
+		if q.waiting[k] == w {
+			delete(q.waiting, k)
+		}
+		q.mu.Unlock()
+		q.add(k)
+	})
+	q.waiting[k] = w
 }
 
 // get blocks until a key is ready or the queue is closed.
@@ -85,5 +116,8 @@ func (q *queue) close() {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	q.closed = true
+	for _, w := range q.waiting {
+		w.timer.Stop()
+	}
 	q.cond.Broadcast()
 }

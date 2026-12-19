@@ -106,6 +106,10 @@ func (b BucketTags) SetBucketTags(bucket string, tags map[string]string) error {
 	return put(b.Store, arn, tags)
 }
 
+// Get returns a bucket's tags, however they were set (S3 Control's
+// TagResource, as the AWS provider does, or PutBucketTagging).
+func (b BucketTags) Get(bucket string) map[string]string { return get(b.Store, bucketARN(bucket)) }
+
 func (b BucketTags) DeleteBucketTags(bucket string) error {
 	if _, err := b.Store.Get(Kind, bucketARN(bucket)); err != nil {
 		return nil

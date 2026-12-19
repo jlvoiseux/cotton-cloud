@@ -109,3 +109,20 @@ func TestClusterStopsWithItsEnvironment(t *testing.T) {
 		t.Error("cluster or node not started again")
 	}
 }
+
+// A cluster created in a stopped environment is created, so the API can
+// report its endpoint, then stopped.
+func TestClusterCreatedInAStoppedEnvironment(t *testing.T) {
+	st, fc, r, _ := clusterFixture(t)
+	ctx := context.Background()
+	st.SetTags(model.KindEKSCluster, "dev", map[string]string{"env": "dev"})
+	st.UpdateStatus(model.KindVPC, "vpc-1", store.StatusUpdate{Phase: store.PhaseActive})
+	environments.Set(st, "dev", true)
+	o, _ := st.Get(model.KindEKSCluster, "dev")
+	if out, err := r.Reconcile(ctx, o); err != nil || out.Phase != "" || fc.Creates["t-dev"] != 1 {
+		t.Fatalf("first pass: %+v, %v, created %d times", out, err, fc.Creates["t-dev"])
+	}
+	if out, err := r.Reconcile(ctx, o); err != nil || out.Phase != store.PhaseStopped || fc.Cluster("t-dev").Running {
+		t.Fatalf("second pass: %+v, %v", out, err)
+	}
+}

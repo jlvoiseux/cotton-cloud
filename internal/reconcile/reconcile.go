@@ -216,6 +216,11 @@ func (m *Manager) process(ctx context.Context, k store.Key) {
 		m.store.Record(k.Kind, k.ID, store.EventNormal, "Stopped", "its environment is stopped")
 	}
 	update := store.StatusUpdate{Phase: phase, Status: out.Status}
+	if phase == store.PhaseStopped {
+		// A change made while stopped is recorded and applied on start:
+		// the API reports it done rather than keep a client waiting.
+		update.ObservedGeneration = o.Generation
+	}
 	if phase == store.PhaseActive {
 		update.ObservedGeneration = o.Generation
 		if o.Phase != store.PhaseActive || o.ObservedGeneration != o.Generation {

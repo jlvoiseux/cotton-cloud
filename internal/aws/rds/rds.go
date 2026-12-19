@@ -34,7 +34,7 @@ func New(id aws.Identity, st *store.Store) *aws.QueryService {
 		Namespace: namespace,
 		Codes: aws.ErrorCodes{
 			NotFound: "DBInstanceNotFound", NotFoundStatus: http.StatusNotFound,
-			AlreadyExists: "DBInstanceAlreadyExists",
+			AlreadyExists:    "DBInstanceAlreadyExists",
 			InvalidParameter: "InvalidParameterValue",
 		},
 		Actions: map[string]aws.Action{
@@ -129,7 +129,9 @@ func dbStatus(o *store.Object) string {
 	case o.Deleting:
 		return "deleting"
 	case o.Phase == store.PhaseStopped:
-		return "stopped" // as RDS reports a stopped instance or cluster
+		// Not "stopped": Tofu's create and modify waiters only accept
+		// available, and a stopped environment is Cotton Cloud's notion.
+		return "available"
 	case o.ObservedGeneration == 0 && o.Phase != store.PhaseActive:
 		return "creating"
 	case o.Phase == store.PhaseFailed:

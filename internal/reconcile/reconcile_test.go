@@ -196,3 +196,28 @@ func TestKindsWithoutReconcilerAreIgnored(t *testing.T) {
 		t.Errorf("record phase = %q, want untouched", o.Phase)
 	}
 }
+
+// A key requeued with a delay while a delayed add is pending gets one
+// pass, not one per requeue: resyncs of an object that stays pending must
+// not pile up chains of passes.
+func TestDelayedAddsOfAKeyCollapse(t *testing.T) {
+	q := newQueue()
+	defer q.close()
+	k := store.Key{Kind: "thing", ID: "a"}
+	for range 10 {
+		q.addAfter(k, 20*time.Millisecond)
+	}
+	q.addAfter(k, 10*time.Millisecond) // an earlier one replaces it
+	k2, _ := q.get()
+	if k2 != k {
+		t.Fatalf("got %v", k2)
+	}
+	q.done(k)
+	time.Sleep(50 * time.Millisecond)
+	q.mu.Lock()
+	n := len(q.items)
+	q.mu.Unlock()
+	if n != 0 {
+		t.Errorf("%d more passes queued", n)
+	}
+}

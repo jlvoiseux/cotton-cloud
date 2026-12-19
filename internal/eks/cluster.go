@@ -40,7 +40,11 @@ func (r *ClusterReconciler) Reconcile(ctx context.Context, o *store.Object) (rec
 		return reconcile.Outcome{}, err
 	}
 	if environments.Stopped(r.Store, o.Tags) {
-		return r.stop(ctx, o)
+		if out, stopped, err := r.stop(ctx, o); stopped || err != nil {
+			return out, err
+		}
+		// Not created yet: create it, so the API can report an endpoint;
+		// the next pass stops it.
 	}
 	vpc, err := r.Store.Get(model.KindVPC, spec.VPCID)
 	if err != nil {
@@ -143,17 +147,18 @@ func (r *ClusterReconciler) Finalize(ctx context.Context, o *store.Object) error
 }
 
 // stop stops the k3d cluster, nodes included, while its environment is
-// stopped. The status is kept: the endpoint comes back on start.
-func (r *ClusterReconciler) stop(ctx context.Context, o *store.Object) (reconcile.Outcome, error) {
+// stopped. The status is kept: the endpoint comes back on start. It
+// reports false for a cluster that does not exist yet.
+func (r *ClusterReconciler) stop(ctx context.Context, o *store.Object) (reconcile.Outcome, bool, error) {
 	name := model.K3dClusterName(r.Instance, o.ID)
 	info, err := r.Clusters.Get(ctx, name)
-	if err != nil {
-		return reconcile.Outcome{}, err
+	if err != nil || info == nil {
+		return reconcile.Outcome{}, false, err
 	}
-	if info != nil && info.Running {
+	if info.Running {
 		if err := r.Clusters.Stop(ctx, name); err != nil {
-			return reconcile.Outcome{}, fmt.Errorf("stop %s: %w", name, err)
+			return reconcile.Outcome{}, true, fmt.Errorf("stop %s: %w", name, err)
 		}
 	}
-	return reconcile.Outcome{Phase: store.PhaseStopped}, nil
+	return reconcile.Outcome{Phase: store.PhaseStopped}, true, nil
 }
