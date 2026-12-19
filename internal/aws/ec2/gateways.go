@@ -8,6 +8,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/jlvoiseux/cotton_cloud/internal/apierr"
 	"github.com/jlvoiseux/cotton_cloud/internal/aws"
 	"github.com/jlvoiseux/cotton_cloud/internal/model"
 	"github.com/jlvoiseux/cotton_cloud/internal/store"
@@ -227,18 +228,18 @@ type addressItem struct {
 	TagSet             tagSet `xml:"tagSet"`
 }
 
-func (s *service) addressItem(o *store.Object) addressItem {
+func (s *service) addressItem(o *store.Object) (addressItem, error) {
 	var spec addressSpec
 	o.DecodeSpec(&spec)
 	item := addressItem{PublicIP: spec.PublicIP, AllocationID: o.ID, Domain: spec.Domain,
 		PublicIPv4Pool: "amazon", NetworkBorderGroup: s.id.Region, TagSet: toTagSet(o.Tags)}
 	// A NAT gateway using the address holds it through its interface.
-	if nat, natSpec := s.natUsing(o.ID); nat != "" {
-		item.AssociationID = "eipassoc-" + suffix(nat)
-		item.NetworkInterfaceID = "eni-" + suffix(nat)
+	nat, natSpec, err := s.natUsing(o.ID)
+	if nat != "" {
+		item.AssociationID, item.NetworkInterfaceID = natAssocID(nat)
 		item.PrivateIPAddress = natSpec.PrivateIP
 	}
-	return item
+	return item, err
 }
 
 type allocateAddressResult struct {
@@ -253,9 +254,6 @@ type allocateAddressResult struct {
 func (s *service) allocateAddress(ctx context.Context, p aws.Params) (any, error) {
 	if d := p.String("Domain"); d != "" && d != "vpc" {
 		return nil, clientError("InvalidParameterValue", "only VPC addresses exist in Cotton Cloud")
-	}
-	if p.Has("Address") || p.Has("CustomerOwnedIpv4Pool") || p.Has("IpamPoolId") {
-		return nil, clientError("InvalidParameterValue", "Cotton Cloud allocates addresses from the Amazon pool only")
 	}
 	ip, err := s.newPublicIP()
 	if err != nil {
@@ -283,7 +281,10 @@ func (s *service) describeAddresses(ctx context.Context, p aws.Params) (any, err
 	res := &describeAddressesResult{}
 	found := map[string]bool{}
 	for _, o := range objs {
-		item := s.addressItem(o)
+		item, err := s.addressItem(o)
+		if err != nil {
+			return nil, err
+		}
 		if (len(ids) > 0 && !slices.Contains(ids, o.ID)) || (len(ips) > 0 && !slices.Contains(ips, item.PublicIP)) {
 			continue
 		}
@@ -351,7 +352,9 @@ func (s *service) releaseAddress(ctx context.Context, p aws.Params) (any, error)
 	if _, err := s.store.Get(KindAddress, id); err != nil {
 		return nil, notFound("InvalidAllocationID.NotFound", id)
 	}
-	if nat, _ := s.natUsing(id); nat != "" {
+	if nat, _, err := s.natUsing(id); err != nil {
+		return nil, err
+	} else if nat != "" {
 		return nil, clientError("InvalidIPAddress.InUse", "Address "+id+" is in use by "+nat)
 	}
 	return ok(), s.store.Remove(KindAddress, id)
@@ -362,31 +365,16 @@ func (s *service) releaseAddress(ctx context.Context, p aws.Params) (any, error)
 // gone the association is too, which the AWS provider expects to be told
 // (it disassociates an address it last saw associated before releasing it).
 func (s *service) disassociateAddress(ctx context.Context, p aws.Params) (any, error) {
-	assoc := p.String("AssociationId")
-	if assoc == "" {
-		ip := p.String("PublicIp")
-		if ip == "" {
-			return nil, clientError("MissingParameter", "Either AssociationId or PublicIp is required")
-		}
-		objs, err := s.store.List(KindAddress)
-		if err != nil {
-			return nil, err
-		}
-		for _, o := range objs {
-			if item := s.addressItem(o); item.PublicIP == ip {
-				assoc = item.AssociationID
-			}
-		}
-		if assoc == "" {
-			return nil, clientError("InvalidAssociationID.NotFound", "Address "+ip+" is not associated")
-		}
+	assoc, err := p.Required("AssociationId")
+	if err != nil {
+		return nil, err
 	}
 	objs, err := s.store.List(KindNATGateway)
 	if err != nil {
 		return nil, err
 	}
 	for _, o := range objs {
-		if "eipassoc-"+suffix(o.ID) == assoc {
+		if id, _ := natAssocID(o.ID); id == assoc {
 			return nil, clientError("OperationNotPermitted", "The address of NAT gateway "+o.ID+" is released with the gateway")
 		}
 	}
@@ -395,13 +383,19 @@ func (s *service) disassociateAddress(ctx context.Context, p aws.Params) (any, e
 
 // --- NAT gateways ---
 
+// natSpec is a public NAT gateway; private ones are not modelled.
 type natSpec struct {
-	SubnetID         string    `json:"subnetId"`
-	VPCID            string    `json:"vpcId"`
-	AllocationID     string    `json:"allocationId,omitempty"`
-	PrivateIP        string    `json:"privateIp"`
-	ConnectivityType string    `json:"connectivityType"`
-	CreateTime       time.Time `json:"createTime"`
+	SubnetID     string    `json:"subnetId"`
+	VPCID        string    `json:"vpcId"`
+	AllocationID string    `json:"allocationId"`
+	PrivateIP    string    `json:"privateIp"`
+	CreateTime   time.Time `json:"createTime"`
+}
+
+// natAssocID derives the association and network interface ids through
+// which a NAT gateway holds its Elastic IP.
+func natAssocID(natID string) (assoc, eni string) {
+	return "eipassoc-" + suffix(natID), "eni-" + suffix(natID)
 }
 
 type natItem struct {
@@ -431,32 +425,32 @@ func (s *service) natItem(o *store.Object) natItem {
 	var spec natSpec
 	o.DecodeSpec(&spec)
 	item := natItem{NatGatewayID: o.ID, SubnetID: spec.SubnetID, VpcID: spec.VPCID, State: "available",
-		ConnectivityType: spec.ConnectivityType, CreateTime: spec.CreateTime.UTC().Format(time.RFC3339), TagSet: toTagSet(o.Tags)}
-	addr := natAddress{NetworkInterfaceID: "eni-" + suffix(o.ID), PrivateIP: spec.PrivateIP, IsPrimary: true, Status: "succeeded"}
-	if spec.AllocationID != "" {
-		addr.AllocationID = spec.AllocationID
-		addr.AssociationID = "eipassoc-" + suffix(o.ID)
-		if a, err := s.store.Get(KindAddress, spec.AllocationID); err == nil {
-			var as addressSpec
-			a.DecodeSpec(&as)
-			addr.PublicIP = as.PublicIP
-		}
+		ConnectivityType: "public", CreateTime: spec.CreateTime.UTC().Format(time.RFC3339), TagSet: toTagSet(o.Tags)}
+	addr := natAddress{AllocationID: spec.AllocationID, PrivateIP: spec.PrivateIP, IsPrimary: true, Status: "succeeded"}
+	addr.AssociationID, addr.NetworkInterfaceID = natAssocID(o.ID)
+	if a, err := s.store.Get(KindAddress, spec.AllocationID); err == nil {
+		var as addressSpec
+		a.DecodeSpec(&as)
+		addr.PublicIP = as.PublicIP
 	}
 	item.NatGatewayAddressSet.Items = []natAddress{addr}
 	return item
 }
 
 // natUsing returns the NAT gateway holding an Elastic IP, or "".
-func (s *service) natUsing(allocationID string) (string, natSpec) {
-	objs, _ := s.store.List(KindNATGateway)
+func (s *service) natUsing(allocationID string) (string, natSpec, error) {
+	objs, err := s.store.List(KindNATGateway)
+	if err != nil {
+		return "", natSpec{}, err
+	}
 	for _, o := range objs {
 		var spec natSpec
 		o.DecodeSpec(&spec)
 		if spec.AllocationID == allocationID {
-			return o.ID, spec
+			return o.ID, spec, nil
 		}
 	}
-	return "", natSpec{}
+	return "", natSpec{}, nil
 }
 
 // privateIP picks the subnet's lowest free address after the four AWS
@@ -505,40 +499,26 @@ func (s *service) createNatGateway(ctx context.Context, p aws.Params) (any, erro
 	}
 	var subSpec model.SubnetSpec
 	sub.DecodeSpec(&subSpec)
-	connectivity := p.String("ConnectivityType")
-	if connectivity == "" {
-		connectivity = "public"
+	if c := p.String("ConnectivityType"); c != "" && c != "public" {
+		return nil, &apierr.NotImplementedError{Service: "ec2", Operation: "CreateNatGateway with ConnectivityType " + c}
 	}
-	if p.Has("AvailabilityMode") && p.String("AvailabilityMode") != "zonal" {
-		return nil, clientError("InvalidParameterValue", "Cotton Cloud models zonal NAT gateways only")
+	allocation, err := p.Required("AllocationId")
+	if err != nil {
+		return nil, err
 	}
-	allocation := p.String("AllocationId")
-	switch connectivity {
-	case "public":
-		if allocation == "" {
-			return nil, clientError("MissingParameter", "A public NAT gateway needs an AllocationId")
-		}
-		if _, err := s.store.Get(KindAddress, allocation); err != nil {
-			return nil, notFound("InvalidAllocationID.NotFound", allocation)
-		}
-		if nat, _ := s.natUsing(allocation); nat != "" {
-			return nil, clientError("Resource.AlreadyAssociated", "Elastic IP address ["+allocation+"] is already associated")
-		}
-	case "private":
-		if allocation != "" {
-			return nil, clientError("InvalidParameterCombination", "A private NAT gateway takes no AllocationId")
-		}
-	default:
-		return nil, clientError("InvalidParameterValue", "ConnectivityType must be public or private")
+	if _, err := s.store.Get(KindAddress, allocation); err != nil {
+		return nil, notFound("InvalidAllocationID.NotFound", allocation)
 	}
-	ip := p.String("PrivateIpAddress")
-	if ip == "" {
-		if ip, err = s.privateIP(subnetID, subSpec.CIDR); err != nil {
-			return nil, err
-		}
+	if nat, _, err := s.natUsing(allocation); err != nil {
+		return nil, err
+	} else if nat != "" {
+		return nil, clientError("Resource.AlreadyAssociated", "Elastic IP address ["+allocation+"] is already associated")
 	}
-	spec := natSpec{SubnetID: subnetID, VPCID: subSpec.VPCID, AllocationID: allocation, PrivateIP: ip,
-		ConnectivityType: connectivity, CreateTime: time.Now()}
+	ip, err := s.privateIP(subnetID, subSpec.CIDR)
+	if err != nil {
+		return nil, err
+	}
+	spec := natSpec{SubnetID: subnetID, VPCID: subSpec.VPCID, AllocationID: allocation, PrivateIP: ip, CreateTime: time.Now()}
 	o, err := s.createRecord(KindNATGateway, aws.NewID("nat"), subnetID, spec, p.EC2TagSpecifications("natgateway"))
 	if err != nil {
 		return nil, err
