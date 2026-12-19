@@ -108,6 +108,8 @@ type Docker interface {
 	// Exec runs a command in a running container and returns its exit code
 	// and combined output.
 	Exec(ctx context.Context, container string, cmd []string) (int, string, error)
+	// Stats samples the containers whose names start with one of prefixes.
+	Stats(ctx context.Context, prefixes []string) ([]ContainerStats, error)
 }
 
 type dockerClient struct {

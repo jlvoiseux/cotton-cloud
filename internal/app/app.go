@@ -21,6 +21,7 @@ import (
 	"github.com/jlvoiseux/cotton_cloud/internal/aws/rds"
 	"github.com/jlvoiseux/cotton_cloud/internal/aws/s3control"
 	"github.com/jlvoiseux/cotton_cloud/internal/aws/sts"
+	"github.com/jlvoiseux/cotton_cloud/internal/console"
 	"github.com/jlvoiseux/cotton_cloud/internal/eks"
 	"github.com/jlvoiseux/cotton_cloud/internal/environments"
 	"github.com/jlvoiseux/cotton_cloud/internal/metrics"
@@ -43,6 +44,7 @@ type App struct {
 	Facade   *aws.Facade
 	Server   *server.Server
 	S3Proxy  *server.Server
+	Console  *server.Server // nil when off
 	Docker   runtime.Docker
 	Clusters runtime.Clusters
 	Regional *regional.Set
@@ -109,6 +111,18 @@ func New(cfg Config) (*App, error) {
 		st, _ := regional.Endpoint(a.Store, "s3")
 		return st.HostEndpoint
 	}, s3control.BucketTags{Store: st}))
+	if cfg.ConsolePort >= 0 {
+		c, err := console.New(console.Deps{
+			Instance: cfg.Instance, Region: cfg.Region, Store: st, Docker: docker, Clusters: a.Clusters,
+			APIURL:        func() string { return "http://127.0.0.1:" + portOf(a.Server.Addr()) },
+			S3URL:         func() string { return "http://127.0.0.1:" + portOf(a.S3Proxy.Addr()) },
+			Observability: cfg.Observability,
+		})
+		if err != nil {
+			return nil, fmt.Errorf("console: %w", err)
+		}
+		a.Console = server.New(fmt.Sprintf("127.0.0.1:%d", cfg.ConsolePort), c)
+	}
 	return a, nil
 }
 
@@ -119,6 +133,11 @@ func (a *App) Run(ctx context.Context) error {
 	}
 	if err := a.S3Proxy.Start(); err != nil {
 		return err
+	}
+	if a.Console != nil {
+		if err := a.Console.Start(); err != nil {
+			return err
+		}
 	}
 	if a.Config.Observability {
 		// Prometheus scrapes the API on its actual port.
@@ -143,13 +162,20 @@ func (a *App) Run(ctx context.Context) error {
 		a.Manager.Run(ctx)
 		close(done)
 	}()
-	slog.Info("cotton cloud ready", "api", "http://"+a.Server.Addr(), "data", a.Config.DataDir)
+	log := []any{"api", "http://" + a.Server.Addr(), "data", a.Config.DataDir}
+	if a.Console != nil {
+		log = append(log, "console", "http://"+a.Console.Addr())
+	}
+	slog.Info("cotton cloud ready", log...)
 
 	<-ctx.Done()
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	a.Server.Shutdown(shutdownCtx)
 	a.S3Proxy.Shutdown(shutdownCtx)
+	if a.Console != nil {
+		a.Console.Shutdown(shutdownCtx)
+	}
 	<-done
 	return a.Store.Close()
 }
@@ -158,6 +184,7 @@ func (a *App) Run(ctx context.Context) error {
 // Mac (Host) and from containers and pods on a VPC network (Network).
 type Endpoints struct {
 	API      Endpoint            `json:"api"`
+	Console  string              `json:"console,omitempty"`
 	Services map[string]Endpoint `json:"services"`
 	// Databases are keyed "<kind>/<id>" (rds-instance/mydb).
 	Databases map[string]Endpoint `json:"databases"`
@@ -175,6 +202,9 @@ func (a *App) Endpoints() Endpoints {
 		API:       Endpoint{Host: "http://" + a.Server.Addr(), Network: "http://host.docker.internal:" + portOf(a.Server.Addr()), Ready: true},
 		Services:  map[string]Endpoint{},
 		Databases: a.databaseEndpoints(),
+	}
+	if a.Console != nil {
+		e.Console = "http://" + a.Console.Addr()
 	}
 	for _, name := range a.Regional.Names() {
 		st, ok := regional.Endpoint(a.Store, name)

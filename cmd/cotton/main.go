@@ -19,7 +19,7 @@ const version = "0.2.0-dev"
 const usage = `usage: cotton <command> [flags]
 
 commands:
-  serve       run the AWS API and the reconcilers (default)
+  serve       run the AWS API, the console and the reconcilers (default)
   endpoints   list where the API and the services are, from the Mac and from VPCs
   env         print AWS_* exports for a shell: eval "$(cotton env)"
   stop ENV    stop an environment's clusters and databases, keeping their state

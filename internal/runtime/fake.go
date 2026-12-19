@@ -21,6 +21,8 @@ type FakeDocker struct {
 	ExecExit int
 	// Execs records the commands run, per container.
 	Execs map[string][][]string
+	// FakeStats replaces what Stats reports for a container.
+	FakeStats map[string]ContainerStats
 }
 
 type FakeContainer struct {
@@ -271,4 +273,24 @@ func (f *FakeDocker) Exec(ctx context.Context, name string, cmd []string) (int, 
 	}
 	f.Execs[name] = append(f.Execs[name], cmd)
 	return f.ExecExit, "", nil
+}
+
+// Stats reports every fake container whose name has one of prefixes, with
+// FakeStats when set.
+func (f *FakeDocker) Stats(ctx context.Context, prefixes []string) ([]ContainerStats, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var out []ContainerStats
+	for name, c := range f.Containers {
+		if !hasAnyPrefix(name, prefixes) {
+			continue
+		}
+		s := ContainerStats{Name: name, Image: c.Spec.Image, Running: c.Running}
+		if fs, ok := f.FakeStats[name]; ok {
+			s = fs
+		}
+		out = append(out, s)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	return out, nil
 }

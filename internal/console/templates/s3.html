@@ -1,0 +1,8 @@
+{{define "content"}}
+{{if .}}
+<table class="list">
+<thead><tr><th>Bucket</th><th>Created</th><th></th></tr></thead>
+<tbody>{{range .}}<tr><td><a href="/s3/{{.Name}}">{{.Name}}</a></td><td>{{ago .Created}}</td><td>{{template "tofu" .Tags}}</td></tr>{{end}}</tbody>
+</table>
+{{else}}<p class="muted">No buckets. The bootstrap stack creates the state bucket (platform/bootstrap).</p>{{end}}
+{{end}}

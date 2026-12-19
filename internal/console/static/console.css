@@ -1,0 +1,110 @@
+/* Cotton Cloud console. One stylesheet, no build step. */
+:root {
+  --bg: #f6f7f9;
+  --panel: #ffffff;
+  --ink: #1f2328;
+  --muted: #667085;
+  --line: #e3e6ea;
+  --accent: #2f6fdb;
+  --top: #1b2230;
+  --ok: #1a7f37;
+  --warn: #9a6700;
+  --bad: #cf222e;
+  --info: #57606a;
+  --tofu: #5b3fd1;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif;
+  font-size: 14px;
+  color: var(--ink);
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #0f1218;
+    --panel: #171b22;
+    --ink: #e6e8eb;
+    --muted: #9aa4b2;
+    --line: #2a303a;
+    --accent: #6ea2ff;
+    --top: #0b0e13;
+    --ok: #4ac26b;
+    --warn: #d4a72c;
+    --bad: #ff7b72;
+    --info: #9aa4b2;
+    --tofu: #a48bff;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); }
+a { color: var(--accent); text-decoration: none; }
+a:hover { text-decoration: underline; }
+code, pre { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12.5px; }
+pre { background: var(--bg); border: 1px solid var(--line); padding: 10px; overflow: auto; border-radius: 6px; }
+
+.top { background: var(--top); color: #fff; display: flex; align-items: center; gap: 16px; padding: 0 20px; height: 44px; }
+.top .brand { color: #fff; font-weight: 600; }
+.top .meta { color: #aab3c0; font-size: 12.5px; }
+
+.shell { display: flex; min-height: calc(100vh - 44px); }
+.side { width: 200px; flex-shrink: 0; background: var(--panel); border-right: 1px solid var(--line); padding: 12px 0; }
+.side a { display: block; padding: 6px 20px; color: var(--ink); }
+.side a.active { background: var(--bg); border-left: 3px solid var(--accent); padding-left: 17px; font-weight: 600; }
+.side .group { padding: 14px 20px 4px; font-size: 11px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); }
+
+main { flex: 1; padding: 20px 28px 60px; min-width: 0; }
+h1 { font-size: 22px; margin: 0 0 16px; }
+h2 { font-size: 16px; margin: 28px 0 10px; }
+h3 { font-size: 14px; margin: 0 0 8px; }
+section { margin-bottom: 8px; }
+.muted { color: var(--muted); }
+.crumbs { color: var(--muted); margin: -8px 0 14px; }
+
+table { border-collapse: collapse; }
+table.list { width: 100%; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; }
+table.list th, table.list td { text-align: left; padding: 7px 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
+table.list th { font-weight: 600; font-size: 12.5px; color: var(--muted); background: var(--bg); }
+table.list tr:last-child td { border-bottom: none; }
+table.list td.num, table.list th.num { text-align: right; font-variant-numeric: tabular-nums; }
+table.list td.wrap { white-space: pre-wrap; word-break: break-word; }
+table.kv th { text-align: left; font-weight: 500; color: var(--muted); padding: 3px 16px 3px 0; vertical-align: top; white-space: nowrap; }
+table.kv td { padding: 3px 0; word-break: break-all; }
+tr.warning td { color: var(--bad); }
+tr.warning td a { color: var(--bad); }
+
+.badge { display: inline-block; padding: 1px 7px; border-radius: 10px; font-size: 11.5px; font-weight: 600; border: 1px solid currentColor; line-height: 16px; }
+.badge.active { color: var(--ok); }
+.badge.pending { color: var(--warn); }
+.badge.failed { color: var(--bad); }
+.badge.deleting { color: var(--info); }
+.badge.stopped { color: var(--info); }
+.badge.tofu { color: var(--tofu); }
+.badge.firing { color: var(--bad); }
+
+.cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 12px; }
+.card { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 14px; }
+.panel { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 14px; margin-bottom: 12px; }
+
+.message { background: color-mix(in srgb, var(--bad) 10%, transparent); color: var(--bad); border: 1px solid color-mix(in srgb, var(--bad) 40%, transparent); border-radius: 6px; padding: 8px 12px; margin: 8px 0; white-space: pre-wrap; word-break: break-word; }
+.note { background: color-mix(in srgb, var(--tofu) 8%, transparent); border: 1px solid color-mix(in srgb, var(--tofu) 35%, transparent); border-radius: 6px; padding: 8px 12px; margin: 8px 0; }
+
+form.inline { display: inline-flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+form.filters { display: flex; gap: 6px; align-items: center; margin-bottom: 12px; }
+input, select { font: inherit; padding: 4px 7px; border: 1px solid var(--line); border-radius: 5px; background: var(--panel); color: var(--ink); }
+input[type=number] { width: 64px; }
+button, .button { font: inherit; padding: 4px 12px; border: 1px solid var(--line); border-radius: 5px; background: var(--panel); color: var(--ink); cursor: pointer; }
+button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+button.danger { color: var(--bad); }
+
+#toast .toast { border-radius: 6px; padding: 8px 12px; margin-bottom: 12px; }
+#toast .toast.error { background: color-mix(in srgb, var(--bad) 10%, transparent); color: var(--bad); border: 1px solid var(--bad); }
+#toast .toast.ok { background: color-mix(in srgb, var(--ok) 10%, transparent); color: var(--ok); border: 1px solid var(--ok); }
+
+.charts { display: grid; grid-template-columns: repeat(auto-fill, minmax(340px, 1fr)); gap: 12px; }
+.chart { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 10px 12px; min-height: 150px; }
+.chart h4 { margin: 0 0 4px; font-size: 12.5px; font-weight: 600; }
+.chart svg { width: 100%; height: auto; display: block; }
+.chart .axis { stroke: var(--line); stroke-width: 1; }
+.chart .label { fill: var(--muted); font-size: 10px; }
+.chart .legend { font-size: 11px; color: var(--muted); }
+.chart .swatch { display: inline-block; width: 8px; height: 8px; border-radius: 2px; margin: 0 4px 0 8px; }
+
+.bar { background: var(--bg); border-radius: 3px; height: 8px; width: 120px; display: inline-block; vertical-align: middle; overflow: hidden; }
+.bar > span { display: block; height: 100%; background: var(--accent); }

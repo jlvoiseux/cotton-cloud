@@ -1,0 +1,50 @@
+{{define "content"}}
+{{if not .Enabled}}
+<p class="muted">The CloudWatch stack is off. Start Cotton Cloud without <code>-observability=false</code> to run Prometheus, Loki, Alertmanager and Grafana.</p>
+{{else}}
+<p class="muted">One stack for every environment, like CloudWatch in a region. Every series carries <code>cluster</code> and <code>env</code> labels.</p>
+
+<h2>Firing alarms</h2>
+{{if .AlertsError}}<div class="message">{{.AlertsError}}</div>
+{{else if .Alerts}}
+<table class="list">
+<thead><tr><th>Alarm</th><th>Severity</th><th>Summary</th><th>Labels</th><th>Since</th></tr></thead>
+<tbody>{{range .Alerts}}<tr class="warning"><td><span class="badge firing">firing</span> {{.Name}}</td><td>{{.Severity}}</td><td>{{.Summary}}</td><td>{{range sortedTag .Labels}}<code>{{.Key}}={{.Value}}</code> {{end}}</td><td>{{ago .Since}}</td></tr>{{end}}</tbody>
+</table>
+{{else}}<p class="muted">Nothing firing.</p>{{end}}
+
+<h2>Charts</h2>
+<div class="charts">
+{{range .Charts}}<div class="chart" hx-get="{{.URL}}" hx-trigger="load, every 30s"><h4>{{.Title}}</h4></div>{{end}}
+</div>
+{{if .Dashboards}}<p>Grafana: {{range .Dashboards}}<a href="{{.URL}}" target="_blank">{{.Title}}</a> · {{end}}<span class="muted">(anonymous access, for deep dives and the game's own dashboards)</span></p>{{end}}
+
+<h2>Collection per cluster</h2>
+{{if .Addons}}
+<table class="list">
+<thead><tr><th>Cluster</th><th>Env</th><th>amazon-cloudwatch-observability</th></tr></thead>
+<tbody>{{range .Addons}}<tr>
+  <td><a href="/eks/{{.Cluster.ID}}">{{.Cluster.ID}}</a></td>
+  <td>{{env .Cluster.Tags}}</td>
+  <td>{{if .Addon}}{{template "phase" .Addon}}{{template "message" .Addon}}{{else}}<span class="muted">not installed: no node, pod or log data from this cluster</span>{{end}}</td>
+</tr>{{end}}</tbody>
+</table>
+{{else}}<p class="muted">No clusters.</p>{{end}}
+
+<h2>Scrape targets</h2>
+{{if .TargetsError}}<div class="message">{{.TargetsError}}</div>
+{{else}}
+<table class="list">
+<thead><tr><th>Job</th><th class="num">Up</th><th class="num">Down</th><th>Errors</th></tr></thead>
+<tbody>{{range .Targets}}<tr {{if .Down}}class="warning"{{end}}><td>{{.Job}}</td><td class="num">{{.Up}}</td><td class="num">{{.Down}}</td><td class="wrap">{{range .Errors}}{{.}}
+{{end}}</td></tr>{{end}}</tbody>
+</table>
+{{end}}
+
+<h2>Stack</h2>
+<table class="list">
+<thead><tr><th>Service</th><th>Status</th><th>From the Mac</th><th>From VPCs</th></tr></thead>
+<tbody>{{range .Stack}}<tr><td>{{.Name}}</td><td>{{template "phase" .Object}}</td><td><a href="{{.Status.HostEndpoint}}" target="_blank"><code>{{.Status.HostEndpoint}}</code></a></td><td><code>{{.Status.NetworkEndpoint}}</code></td></tr>{{end}}</tbody>
+</table>
+{{end}}
+{{end}}

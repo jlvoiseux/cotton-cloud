@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{.Page.Title}} · Cotton Cloud</title>
+<link rel="stylesheet" href="/static/console.css">
+<script src="/static/htmx.min.js"></script>
+<script src="/static/sse.js"></script>
+</head>
+<body hx-ext="sse" sse-connect="/live">
+<header class="top">
+  <a class="brand" href="/">Cotton Cloud</a>
+  <span class="meta">{{.Instance}} · {{.Region}}</span>
+</header>
+<div class="shell">
+<nav class="side">
+  {{$nav := .Page.Nav}}
+  <a href="/" {{if eq $nav ""}}class="active"{{end}}>Overview</a>
+  <div class="group">Compute</div>
+  <a href="/eks" {{if eq $nav "eks"}}class="active"{{end}}>EKS</a>
+  <a href="/ecr" {{if eq $nav "ecr"}}class="active"{{end}}>ECR</a>
+  <div class="group">Networking</div>
+  <a href="/vpc" {{if eq $nav "vpc"}}class="active"{{end}}>VPC</a>
+  <div class="group">Storage and data</div>
+  <a href="/s3" {{if eq $nav "s3"}}class="active"{{end}}>S3</a>
+  <a href="/databases" {{if eq $nav "databases"}}class="active"{{end}}>Databases</a>
+  <div class="group">Operations</div>
+  <a href="/cloudwatch" {{if eq $nav "cloudwatch"}}class="active"{{end}}>CloudWatch</a>
+  <a href="/events" {{if eq $nav "events"}}class="active"{{end}}>Events</a>
+  <a href="/usage" {{if eq $nav "usage"}}class="active"{{end}}>Usage</a>
+</nav>
+<main>
+  <h1>{{.Page.Title}}</h1>
+  <div id="toast"></div>
+  <div id="live" hx-get="{{.Path}}" hx-trigger="sse:change throttle:2s" hx-select="#live" hx-swap="outerHTML">
+  {{template "content" .Page.Data}}
+  </div>
+</main>
+</div>
+</body>
+</html>

@@ -1,0 +1,15 @@
+{{define "content"}}
+<form class="filters" method="get" action="/events">
+  <input name="kind" placeholder="kind" value="{{.Filter.Kind}}">
+  <input name="id" placeholder="id" value="{{.Filter.ID}}">
+  <select name="type">
+    <option value="">all</option>
+    <option value="warning" {{if eq .Filter.Type "warning"}}selected{{end}}>warnings</option>
+    <option value="normal" {{if eq .Filter.Type "normal"}}selected{{end}}>normal</option>
+  </select>
+  <button>Filter</button>
+  {{if or .Filter.Kind .Filter.ID .Filter.Type}}<a href="/events">Clear</a>{{end}}
+</form>
+<p class="muted">The reconcile history: changes to desired state, convergence, and errors. A repeated error is counted, not listed again.</p>
+{{template "eventsTable" .Events}}
+{{end}}

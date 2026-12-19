@@ -1,0 +1,15 @@
+{{define "content"}}
+<p class="muted">Push from the Mac to the repository URI; pods in every cluster pull the same URI through their registry mirror.</p>
+{{if .}}
+<table class="list">
+<thead><tr><th>Repository</th><th>URI</th><th>Tags</th><th>Created</th><th></th></tr></thead>
+<tbody>{{range .}}<tr>
+  <td><a href="/ecr/{{.Object.ID}}">{{.Object.ID}}</a></td>
+  <td><code>{{.URI}}</code></td>
+  <td>{{.Spec.ImageTagMutability}}</td>
+  <td>{{ago .Object.CreatedAt}}</td>
+  <td>{{template "tofu" .Object.Tags}}</td>
+</tr>{{end}}</tbody>
+</table>
+{{else}}<p class="muted">No repositories (platform/modules/ecr).</p>{{end}}
+{{end}}

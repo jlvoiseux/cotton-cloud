@@ -28,6 +28,9 @@ type Config struct {
 	// Alertmanager, Grafana) and database exporters.
 	Observability bool
 	GrafanaPort   int // Grafana on the Mac (0 picks a free port)
+	// ConsolePort is the web console on the Mac (0 picks a free port, -1
+	// turns it off).
+	ConsolePort int
 }
 
 // ParseFlags reads flags, with COTTON_<FLAG> environment variables as
@@ -46,6 +49,7 @@ func ParseFlags(name string, args []string) (Config, error) {
 	fs.IntVar(&c.RegistryPort, "registry-port", envInt("REGISTRY_PORT", 4568), "ECR registry port on the Mac")
 	fs.BoolVar(&c.Observability, "observability", env("OBSERVABILITY", "true") == "true", "run the observability stack and database exporters")
 	fs.IntVar(&c.GrafanaPort, "grafana-port", envInt("GRAFANA_PORT", 4569), "Grafana port on the Mac")
+	fs.IntVar(&c.ConsolePort, "console-port", envInt("CONSOLE_PORT", 4570), "web console port on the Mac (-1: off)")
 	if err := fs.Parse(args); err != nil {
 		return c, err
 	}

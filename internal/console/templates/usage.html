@@ -1,0 +1,30 @@
+{{define "content"}}
+{{$share := .Share}}
+<p class="muted">From <code>docker stats</code>: what each cluster and database costs the Docker VM. This is the local bill.</p>
+<div class="panel">
+  <table class="kv">
+    <tr><th>Memory</th><td>{{bytes .Total}} of {{bytes .Limit}} <span class="bar"><span style="width: {{printf "%.0f" (call $share .Total)}}%"></span></span></td></tr>
+    <tr><th>CPU</th><td>{{percent .CPU}} <span class="muted">(100% is one core)</span></td></tr>
+  </table>
+</div>
+{{range .Groups}}
+<h2>{{if .Link}}<a href="{{.Link}}">{{.Name}}</a>{{else}}{{.Name}}{{end}} {{if .Env}}<span class="muted">· {{.Env}}</span>{{end}}</h2>
+<table class="list">
+<thead><tr><th>Container</th><th>Image</th><th class="num">CPU</th><th class="num">Memory</th><th></th></tr></thead>
+<tbody>
+{{range .Containers}}
+<tr>
+  <td><code>{{.Name}}</code></td>
+  <td class="muted">{{.Image}}</td>
+  <td class="num">{{if .Running}}{{percent .CPUPercent}}{{else}}<span class="badge deleting">stopped</span>{{end}}</td>
+  <td class="num">{{if .Running}}{{bytes .MemBytes}}{{end}}</td>
+  <td><span class="bar"><span style="width: {{printf "%.0f" (call $share .MemBytes)}}%"></span></span></td>
+</tr>
+{{end}}
+<tr><th>Total</th><th></th><th class="num">{{percent .CPUPercent}}</th><th class="num">{{bytes .MemBytes}}</th><th></th></tr>
+</tbody>
+</table>
+{{else}}
+<p class="muted">No containers.</p>
+{{end}}
+{{end}}

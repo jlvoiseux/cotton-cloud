@@ -187,6 +187,31 @@ them by name: no instance may be named after another one plus a dash (`cotton` a
   clean. Writes to a stopped environment are accepted and applied on start.
 - Events record who stopped what (`Stopped`, `Started`).
 
+## Console
+
+- One web app on its own port (4570), served by the binary: Go templates and htmx
+  (vendored, with its SSE extension), no build step, no authentication.
+- **Same path as Tofu.** Pages read the store; actions call the AWS API through the
+  SDK, as the provider does (`UpdateNodegroupConfig` to scale, `PutObject` to upload),
+  so the API's validation and the reconcilers apply unchanged. API errors come back as
+  a message on the page.
+- **Live.** `GET /live` sends a server-sent event on any store change, status included;
+  pages re-fetch their live region on it, at most every two seconds. Forms keep what
+  is being typed.
+- **Events.** The store keeps a history per object: changes of desired state (Created,
+  Updated, DeleteRequested, Deleted), written by the store, and what the reconcilers
+  made of them (Converged, ReconcileError, FinalizeError), written by the manager. A
+  repeated error bumps a count instead of adding a row. The last 5000 are kept.
+- **Drift.** A resource whose `managed-by` tag (any spelling) names OpenTofu or
+  Terraform shows a badge, and actions on it ask for confirmation.
+- **Charts** on the database and CloudWatch pages are drawn by the console as SVG from
+  Prometheus range queries. Grafana links remain for deep dives.
+- **Usage** samples `docker stats` for the instance's containers and groups them by
+  cluster, database and regional services.
+- **Kubeconfig** downloads are what `aws eks update-kubeconfig` writes: `aws eks
+  get-token` against Cotton Cloud's API. Open them in kubectl, k9s or the Headlamp
+  desktop app. A per-cluster Headlamp add-on is not implemented.
+
 ## Not modelled
 
 Egress routing (route tables, gateways, NAT), security groups and launch templates.

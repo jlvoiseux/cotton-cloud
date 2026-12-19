@@ -1,0 +1,61 @@
+{{define "content"}}
+{{$c := .C}}
+<p class="crumbs"><a href="/eks">EKS</a> / {{$c.Object.ID}}</p>
+<div class="panel">
+  <table class="kv">
+    <tr><th>Status</th><td>{{template "phase" $c.Object}} {{template "tofu" $c.Object.Tags}}</td></tr>
+    <tr><th>Kubernetes</th><td>{{$c.Spec.Version}}</td></tr>
+    <tr><th>Endpoint</th><td><code>{{$c.Status.Endpoint}}</code></td></tr>
+    <tr><th>VPC</th><td><a href="/vpc/{{$c.Spec.VPCID}}">{{$c.Spec.VPCID}}</a></td></tr>
+    <tr><th>k3d cluster</th><td><code>{{$c.Status.K3dCluster}}</code></td></tr>
+    <tr><th>ARN</th><td><code>{{$c.Spec.ARN}}</code></td></tr>
+  </table>
+  {{template "message" $c.Object}}
+  <p>
+    {{if $c.Status.Endpoint}}<a class="button" href="/eks/{{$c.Object.ID}}/kubeconfig">Download kubeconfig</a>{{end}}
+    {{if .Grafana}}<a class="button" href="{{.Grafana}}" target="_blank">Cluster dashboard in Grafana</a>{{end}}
+  </p>
+  <p class="muted">The kubeconfig authenticates with <code>aws eks get-token</code>, as on EKS. Open it in kubectl, k9s or Headlamp.</p>
+</div>
+
+<h2>Node groups</h2>
+{{if $c.Nodegroups}}
+{{if tofu $c.Object.Tags}}<div class="note">This cluster is managed by OpenTofu. Scaling here changes the node group, and the next <code>tofu plan</code> will want to set it back unless the configuration ignores <code>desired_size</code>.</div>{{end}}
+<table class="list">
+<thead><tr><th>Name</th><th>Status</th><th>Nodes</th><th>Labels</th><th>Taints</th><th>UDP ports (node → Mac)</th><th>Scaling (min / desired / max)</th></tr></thead>
+<tbody>
+{{range $c.Nodegroups}}
+<tr>
+  <td>{{.Spec.Name}} {{template "tofu" .Object.Tags}}</td>
+  <td>{{template "phase" .Object}}{{template "message" .Object}}</td>
+  <td>{{range .Status.Nodes}}<code>{{.}}</code><br>{{end}}</td>
+  <td>{{range sortedTag .Spec.Labels}}<code>{{.Key}}={{.Value}}</code><br>{{end}}</td>
+  <td>{{range .Spec.Taints}}<code>{{.Key}}={{.Value}}:{{.Effect}}</code><br>{{end}}</td>
+  <td>{{if .HostPorts}}<code>{{.HostPorts}}</code>{{end}}</td>
+  <td>
+    <form class="inline" id="scale-{{.Spec.Name}}" hx-preserve="true"
+          hx-post="/eks/{{$c.Object.ID}}/nodegroups/{{.Spec.Name}}/scale"
+          {{if tofu .Object.Tags}}hx-confirm="{{.Spec.Name}} is managed by OpenTofu: the next plan will show this change as drift. Scale anyway?"{{end}}>
+      <input type="number" name="min" min="0" value="{{.Spec.MinSize}}" aria-label="min">
+      <input type="number" name="desired" min="0" value="{{.Spec.DesiredSize}}" aria-label="desired">
+      <input type="number" name="max" min="1" value="{{.Spec.MaxSize}}" aria-label="max">
+      <button>Scale</button>
+    </form>
+  </td>
+</tr>
+{{end}}
+</tbody>
+</table>
+{{else}}<p class="muted">No node groups: pods have nowhere to run.</p>{{end}}
+
+<h2>Add-ons</h2>
+{{if $c.Addons}}
+<table class="list">
+<thead><tr><th>Name</th><th>Status</th></tr></thead>
+<tbody>{{range $c.Addons}}<tr><td>{{.ID}}</td><td>{{template "phase" .}}{{template "message" .}}</td></tr>{{end}}</tbody>
+</table>
+{{else}}<p class="muted">No add-ons. <code>amazon-cloudwatch-observability</code> ships metrics and logs to the CloudWatch stack (platform/modules/observability).</p>{{end}}
+
+<h2>Events</h2>
+{{template "eventsTable" .Events}}
+{{end}}

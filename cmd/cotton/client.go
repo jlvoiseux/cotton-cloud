@@ -46,6 +46,9 @@ func endpoints(args []string) error {
 	w := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
 	fmt.Fprintln(w, "SERVICE\tFROM THE MAC\tFROM VPC NETWORKS\tREADY")
 	fmt.Fprintf(w, "api\t%s\t%s\t%v\n", e.API.Host, e.API.Network, e.API.Ready)
+	if e.Console != "" {
+		fmt.Fprintf(w, "console\t%s\t-\t%v\n", e.Console, true)
+	}
 	names := make([]string, 0, len(e.Services))
 	for n := range e.Services {
 		names = append(names, n)

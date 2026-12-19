@@ -1,0 +1,32 @@
+{{define "content"}}
+<p class="muted">Each VPC is a Docker network. Clusters, node groups and databases in it reach each other by name; VPCs cannot reach each other.</p>
+{{if .VPCs}}
+<table class="list">
+<thead><tr><th>VPC</th><th>Status</th><th>CIDR</th><th>Env</th><th>Docker network</th><th>Subnets</th><th>Clusters</th><th>Databases</th><th></th></tr></thead>
+<tbody>
+{{range .VPCs}}
+<tr>
+  <td><a href="/vpc/{{.Object.ID}}">{{.Object.ID}}</a></td>
+  <td>{{template "phase" .Object}}</td>
+  <td><code>{{.Spec.CIDR}}</code></td>
+  <td>{{env .Object.Tags}}</td>
+  <td><code>{{.Status.Network}}</code></td>
+  <td class="num">{{len .Subnets}}</td>
+  <td>{{range .Clusters}}<a href="/eks/{{.ID}}">{{.ID}}</a> {{end}}</td>
+  <td>{{range .Databases}}<a href="/databases/{{.Kind}}/{{.ID}}">{{.ID}}</a> {{end}}</td>
+  <td>{{template "tofu" .Object.Tags}}</td>
+</tr>
+{{end}}
+</tbody>
+</table>
+{{else}}<p class="muted">No VPCs.</p>{{end}}
+
+<h2>IAM roles</h2>
+<p class="muted">Records: Cotton Cloud keeps them for the provider, and enforces nothing.</p>
+{{if .Roles}}
+<table class="list">
+<thead><tr><th>Role</th><th>Created</th><th></th></tr></thead>
+<tbody>{{range .Roles}}<tr><td>{{.ID}}</td><td>{{ago .CreatedAt}}</td><td>{{template "tofu" .Tags}}</td></tr>{{end}}</tbody>
+</table>
+{{else}}<p class="muted">No roles.</p>{{end}}
+{{end}}

@@ -1,0 +1,23 @@
+{{define "content"}}
+{{if .}}
+<table class="list">
+<thead><tr><th>Name</th><th>Status</th><th>Version</th><th>Env</th><th>Node groups</th><th>Nodes</th><th>Add-ons</th><th></th></tr></thead>
+<tbody>
+{{range .}}
+<tr>
+  <td><a href="/eks/{{.Object.ID}}">{{.Object.ID}}</a></td>
+  <td>{{template "phase" .Object}}</td>
+  <td>{{.Spec.Version}}</td>
+  <td>{{env .Object.Tags}}</td>
+  <td>{{range .Nodegroups}}{{.Spec.Name}} {{end}}</td>
+  <td class="num">{{.Nodes}}</td>
+  <td>{{range .Addons}}{{template "phase" .}} {{end}}</td>
+  <td>{{template "tofu" .Object.Tags}}</td>
+</tr>
+{{end}}
+</tbody>
+</table>
+{{else}}
+<p class="muted">No clusters. Create one with <code>aws_eks_cluster</code> (platform/modules/eks).</p>
+{{end}}
+{{end}}

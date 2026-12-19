@@ -1,0 +1,17 @@
+{{define "content"}}
+{{if .}}
+<table class="list">
+<thead><tr><th>Name</th><th>Service</th><th>Engine</th><th>Status</th><th>Env</th><th>From pods</th><th>From the Mac</th><th></th></tr></thead>
+<tbody>{{range .}}<tr>
+  <td><a href="/databases/{{.Object.Kind}}/{{.Object.ID}}">{{.Object.ID}}</a></td>
+  <td>{{.Service}}</td>
+  <td>{{.Spec.Engine}} {{.Spec.EngineVersion}}</td>
+  <td>{{template "phase" .Object}}</td>
+  <td>{{env .Object.Tags}}</td>
+  <td>{{if .Status.Address}}<code>{{.Status.Address}}:{{.Status.Port}}</code>{{end}}</td>
+  <td>{{if .Status.HostPort}}<code>127.0.0.1:{{.Status.HostPort}}</code>{{end}}</td>
+  <td>{{template "tofu" .Object.Tags}}</td>
+</tr>{{end}}</tbody>
+</table>
+{{else}}<p class="muted">No databases (platform/modules/data-services).</p>{{end}}
+{{end}}

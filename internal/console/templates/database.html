@@ -1,0 +1,35 @@
+{{define "content"}}
+{{$d := .D}}
+<p class="crumbs"><a href="/databases">Databases</a> / {{$d.Object.ID}}</p>
+<div class="panel">
+  <table class="kv">
+    <tr><th>Status</th><td>{{template "phase" $d.Object}} {{template "tofu" $d.Object.Tags}}</td></tr>
+    <tr><th>Engine</th><td>{{$d.Spec.Engine}} {{$d.Spec.EngineVersion}}</td></tr>
+    <tr><th>Class</th><td>{{$d.Spec.Class}}{{$d.Spec.NodeType}} <span class="muted">(recorded: one container whatever the size)</span></td></tr>
+    <tr><th>VPC</th><td><a href="/vpc/{{$d.Spec.VPCID}}">{{$d.Spec.VPCID}}</a></td></tr>
+    <tr><th>Container</th><td><code>{{$d.Status.Container}}</code></td></tr>
+    {{if $d.Status.Exporter}}<tr><th>Exporter</th><td><code>{{$d.Status.Exporter}}</code></td></tr>{{end}}
+  </table>
+  {{template "message" $d.Object}}
+</div>
+
+<h2>Connect</h2>
+{{if $d.Status.HostPort}}
+<table class="kv">
+  <tr><th>From pods in the VPC</th><td><code>{{$d.FromPods}}</code></td></tr>
+  <tr><th>From the Mac</th><td><code>{{$d.FromMac}}</code></td></tr>
+</table>
+{{if $d.Spec.MasterPassword}}<details><summary>Show with the password</summary><pre>{{$d.WithSecret}}</pre></details>{{end}}
+{{else}}<p class="muted">Not available yet.</p>{{end}}
+
+{{if .Obs}}
+<h2>Metrics</h2>
+<div class="charts">
+{{range $d.Charts}}<div class="chart" hx-get="{{.URL}}" hx-trigger="load, every 30s"><h4>{{.Title}}</h4></div>{{end}}
+</div>
+{{if .Grafana}}<p><a href="{{.Grafana}}" target="_blank">Databases dashboard in Grafana</a></p>{{end}}
+{{end}}
+
+<h2>Events</h2>
+{{template "eventsTable" .Events}}
+{{end}}

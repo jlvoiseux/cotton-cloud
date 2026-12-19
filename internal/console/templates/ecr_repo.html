@@ -1,0 +1,21 @@
+{{define "content"}}
+{{$r := .R}}
+<p class="crumbs"><a href="/ecr">ECR</a> / {{$r.Object.ID}}</p>
+<div class="panel">
+  <table class="kv">
+    <tr><th>URI</th><td><code>{{$r.URI}}</code> {{template "tofu" $r.Object.Tags}}</td></tr>
+    <tr><th>Tags</th><td>{{$r.Spec.ImageTagMutability}}</td></tr>
+    <tr><th>Scan on push</th><td>{{$r.Spec.ScanOnPush}} <span class="muted">(recorded, not run)</span></td></tr>
+  </table>
+  <pre>docker tag my-image {{$r.URI}}:v1
+docker push {{$r.URI}}:v1</pre>
+</div>
+<h2>Images</h2>
+{{if .Images}}
+<table class="list">
+<thead><tr><th>Tags</th><th>Digest</th><th class="num">Size</th><th>Pushed</th></tr></thead>
+<tbody>{{range .Images}}<tr><td>{{join .Tags ", "}}</td><td><code>{{.Digest}}</code></td><td class="num">{{bytes .Size}}</td><td>{{ago .Pushed}}</td></tr>{{end}}</tbody>
+</table>
+{{if $r.Spec.LifecyclePolicy}}<p class="muted">The lifecycle policy is recorded, not applied.</p>{{end}}
+{{else}}<p class="muted">No images pushed yet.</p>{{end}}
+{{end}}

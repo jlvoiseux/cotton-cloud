@@ -1,0 +1,48 @@
+{{define "content"}}
+<section>
+<h2>Environments</h2>
+{{if .Envs}}
+<div class="cards">
+{{range .Envs}}
+<div class="card">
+  <h3>{{.Name}} {{if .Stopped}}<span class="badge stopped">stopped</span>{{end}} {{if .Problems}}<span class="badge failed">{{.Problems}} failing</span>{{end}}</h3>
+  <table class="kv">
+    <tr><th>Clusters</th><td>{{range .Clusters}}<a href="/eks/{{.ID}}">{{.ID}}</a> {{template "phase" .}} {{end}}</td></tr>
+    <tr><th>Databases</th><td>{{range .Databases}}<a href="/databases/{{.Kind}}/{{.ID}}">{{.ID}}</a> {{template "phase" .}} {{end}}</td></tr>
+    <tr><th>VPCs</th><td>{{range .VPCs}}<a href="/vpc/{{.ID}}">{{.ID}}</a> {{end}}</td></tr>
+  </table>
+  {{if .Tagged}}
+  <p>
+  {{if .Stopped}}
+    <button class="primary" hx-post="/environments/{{.Name}}/start">Start {{.Name}}</button>
+  {{else}}
+    <button hx-post="/environments/{{.Name}}/stop" hx-confirm="Stop {{.Name}}? Its clusters and databases stop and free their memory; their data is kept, and Start brings them back.">Stop {{.Name}}</button>
+  {{end}}
+  </p>
+  {{end}}
+</div>
+{{end}}
+</div>
+{{else}}
+<p class="muted">Nothing created yet. Apply a stack with <code>eval "$(cotton env)"</code> and <code>tofu apply</code>.</p>
+{{end}}
+</section>
+
+<section>
+<h2>Regional services</h2>
+<table class="list">
+<thead><tr><th>Service</th><th>Status</th><th>From the Mac</th><th>From VPCs</th></tr></thead>
+<tbody>
+{{range .Services}}
+<tr><td>{{.Name}}</td><td>{{template "phase" .Object}}</td><td><code>{{.Status.HostEndpoint}}</code></td><td><code>{{.Status.NetworkEndpoint}}</code></td></tr>
+{{end}}
+</tbody>
+</table>
+</section>
+
+<section>
+<h2>Recent warnings</h2>
+{{template "eventsTable" .Warnings}}
+<p><a href="/events?type=warning">All warnings</a></p>
+</section>
+{{end}}

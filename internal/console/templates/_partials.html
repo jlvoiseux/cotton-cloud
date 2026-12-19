@@ -1,0 +1,26 @@
+{{define "phase"}}<span class="badge {{phase .}}" title="{{.Message}}">{{if .Deleting}}deleting{{else}}{{.Phase}}{{end}}</span>{{end}}
+
+{{define "tofu"}}{{if tofu .}}<span class="badge tofu" title="Tagged as managed by OpenTofu: a change here shows as drift in the next plan">OpenTofu</span>{{end}}{{end}}
+
+{{define "tags"}}{{if .}}<table class="kv">{{range sortedTag .}}<tr><th>{{.Key}}</th><td>{{.Value}}</td></tr>{{end}}</table>{{else}}<p class="muted">No tags.</p>{{end}}{{end}}
+
+{{define "message"}}{{if .Message}}<div class="message">{{.Message}}</div>{{end}}{{end}}
+
+{{define "eventsTable"}}
+{{if .}}
+<table class="list events">
+<thead><tr><th>Time</th><th>Resource</th><th>Reason</th><th>Message</th><th>Count</th></tr></thead>
+<tbody>
+{{range .}}
+<tr class="{{.Type}}">
+  <td title="{{.Time}}">{{short .Last}}</td>
+  <td><a href="/events?kind={{.Kind}}&id={{.ID}}">{{.Kind}}/{{.ID}}</a></td>
+  <td>{{.Reason}}</td>
+  <td class="wrap">{{.Message}}</td>
+  <td>{{if gt .Count 1}}×{{.Count}}{{end}}</td>
+</tr>
+{{end}}
+</tbody>
+</table>
+{{else}}<p class="muted">No events.</p>{{end}}
+{{end}}

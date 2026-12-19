@@ -1,0 +1,26 @@
+{{define "content"}}
+<p class="crumbs"><a href="/vpc">VPC</a> / {{.Object.ID}}</p>
+<div class="panel">
+  <table class="kv">
+    <tr><th>Status</th><td>{{template "phase" .Object}} {{template "tofu" .Object.Tags}}</td></tr>
+    <tr><th>CIDR</th><td><code>{{.Spec.CIDR}}</code></td></tr>
+    <tr><th>Docker network</th><td><code>{{.Status.Network}}</code></td></tr>
+  </table>
+  {{template "message" .Object}}
+</div>
+<h2>Subnets</h2>
+{{if .Subnets}}
+<table class="list">
+<thead><tr><th>Subnet</th><th>CIDR</th><th>Zone</th><th>Public IPs</th></tr></thead>
+<tbody>{{range .Subnets}}<tr><td>{{.Object.ID}}</td><td><code>{{.Spec.CIDR}}</code></td><td>{{.Spec.AvailabilityZone}}</td><td>{{.Spec.MapPublicIPOnLaunch}}</td></tr>{{end}}</tbody>
+</table>
+<p class="muted">Subnets are records: everything in the VPC shares its one network.</p>
+{{else}}<p class="muted">No subnets.</p>{{end}}
+<h2>Attached</h2>
+<table class="kv">
+  <tr><th>Clusters</th><td>{{range .Clusters}}<a href="/eks/{{.ID}}">{{.ID}}</a> {{template "phase" .}} {{else}}none{{end}}</td></tr>
+  <tr><th>Databases</th><td>{{range .Databases}}<a href="/databases/{{.Kind}}/{{.ID}}">{{.ID}}</a> {{template "phase" .}} {{else}}none{{end}}</td></tr>
+</table>
+<h2>Tags</h2>
+{{template "tags" .Object.Tags}}
+{{end}}

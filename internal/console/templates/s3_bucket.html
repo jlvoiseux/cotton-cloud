@@ -1,0 +1,30 @@
+{{define "content"}}
+{{$b := .Bucket}}{{$p := .Prefix}}
+<p class="crumbs"><a href="/s3">S3</a> / <a href="/s3/{{$b}}">{{$b}}</a>{{range .Crumbs}} / <a href="/s3/{{$b}}?prefix={{.Prefix}}">{{.Name}}</a>{{end}}</p>
+<form id="upload" hx-preserve="true" class="inline panel" method="post" enctype="multipart/form-data" action="/s3/{{$b}}/upload">
+  <input type="hidden" name="prefix" value="{{$p}}">
+  <input type="file" name="file">
+  <button class="primary">Upload to {{if $p}}{{$p}}{{else}}the bucket root{{end}}</button>
+</form>
+<table class="list">
+<thead><tr><th>Name</th><th class="num">Size</th><th>Modified</th><th></th></tr></thead>
+<tbody>
+{{range .Folders}}<tr><td><a href="/s3/{{$b}}?prefix={{.Prefix}}">{{.Name}}</a></td><td></td><td></td><td></td></tr>{{end}}
+{{range .Objects}}
+<tr>
+  <td><a href="/s3/{{$b}}/download?key={{.Key}}">{{.Name}}</a></td>
+  <td class="num">{{bytes .Size}}</td>
+  <td>{{ago .Modified}}</td>
+  <td>
+    <form class="inline" method="post" action="/s3/{{$b}}/delete" onsubmit="return confirm('Delete {{.Key}}?{{if hasSuffix .Key ".tfstate"}} It is OpenTofu state: the stack will lose track of everything it manages.{{end}}')">
+      <input type="hidden" name="key" value="{{.Key}}"><input type="hidden" name="prefix" value="{{$p}}">
+      <button class="danger">Delete</button>
+    </form>
+  </td>
+</tr>
+{{end}}
+{{if not (or .Folders .Objects)}}<tr><td colspan="4" class="muted">Empty.</td></tr>{{end}}
+</tbody>
+</table>
+{{if .Truncated}}<p class="muted">Showing the first 1000 keys.</p>{{end}}
+{{end}}
