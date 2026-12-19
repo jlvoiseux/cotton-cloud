@@ -51,6 +51,23 @@ func parseToken(token string) (accessKey string, ok bool) {
 	return accessKey, accessKey != ""
 }
 
+// FixedToken is a well-formed EKS token signed by nobody, for tools on the
+// Mac that cannot run aws eks get-token (Headlamp): the webhook checks a
+// token's form, not its signature or age, so it never expires. accessKey
+// is the identity the clusters' audit logs show.
+func FixedToken(accessKey string) string {
+	q := url.Values{
+		"Action":              {"GetCallerIdentity"},
+		"Version":             {"2011-06-15"},
+		"X-Amz-Algorithm":     {"AWS4-HMAC-SHA256"},
+		"X-Amz-Credential":    {accessKey + "/20260101/us-east-1/sts/aws4_request"},
+		"X-Amz-SignedHeaders": {"host;x-k8s-aws-id"},
+		"X-Amz-Signature":     {"unsigned"},
+	}
+	u := "https://sts.us-east-1.amazonaws.com/?" + q.Encode()
+	return tokenPrefix + base64.RawURLEncoding.EncodeToString([]byte(u))
+}
+
 // WebhookHandler answers the API servers' TokenReview requests.
 func WebhookHandler(accountID string) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

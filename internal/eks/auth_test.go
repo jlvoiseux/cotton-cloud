@@ -35,6 +35,12 @@ func TestParseToken(t *testing.T) {
 	}
 }
 
+func TestFixedToken(t *testing.T) {
+	if ak, ok := parseToken(FixedToken("cotton-headlamp")); !ok || ak != "cotton-headlamp" {
+		t.Errorf("fixed token: %q %v", ak, ok)
+	}
+}
+
 func review(t *testing.T, tok string) map[string]any {
 	body, _ := json.Marshal(map[string]any{"apiVersion": "authentication.k8s.io/v1", "kind": "TokenReview", "spec": map[string]string{"token": tok}})
 	rec := httptest.NewRecorder()
