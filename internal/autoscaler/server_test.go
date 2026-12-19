@@ -36,7 +36,7 @@ func nodegroup(t *testing.T, st *store.Store, name string, spec model.EKSNodegro
 }
 
 func client(t *testing.T, st *store.Store) protos.CloudProviderClient {
-	l := &Listeners{Instance: "cc", Store: st, Host: "127.0.0.1"}
+	l := &Listeners{Instance: "cc", Store: st}
 	t.Cleanup(l.Shutdown)
 	port, err := l.Ensure("dev")
 	if err != nil {
