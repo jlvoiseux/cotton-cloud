@@ -29,7 +29,10 @@ setting it needs is path-style S3 addressing (`s3_use_path_style`, and
 
 Every Docker object carries `cotton.cloud/instance=<name>` and is named after the
 instance (`cotton-s3`). A test instance (`cottone2e`) runs next to a developer's without
-touching it, and `cotton reset` only removes its own instance's objects.
+touching it, and `cotton reset` only removes its own instance's objects. Volumes that
+Docker creates when a container mounts them carry no labels, so `reset -purge` finds
+them by name: no instance may be named after another one plus a dash (`cotton` and
+`cotton-ci`).
 
 ## EKS: tokens, versions, the control plane
 
@@ -146,6 +149,32 @@ touching it, and `cotton reset` only removes its own instance's objects.
   server on port `p` of a node labelled `cotton.cloud/host-port-offset=o` answers on
   `127.0.0.1:(p+o)`: dev publishes 17000-17199, prod 18000-18299.
 - Both environments, the stack and the databases fit in a 7.7 GiB Docker VM when idle.
+
+## Restarts and break-it findings
+
+- **Ports must not move.** Clusters call the token webhook on the API port they were
+  created with, so a restart must keep it. The defaults are fixed (4566-4570); tests
+  that restart pin the ports they were given.
+- **Killed during a cluster create.** k3d's helper container survives without a server
+  node. k3d still reports a cluster, which cannot start. Such a cluster is now
+  `Incomplete`: the reconciler deletes and recreates it, and `reset` finds it by name,
+  since k3d's helpers do not carry our labels.
+- **Restarting Docker** is not automated: it would stop everything on the Mac. The test
+  stops every container of the instance instead, which is what the reconcilers see
+  after a Docker restart; the resync starts them again.
+- A database container stopped or a node container deleted by hand comes back within
+  one resync (30 s).
+- **A deleted node must be forgotten.** k3s refuses an agent that registers under a
+  name it already knows unless it brings the same password. Before re-adding a node,
+  and when removing one, the reconciler deletes its Node object and its
+  `<node>.node-password.k3s` secret.
+- **Database ports are pinned.** Docker gives a port published as `0` a new number on
+  every restart of the container, which would move the address Tofu read. The
+  reconciler picks a free port once, keeps it in the status and publishes it
+  explicitly.
+- **Starting after a full stop.** k3d's DNS fix needs the host gateway address, which
+  `k3d cluster start` gathers through a helper container. The library call does not, so
+  Cotton gathers it before starting a cluster or a node.
 
 ## Not modelled
 

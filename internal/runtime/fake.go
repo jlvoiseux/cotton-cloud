@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"sort"
+	"strings"
 	"sync"
 )
 
@@ -178,6 +179,19 @@ func (f *FakeDocker) RemoveVolume(ctx context.Context, name string) error {
 	defer f.mu.Unlock()
 	delete(f.Volumes, name)
 	return nil
+}
+
+func (f *FakeDocker) ListVolumes(ctx context.Context, prefix string) ([]string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var names []string
+	for name := range f.Volumes {
+		if strings.HasPrefix(name, prefix) {
+			names = append(names, name)
+		}
+	}
+	sort.Strings(names)
+	return names, nil
 }
 
 func (f *FakeDocker) ListManaged(ctx context.Context, labels map[string]string) ([]string, error) {

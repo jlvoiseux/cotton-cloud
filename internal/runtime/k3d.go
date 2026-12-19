@@ -6,6 +6,7 @@ import (
 	"io"
 	"log/slog"
 	"net"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -47,6 +48,9 @@ type File struct {
 type ClusterInfo struct {
 	Name    string
 	Running bool // the server node is running
+	// Incomplete is a cluster without a server node: what an interrupted
+	// create leaves behind. It cannot be started, only deleted.
+	Incomplete bool
 	// Endpoint is the API server URL from the Mac (https://127.0.0.1:port).
 	Endpoint string
 	// CAData is the PEM of the cluster CA.
@@ -92,6 +96,10 @@ type Clusters interface {
 	// List returns the names of the clusters whose Docker labels include
 	// all of labels.
 	List(ctx context.Context, labels map[string]string) ([]string, error)
+	// Leftovers returns the incomplete clusters (no server node) whose
+	// names start with prefix. Their helper containers do not carry our
+	// labels, so List misses them.
+	Leftovers(ctx context.Context, prefix string) ([]string, error)
 
 	AddNode(ctx context.Context, cluster string, spec NodeSpec) error
 	StartNode(ctx context.Context, name string) error
@@ -107,9 +115,9 @@ type Clusters interface {
 
 type k3dClusters struct {
 	rt runtimes.Runtime
-	// nodeOps serializes adding and removing nodes: k3d starts a shared
-	// "tools" container per cluster for each, and concurrent calls race on
-	// it.
+	// nodeOps serializes adding and removing nodes and gathering the
+	// environment: k3d starts a shared "tools" container per cluster for
+	// each, and concurrent calls race on it.
 	nodeOps sync.Mutex
 }
 
@@ -130,10 +138,11 @@ func (k *k3dClusters) Get(ctx context.Context, name string) (*ClusterInfo, error
 		}
 		return nil, err
 	}
-	info := &ClusterInfo{Name: name}
+	info := &ClusterInfo{Name: name, Incomplete: true}
 	for _, n := range cl.Nodes {
 		if n.Role == k3d.ServerRole {
 			info.Running = n.State.Running
+			info.Incomplete = false
 		}
 	}
 	if !info.Running {
@@ -152,7 +161,7 @@ func (k *k3dClusters) Get(ctx context.Context, name string) (*ClusterInfo, error
 
 func (k *k3dClusters) Create(ctx context.Context, spec ClusterSpec) error {
 	// k3d only writes the port into the kubeconfig when it is given one.
-	apiPort, err := freePort()
+	apiPort, err := FreePort()
 	if err != nil {
 		return err
 	}
@@ -206,7 +215,22 @@ func (k *k3dClusters) Start(ctx context.Context, name string) error {
 	if err != nil {
 		return err
 	}
-	return k3dclient.ClusterStart(ctx, k.rt, cl, k3d.ClusterStartOpts{WaitForServer: true, Timeout: 3 * time.Minute})
+	// The k3d DNS fix rewrites resolv.conf to point at the host gateway on
+	// every start, so a node started without the environment info fails
+	// with "Host Gateway IP is missing". The k3d CLI gathers it the same way.
+	env, err := k.environment(ctx, cl)
+	if err != nil {
+		return fmt.Errorf("start %s: %w", name, err)
+	}
+	return k3dclient.ClusterStart(ctx, k.rt, cl, k3d.ClusterStartOpts{WaitForServer: true, Timeout: 3 * time.Minute, EnvironmentInfo: env})
+}
+
+// environment gathers what k3d's start fixes need. It runs the cluster's
+// shared tools container, so it is serialized with node operations.
+func (k *k3dClusters) environment(ctx context.Context, cl *k3d.Cluster) (*k3d.EnvironmentInfo, error) {
+	k.nodeOps.Lock()
+	defer k.nodeOps.Unlock()
+	return k3dclient.GatherEnvironmentInfo(ctx, k.rt, cl)
 }
 
 func (k *k3dClusters) Delete(ctx context.Context, name string) error {
@@ -235,6 +259,29 @@ func (k *k3dClusters) List(ctx context.Context, labels map[string]string) ([]str
 			names = append(names, c)
 		}
 	}
+	return names, nil
+}
+
+func (k *k3dClusters) Leftovers(ctx context.Context, prefix string) ([]string, error) {
+	nodes, err := k.rt.GetNodesByLabel(ctx, map[string]string{"app": "k3d"})
+	if err != nil {
+		return nil, err
+	}
+	hasServer := map[string]bool{}
+	for _, n := range nodes {
+		c := n.RuntimeLabels[k3d.LabelClusterName]
+		if !strings.HasPrefix(c, prefix) {
+			continue
+		}
+		hasServer[c] = hasServer[c] || n.Role == k3d.ServerRole
+	}
+	var names []string
+	for c, server := range hasServer {
+		if !server {
+			names = append(names, c)
+		}
+	}
+	sort.Strings(names)
 	return names, nil
 }
 
@@ -298,7 +345,17 @@ func (k *k3dClusters) StartNode(ctx context.Context, name string) error {
 	if err != nil {
 		return err
 	}
-	return k3dclient.NodeStart(ctx, k.rt, n, &k3d.NodeStartOpts{Wait: true, Timeout: 3 * time.Minute, NodeHooks: n.HookActions})
+	opts := &k3d.NodeStartOpts{Wait: true, Timeout: 3 * time.Minute, NodeHooks: n.HookActions}
+	if cluster := n.RuntimeLabels[k3d.LabelClusterName]; cluster != "" {
+		cl, err := k3dclient.ClusterGet(ctx, k.rt, &k3d.Cluster{Name: cluster})
+		if err != nil {
+			return err
+		}
+		if opts.EnvironmentInfo, err = k.environment(ctx, cl); err != nil {
+			return fmt.Errorf("start node %s: %w", name, err)
+		}
+	}
+	return k3dclient.NodeStart(ctx, k.rt, n, opts)
 }
 
 func (k *k3dClusters) DeleteNode(ctx context.Context, name string) error {
@@ -348,7 +405,10 @@ func (k *k3dClusters) Kube(ctx context.Context, cluster string) (kubernetes.Inte
 	return kubernetes.NewForConfig(rc)
 }
 
-func freePort() (int, error) {
+// FreePort is a TCP port free on the Mac's loopback right now. Publish a
+// port picked this way, not 0, when it must survive a container restart:
+// Docker picks a new random port on every start.
+func FreePort() (int, error) {
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		return 0, err

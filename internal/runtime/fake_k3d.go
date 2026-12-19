@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"sort"
+	"strings"
 	"sync"
 
 	corev1 "k8s.io/api/core/v1"
@@ -24,10 +25,11 @@ type FakeClusters struct {
 }
 
 type FakeCluster struct {
-	Spec    ClusterSpec
-	Running bool
-	Nodes   map[string]*FakeNode
-	Kube    *fake.Clientset // supports server-side apply
+	Spec       ClusterSpec
+	Running    bool
+	Incomplete bool // as an interrupted create leaves it
+	Nodes      map[string]*FakeNode
+	Kube       *fake.Clientset // supports server-side apply
 }
 
 type FakeNode struct {
@@ -49,7 +51,7 @@ func (f *FakeClusters) Get(ctx context.Context, name string) (*ClusterInfo, erro
 	if !ok {
 		return nil, nil
 	}
-	info := &ClusterInfo{Name: name, Running: c.Running}
+	info := &ClusterInfo{Name: name, Running: c.Running && !c.Incomplete, Incomplete: c.Incomplete}
 	if c.Running {
 		info.Endpoint = "https://127.0.0.1:6443"
 		info.CAData = []byte("-----BEGIN CERTIFICATE-----\nfake\n-----END CERTIFICATE-----\n")
@@ -93,6 +95,19 @@ func (f *FakeClusters) Delete(ctx context.Context, name string) error {
 	}
 	delete(f.Clusters, name)
 	return nil
+}
+
+func (f *FakeClusters) Leftovers(ctx context.Context, prefix string) ([]string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var names []string
+	for name, c := range f.Clusters {
+		if c.Incomplete && strings.HasPrefix(name, prefix) {
+			names = append(names, name)
+		}
+	}
+	sort.Strings(names)
+	return names, nil
 }
 
 func (f *FakeClusters) List(ctx context.Context, labels map[string]string) ([]string, error) {

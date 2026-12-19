@@ -4,6 +4,7 @@ import (
 	"context"
 	"testing"
 
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/jlvoiseux/cotton_cloud/internal/model"
@@ -114,5 +115,27 @@ func TestNodegroupFinalizeWithoutCluster(t *testing.T) {
 	r.Clusters = fc
 	if err := r.Finalize(context.Background(), get(t, st, "dev/game")); err != nil {
 		t.Errorf("finalize with the cluster gone: %v", err)
+	}
+}
+
+func TestNodegroupForgetsVanishedNode(t *testing.T) {
+	st, fc, r := nodegroupFixture(t, model.EKSNodegroupSpec{Name: "game", MinSize: 1, MaxSize: 1, DesiredSize: 1})
+	r.Clusters = fc
+	ctx := context.Background()
+	fc.Create(ctx, runtime.ClusterSpec{Name: "t-dev"})
+	st.UpdateStatus(model.KindEKSCluster, "dev", store.StatusUpdate{Phase: store.PhaseActive})
+	// The container is gone but k3s remembers the node and its password.
+	kube := fc.Cluster("t-dev").Kube
+	kube.CoreV1().Nodes().Create(ctx, &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "t-dev-game-0"}}, metav1.CreateOptions{})
+	kube.CoreV1().Secrets("kube-system").Create(ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "t-dev-game-0.node-password.k3s", Namespace: "kube-system"}}, metav1.CreateOptions{})
+
+	if _, err := r.Reconcile(ctx, get(t, st, "dev/game")); err != nil {
+		t.Fatal(err)
+	}
+	if fc.Cluster("t-dev").Nodes["t-dev-game-0"] == nil {
+		t.Fatal("node not recreated")
+	}
+	if _, err := kube.CoreV1().Secrets("kube-system").Get(ctx, "t-dev-game-0.node-password.k3s", metav1.GetOptions{}); err == nil {
+		t.Error("stale node password kept: the new agent would be refused")
 	}
 }

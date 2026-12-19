@@ -59,6 +59,17 @@ func TestDatabaseContainer(t *testing.T) {
 	if got := c.Spec.Cmd; got[len(got)-2] != "--requirepass" || got[len(got)-1] != "secret" {
 		t.Errorf("cmd = %v", got)
 	}
+	// The port on the Mac is published explicitly, and kept on later passes,
+	// so a restarted container keeps it.
+	if c.Spec.Ports[0].HostPort != status.HostPort {
+		t.Errorf("published %d, status %d", c.Spec.Ports[0].HostPort, status.HostPort)
+	}
+	st.UpdateStatus(o.Kind, o.ID, store.StatusUpdate{Phase: store.PhaseActive, Status: status})
+	o, _ = st.Get(o.Kind, o.ID)
+	created := c.Created
+	if out, err = r.Reconcile(ctx, o); err != nil || out.Status.(model.DBStatus).HostPort != status.HostPort || docker.Containers["t-cache-cache"].Created != created {
+		t.Errorf("second pass: %+v, %v, recreated: %v", out, err, docker.Containers["t-cache-cache"].Created != created)
+	}
 
 	if err := r.Finalize(ctx, o); err != nil {
 		t.Fatal(err)

@@ -66,6 +66,15 @@ func TestClusterCreatedOnVPCNetwork(t *testing.T) {
 		t.Errorf("running %v, created %d times", fc.Cluster("t-dev").Running, fc.Creates["t-dev"])
 	}
 
+	// What an interrupted create leaves (helpers, no server) is replaced.
+	fc.Cluster("t-dev").Incomplete = true
+	if _, err := r.Reconcile(context.Background(), o); err != nil {
+		t.Fatal(err)
+	}
+	if c := fc.Cluster("t-dev"); c.Incomplete || !c.Running || fc.Creates["t-dev"] != 2 {
+		t.Errorf("incomplete %v, running %v, created %d times", c.Incomplete, c.Running, fc.Creates["t-dev"])
+	}
+
 	if err := r.Finalize(context.Background(), o); err != nil || fc.Cluster("t-dev") != nil {
 		t.Errorf("finalize: %v", err)
 	}

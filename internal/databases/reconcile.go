@@ -46,6 +46,16 @@ func (r *Reconciler) Reconcile(ctx context.Context, o *store.Object) (reconcile.
 	}
 	name := model.DBContainerName(r.Instance, d.Service, o.ID)
 	address := model.DBAddress(o.ID, d.Service)
+	// The port on the Mac is picked once and kept: connection strings
+	// survive container and Docker restarts.
+	var prev model.DBStatus
+	o.DecodeStatus(&prev)
+	hostPort := prev.HostPort
+	if hostPort == 0 {
+		if hostPort, err = runtime.FreePort(); err != nil {
+			return reconcile.Outcome{}, err
+		}
+	}
 	c, err := r.Docker.EnsureContainer(ctx, runtime.ContainerSpec{
 		Name:    name,
 		Image:   d.Engine.Image,
@@ -54,7 +64,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, o *store.Object) (reconcile.
 		Labels:  runtime.ManagedLabels(r.Instance, o.Kind, o.ID),
 		Network: model.VPCNetworkName(r.Instance, d.VPCID),
 		Aliases: []string{address},
-		Ports:   []runtime.Port{{ContainerPort: d.Engine.Port}},
+		Ports:   []runtime.Port{{HostPort: hostPort, ContainerPort: d.Engine.Port}},
 		Mounts:  []string{volume(name) + ":" + d.Engine.DataPath},
 	})
 	if err != nil {

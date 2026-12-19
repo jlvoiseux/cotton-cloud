@@ -19,6 +19,7 @@ import (
 	"github.com/docker/docker/api/types/filters"
 	"github.com/docker/docker/api/types/image"
 	"github.com/docker/docker/api/types/network"
+	"github.com/docker/docker/api/types/volume"
 	"github.com/docker/docker/client"
 	"github.com/docker/docker/pkg/stdcopy"
 	"github.com/docker/go-connections/nat"
@@ -95,6 +96,9 @@ type Docker interface {
 	Connect(ctx context.Context, network, container string, aliases []string) error
 	Disconnect(ctx context.Context, network, container string) error
 	RemoveVolume(ctx context.Context, name string) error
+	// ListVolumes lists the volumes whose names start with prefix. Volumes
+	// created by mounting carry no labels, so they are found by name.
+	ListVolumes(ctx context.Context, prefix string) ([]string, error)
 	// ListManaged lists the containers carrying all the given labels.
 	ListManaged(ctx context.Context, labels map[string]string) ([]string, error)
 	// ListNetworks lists the networks carrying all the given labels.
@@ -311,6 +315,22 @@ func (d *dockerClient) RemoveVolume(ctx context.Context, name string) error {
 		return nil
 	}
 	return err
+}
+
+func (d *dockerClient) ListVolumes(ctx context.Context, prefix string) ([]string, error) {
+	resp, err := d.c.VolumeList(ctx, volume.ListOptions{Filters: filters.NewArgs(filters.Arg("name", prefix))})
+	if err != nil {
+		return nil, err
+	}
+	var names []string
+	for _, v := range resp.Volumes {
+		// The name filter matches substrings.
+		if strings.HasPrefix(v.Name, prefix) {
+			names = append(names, v.Name)
+		}
+	}
+	sort.Strings(names)
+	return names, nil
 }
 
 func (d *dockerClient) ListManaged(ctx context.Context, labels map[string]string) ([]string, error) {

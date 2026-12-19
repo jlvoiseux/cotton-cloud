@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"fmt"
+	"log/slog"
 	"net"
 	"strings"
 
@@ -48,6 +49,15 @@ func (r *ClusterReconciler) Reconcile(ctx context.Context, o *store.Object) (rec
 	info, err := r.Clusters.Get(ctx, name)
 	if err != nil {
 		return reconcile.Outcome{}, err
+	}
+	if info != nil && info.Incomplete {
+		// An interrupted create (Cotton Cloud killed, Docker restarted):
+		// start over.
+		slog.Warn("removing incomplete k3d cluster", "cluster", name)
+		if err := r.Clusters.Delete(ctx, name); err != nil {
+			return reconcile.Outcome{}, fmt.Errorf("remove incomplete cluster %s: %w", name, err)
+		}
+		info = nil
 	}
 	if info == nil {
 		var registries string

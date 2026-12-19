@@ -25,6 +25,11 @@ func Reset(ctx context.Context, cfg Config, purge bool) error {
 	if err != nil {
 		return err
 	}
+	leftovers, err := clusters.Leftovers(ctx, cfg.Instance+"-")
+	if err != nil {
+		return err
+	}
+	clusterNames = append(clusterNames, leftovers...)
 	for _, c := range clusterNames {
 		if err := clusters.Delete(ctx, c); err != nil {
 			return fmt.Errorf("delete cluster %s: %w", c, err)
@@ -42,15 +47,15 @@ func Reset(ctx context.Context, cfg Config, purge bool) error {
 	if !purge {
 		return nil
 	}
-	set := regionalServices(cfg)
-	for name, svc := range observabilityStack(cfg).Services("") {
-		set.Services[name] = svc
+	// Every volume is named after the instance: regional services' and
+	// databases'.
+	volumes, err := docker.ListVolumes(ctx, cfg.Instance+"-")
+	if err != nil {
+		return err
 	}
-	for _, svc := range set.Services {
-		for _, v := range svc.Volumes {
-			if err := docker.RemoveVolume(ctx, v); err != nil {
-				return fmt.Errorf("remove volume %s: %w", v, err)
-			}
+	for _, v := range volumes {
+		if err := docker.RemoveVolume(ctx, v); err != nil {
+			return fmt.Errorf("remove volume %s: %w", v, err)
 		}
 	}
 	networks, err := docker.ListNetworks(ctx, map[string]string{runtime.LabelInstance: cfg.Instance})
