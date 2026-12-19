@@ -14,9 +14,7 @@ into k3d clusters, Docker networks and containers, and keeps them converged.
 | CloudWatch | Prometheus, Loki, Alertmanager and Grafana, and the `amazon-cloudwatch-observability` add-on (Grafana Alloy) |
 | IAM, STS | records; nothing is enforced |
 
-Anything else returns `CottonCloudNotImplemented`. See [docs/decisions.md](docs/decisions.md)
-for what is modelled and how, and [docs/spikes.md](docs/spikes.md) for what was checked
-before building it.
+Anything else returns `CottonCloudNotImplemented`.
 
 ## Run it
 

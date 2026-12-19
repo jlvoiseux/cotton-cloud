@@ -7,7 +7,7 @@ import (
 	"github.com/jlvoiseux/cotton_cloud/internal/regional"
 )
 
-// Images are pinned; every one was checked on arm64 (docs/spikes.md).
+// Images are pinned; every one was checked on arm64.
 const (
 	imageSeaweedFS = "chrislusf/seaweedfs:4.03"
 	imageRegistry  = "registry:2.8.3"

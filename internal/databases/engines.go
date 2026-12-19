@@ -24,7 +24,7 @@ type Engine struct {
 	ReadyOutput string
 }
 
-// Images are pinned to major versions (checked on arm64, docs/spikes.md).
+// Images are pinned to major versions, checked on arm64.
 var postgresMajors = map[string]bool{"14": true, "15": true, "16": true, "17": true}
 
 // DefaultPostgresVersion is reported when CreateDBInstance names none.
