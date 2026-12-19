@@ -82,8 +82,8 @@ type Container struct {
 	// Aliases are the container's DNS names on each network, as given
 	// (Docker's own names, such as the short ID, left out).
 	Aliases map[string][]string
-	Ports    map[string]int    // "5432/tcp" -> host port
-	Labels   map[string]string
+	Ports   map[string]int // "5432/tcp" -> host port
+	Labels  map[string]string
 }
 
 // HostPort returns the host port published for a container port.
