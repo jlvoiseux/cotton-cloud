@@ -80,3 +80,13 @@ func TestK3dKubeCache(t *testing.T) {
 		t.Error("Delete kept the cluster's client")
 	}
 }
+
+func TestParseGetent(t *testing.T) {
+	out := "0.250.250.254   STREAM host.docker.internal\n0.250.250.254   DGRAM  \n0.250.250.254   RAW    \n"
+	if ip, err := parseGetent(out); err != nil || ip.String() != "0.250.250.254" {
+		t.Fatalf("parseGetent = %v, %v", ip, err)
+	}
+	if _, err := parseGetent("getent: host not found\n"); err == nil {
+		t.Fatal("no address must be an error")
+	}
+}

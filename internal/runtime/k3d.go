@@ -7,6 +7,7 @@ import (
 	"io"
 	"log/slog"
 	"net"
+	"net/netip"
 	"sort"
 	"strconv"
 	"strings"
@@ -23,6 +24,7 @@ import (
 	conf "github.com/k3d-io/k3d/v5/pkg/config/v1alpha5"
 	k3dlog "github.com/k3d-io/k3d/v5/pkg/logger"
 	"github.com/k3d-io/k3d/v5/pkg/runtimes"
+	"github.com/k3d-io/k3d/v5/pkg/runtimes/docker"
 	k3d "github.com/k3d-io/k3d/v5/pkg/types"
 	"github.com/sirupsen/logrus"
 	"k8s.io/client-go/kubernetes"
@@ -141,6 +143,7 @@ type k3dClusters struct {
 	// environment: k3d starts a shared "tools" container per cluster for
 	// each, and concurrent calls race on it.
 	nodeOps sync.Mutex
+	hostIP  netip.Addr // host.docker.internal, once resolved (guarded by nodeOps)
 
 	kubeMu sync.Mutex
 	kubes  map[string]cachedKube // by cluster
@@ -268,7 +271,26 @@ func (k *k3dClusters) Create(ctx context.Context, spec ClusterSpec) error {
 		return fmt.Errorf("k3d config: %w", err)
 	}
 	slog.Info("creating k3d cluster", "cluster", spec.Name, "image", spec.Image, "network", spec.Network)
-	if err := k3dclient.ClusterRun(ctx, k.rt, cc); err != nil {
+	// k3d's ClusterRun, with the environment gathered by k.environment so
+	// that host.k3d.internal reaches the Mac on every Docker engine.
+	if err := k3dclient.ClusterPrep(ctx, k.rt, cc); err != nil {
+		return fmt.Errorf("create cluster %s: %w", spec.Name, err)
+	}
+	if err := k3dclient.ClusterCreate(ctx, k.rt, &cc.Cluster, &cc.ClusterCreateOpts); err != nil {
+		return fmt.Errorf("create cluster %s: %w", spec.Name, err)
+	}
+	env, err := k.environment(ctx, &cc.Cluster)
+	if err != nil {
+		return fmt.Errorf("create cluster %s: %w", spec.Name, err)
+	}
+	if err := k3dclient.ClusterStart(ctx, k.rt, &cc.Cluster, k3d.ClusterStartOpts{
+		WaitForServer:   cc.ClusterCreateOpts.WaitForServer,
+		Timeout:         cc.ClusterCreateOpts.Timeout,
+		NodeHooks:       cc.ClusterCreateOpts.NodeHooks,
+		EnvironmentInfo: env,
+		Intent:          k3d.IntentClusterCreate,
+		HostAliases:     cc.ClusterCreateOpts.HostAliases,
+	}); err != nil {
 		return fmt.Errorf("create cluster %s: %w", spec.Name, err)
 	}
 	return nil
@@ -294,7 +316,62 @@ func (k *k3dClusters) Start(ctx context.Context, name string) error {
 func (k *k3dClusters) environment(ctx context.Context, cl *k3d.Cluster) (*k3d.EnvironmentInfo, error) {
 	k.nodeOps.Lock()
 	defer k.nodeOps.Unlock()
-	return k3dclient.GatherEnvironmentInfo(ctx, k.rt, cl)
+	return k.environmentLocked(ctx, cl)
+}
+
+// environmentLocked is environment with nodeOps held. k3d gives nodes the
+// host address behind host.docker.internal on Docker Desktop only; on other
+// engines (OrbStack) it uses the network gateway, which does not reach
+// services listening on the Mac's loopback, where Cotton Cloud's API,
+// webhooks, DNS and autoscaler endpoints are. host.docker.internal does on
+// every engine that defines it, so it is used whenever it resolves.
+func (k *k3dClusters) environmentLocked(ctx context.Context, cl *k3d.Cluster) (*k3d.EnvironmentInfo, error) {
+	env, err := k3dclient.GatherEnvironmentInfo(ctx, k.rt, cl)
+	if err != nil || docker.IsDockerDesktop(env.RuntimeInfo.OS) || cl.Network.Name == "host" {
+		return env, err
+	}
+	if !k.hostIP.IsValid() {
+		ip, err := k.resolveHost(ctx, cl, "host.docker.internal")
+		if err != nil {
+			slog.Warn("host.docker.internal does not resolve in containers: clusters reach the Mac through the network gateway", "error", err)
+			return env, nil
+		}
+		k.hostIP = ip
+	}
+	env.HostGateway = k.hostIP
+	return env, nil
+}
+
+// resolveHost looks a name up from inside the cluster's tools container.
+func (k *k3dClusters) resolveHost(ctx context.Context, cl *k3d.Cluster, name string) (netip.Addr, error) {
+	tools, err := k3dclient.EnsureToolsNode(ctx, k.rt, cl)
+	if err != nil {
+		return netip.Addr{}, err
+	}
+	defer func() {
+		if err := k3dclient.NodeDelete(ctx, k.rt, tools, k3d.NodeDeleteOpts{SkipLBUpdate: true}); err != nil {
+			slog.Warn("removing the k3d tools container", "node", tools.Name, "error", err)
+		}
+	}()
+	logs, err := k.rt.ExecInNodeGetLogs(ctx, tools, []string{"sh", "-c", fmt.Sprintf(k3dclient.ResolveHostCmdGetEnt.Cmd, name)})
+	if logs == nil {
+		if err == nil {
+			err = errors.New("no output")
+		}
+		return netip.Addr{}, fmt.Errorf("resolve %s: %w", name, err)
+	}
+	out, _ := io.ReadAll(logs)
+	return parseGetent(string(out))
+}
+
+// parseGetent returns the first IPv4 address of getent ahostsv4's output.
+func parseGetent(out string) (netip.Addr, error) {
+	for _, line := range strings.Split(out, "\n") {
+		if m := k3dclient.ResolveHostCmdGetEnt.LogMatcher.FindStringSubmatch(line); m != nil {
+			return netip.ParseAddr(m[1])
+		}
+	}
+	return netip.Addr{}, fmt.Errorf("no address in %q", strings.TrimSpace(out))
 }
 
 func (k *k3dClusters) Stop(ctx context.Context, name string) error {
@@ -412,8 +489,12 @@ func (k *k3dClusters) AddNode(ctx context.Context, cluster string, spec NodeSpec
 	}
 	k.nodeOps.Lock()
 	defer k.nodeOps.Unlock()
+	env, err := k.environmentLocked(ctx, cl)
+	if err != nil {
+		return fmt.Errorf("add node %s: %w", spec.Name, err)
+	}
 	slog.Info("adding node", "cluster", cluster, "node", spec.Name, "memory", spec.Memory, "cpus", spec.CPUs, "image", spec.Image)
-	if err := k3dclient.NodeAddToCluster(ctx, k.rt, node, cl, k3d.NodeCreateOpts{Wait: true, Timeout: 3 * time.Minute}); err != nil {
+	if err := k3dclient.NodeAddToCluster(ctx, k.rt, node, cl, k3d.NodeCreateOpts{Wait: true, Timeout: 3 * time.Minute, EnvironmentInfo: env}); err != nil {
 		return err
 	}
 	return k.setCPUs(ctx, spec.Name, spec.CPUs)
