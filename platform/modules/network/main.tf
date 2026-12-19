@@ -17,7 +17,7 @@ terraform {
 }
 
 variable "name" {
-  description = "Environment name, used in resource names and tags."
+  description = "Environment name, used in resource names and tags, and the EKS cluster the subnets are tagged for."
   type        = string
 }
 
@@ -30,11 +30,6 @@ variable "az_count" {
   description = "Number of availability zones to spread subnets over."
   type        = number
   default     = 2
-}
-
-variable "cluster_name" {
-  description = "EKS cluster that will use these subnets (for discovery tags)."
-  type        = string
 }
 
 variable "nat_gateway" {
@@ -69,9 +64,9 @@ resource "aws_subnet" "private" {
   cidr_block        = cidrsubnet(var.cidr, 4, each.value)
 
   tags = {
-    Name                                        = "${var.name}-private-${each.key}"
-    "kubernetes.io/role/internal-elb"           = "1"
-    "kubernetes.io/cluster/${var.cluster_name}" = "shared"
+    Name                                = "${var.name}-private-${each.key}"
+    "kubernetes.io/role/internal-elb"   = "1"
+    "kubernetes.io/cluster/${var.name}" = "shared"
   }
 }
 
@@ -84,9 +79,9 @@ resource "aws_subnet" "public" {
   map_public_ip_on_launch = true
 
   tags = {
-    Name                                        = "${var.name}-public-${each.key}"
-    "kubernetes.io/role/elb"                    = "1"
-    "kubernetes.io/cluster/${var.cluster_name}" = "shared"
+    Name                                = "${var.name}-public-${each.key}"
+    "kubernetes.io/role/elb"            = "1"
+    "kubernetes.io/cluster/${var.name}" = "shared"
   }
 }
 
@@ -196,14 +191,6 @@ output "vpc_id" {
 
 output "private_subnet_ids" {
   value = [for az in local.azs : aws_subnet.private[az].id]
-}
-
-output "public_subnet_ids" {
-  value = [for az in local.azs : aws_subnet.public[az].id]
-}
-
-output "internal_security_group_id" {
-  value = aws_security_group.internal.id
 }
 
 output "cidr" {

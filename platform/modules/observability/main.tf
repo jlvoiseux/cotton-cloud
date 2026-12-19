@@ -34,7 +34,3 @@ resource "aws_eks_addon" "observability" {
   resolve_conflicts_on_create = "OVERWRITE"
   resolve_conflicts_on_update = "OVERWRITE"
 }
-
-output "addon_arn" {
-  value = aws_eks_addon.observability.arn
-}

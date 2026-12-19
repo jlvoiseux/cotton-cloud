@@ -33,7 +33,3 @@ resource "aws_eks_addon" "this" {
   resolve_conflicts_on_create = "OVERWRITE"
   resolve_conflicts_on_update = "OVERWRITE"
 }
-
-output "addons" {
-  value = { for name, a in aws_eks_addon.this : name => a.arn }
-}

@@ -116,7 +116,3 @@ resource "helm_release" "store" {
 
   depends_on = [helm_release.operator]
 }
-
-output "cluster_secret_store" {
-  value = "parameter-store"
-}

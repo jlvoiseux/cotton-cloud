@@ -14,10 +14,9 @@ provider "aws" {
 }
 
 module "network" {
-  source       = "../../../../platform/modules/network"
-  name         = "e2e"
-  cidr         = "10.30.0.0/16"
-  cluster_name = "e2e"
+  source = "../../../../platform/modules/network"
+  name   = "e2e"
+  cidr   = "10.30.0.0/16"
 }
 
 module "eks" {

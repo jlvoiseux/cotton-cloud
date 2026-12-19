@@ -69,7 +69,3 @@ resource "helm_release" "traefik" {
     }
   })]
 }
-
-output "ingress_class" {
-  value = "traefik"
-}
