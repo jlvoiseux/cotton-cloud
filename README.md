@@ -1,7 +1,7 @@
 # Cotton Cloud
 
 A local emulator of the AWS APIs an EKS platform needs, on one Mac. OpenTofu, the AWS
-CLI and the SDKs talk to Cotton Cloud's AWS API; Cotton Cloud turns what they ask for
+CLI and the SDKs talk to Cotton Cloud's AWS-compatible API; Cotton Cloud turns what they ask for
 into k3d clusters, Docker networks and containers, and keeps them converged.
 
 | AWS | On Cotton Cloud |
@@ -28,14 +28,14 @@ Needs Docker Desktop (or another Docker), Go 1.26 and OpenTofu 1.10 or later.
 
 ```sh
 go build -o cotton ./cmd/cotton
-./cotton serve                 # AWS API on 127.0.0.1:4566, console on :4570
+./cotton serve                 # AWS-compatible API on 127.0.0.1:4566, console on :4570
 eval "$(./cotton env)"         # point tofu, the AWS CLI and the SDKs at it
 ./cotton endpoints             # where everything is, from the Mac and from VPCs
 ```
 
 | Port | What |
 |---|---|
-| 4566 | AWS API |
+| 4566 | AWS-compatible API |
 | 4567 | S3 |
 | 4568 | ECR registry (`docker push 127.0.0.1:4568/<repo>:<tag>`) |
 | 4569 | Grafana |
@@ -43,8 +43,7 @@ eval "$(./cotton env)"         # point tofu, the AWS CLI and the SDKs at it
 | 4571 | Admission webhooks (TLS, for clusters) |
 | 4572 | DNS for the Route 53 zones (UDP and TCP): `cotton resolver \| sudo sh` |
 
-Everything listens on 127.0.0.1 only, with no authentication. Web pages cannot drive
-it: cross-site writes and foreign `Host` names are refused.
+Everything listens on 127.0.0.1 only, with no authentication: see [Security](#security).
 
 Every flag has a `COTTON_<FLAG>` environment variable (`COTTON_DATA_DIR`). State lives
 in `~/.cotton/state.db`; containers, clusters and volumes survive restarts of Cotton
@@ -78,6 +77,24 @@ environment's bring-up time and the CPU and memory each cluster and database cos
 It reads: infrastructure changes go through Tofu. Its only actions are stopping and
 starting environments and deleting orphaned storage; buckets can be browsed and
 objects downloaded. Resources tagged as managed by OpenTofu are badged.
+
+## Security
+
+Cotton Cloud is a development tool for one machine, and is safe only on these terms:
+
+- Every port it opens (the API, S3, the registry, the console, Grafana, DNS, admission
+  webhooks, the autoscaler's gRPC, the Kubernetes APIs and the ports node groups
+  publish) listens on 127.0.0.1, and `-listen` refuses anything else. Do not forward
+  or proxy them to a network: there is no authentication, any credentials are
+  accepted, and IAM is not enforced.
+- Web pages cannot drive it: the console and the API refuse cross-site writes and
+  foreign `Host` headers.
+- Database passwords, SSM parameters and Tofu state are stored in plain text in the
+  data directory and in Docker volumes. Use test credentials, never real secrets.
+- A shell where `cotton env` was not evaluated talks to real AWS with your real
+  credentials. Check `echo $AWS_ENDPOINT_URL` before applying.
+
+Report security problems in an issue.
 
 ## Tests
 

@@ -1,5 +1,5 @@
 // Command cotton is Cotton Cloud: a local AWS for EKS clusters and the managed
-// services around them, driven by OpenTofu through the AWS API.
+// services around them, driven by OpenTofu through its AWS-compatible API.
 package main
 
 import (
@@ -19,7 +19,7 @@ const version = "0.2.0-dev"
 const usage = `usage: cotton <command> [flags]
 
 commands:
-  serve       run the AWS API, the console and the reconcilers (default)
+  serve       run the AWS-compatible API, the console and the reconcilers (default)
   endpoints   list where the API and the services are, from the Mac and from VPCs
   env         print AWS_* exports for a shell: eval "$(cotton env)"
   stop ENV    stop an environment's clusters and databases, keeping their state

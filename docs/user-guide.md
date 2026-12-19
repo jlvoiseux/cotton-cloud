@@ -28,7 +28,7 @@ writing infrastructure for it, and looking after the machine it runs on. The
 
 Cotton Cloud is a development tool for one person on one machine. Everything listens on
 127.0.0.1 with no authentication, IAM policies are stored but not enforced, and passwords sit
-in plain text in its data directory and Docker volumes. See [SECURITY.md](../SECURITY.md).
+in plain text in its data directory and Docker volumes. See [Security](../README.md#security).
 
 ## Start Cotton Cloud
 
@@ -37,7 +37,7 @@ go build -o cotton ./cmd/cotton
 ./cotton serve
 ```
 
-`cotton serve` (also what plain `cotton` does) runs the AWS API, the console and every
+`cotton serve` (also what plain `cotton` does) runs the AWS-compatible API, the console and every
 reconciler in the foreground; stop it with Ctrl-C. On the first start it pulls the images it
 needs and starts the shared services (the S3 store, the registry, observability). Later starts
 are quick.
@@ -271,7 +271,7 @@ seed with `snapshot:<id>`).
   costs, and orphaned storage.
 - **Events**: the reconcile history of every resource, including errors.
 
-The console is read-mostly: infrastructure changes go through OpenTofu or the AWS API.
+The console is read-mostly: infrastructure changes go through OpenTofu or the API.
 Resources tagged as managed by OpenTofu are badged.
 
 ## Monitoring
@@ -292,7 +292,7 @@ Every flag of `cotton serve` can also be set with an environment variable: `-dat
 | Flag | Default | Meaning |
 |---|---|---|
 | `-instance` | `cotton` | name prefix of every Docker object; run a second instance under another name |
-| `-listen` | `127.0.0.1:4566` | AWS API address (loopback only) |
+| `-listen` | `127.0.0.1:4566` | API address (loopback only) |
 | `-data-dir` | `~/.cotton` | state directory |
 | `-region` | `us-east-1` | region the API answers as |
 | `-account-id` | `123456789012` | account ID the API answers as |

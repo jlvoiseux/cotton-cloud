@@ -87,7 +87,7 @@ func ParseFlags(name string, args []string) (Config, error) {
 	}
 	fs := flag.NewFlagSet(name, flag.ContinueOnError)
 	fs.StringVar(&c.Instance, "instance", env("INSTANCE", "cotton"), "name prefix of every Docker object")
-	fs.StringVar(&c.Listen, "listen", env("LISTEN", "127.0.0.1:4566"), "AWS API listen address")
+	fs.StringVar(&c.Listen, "listen", env("LISTEN", "127.0.0.1:4566"), "AWS-compatible API listen address (loopback only)")
 	fs.StringVar(&c.DataDir, "data-dir", env("DATA_DIR", filepath.Join(home, ".cotton")), "state directory")
 	fs.StringVar(&c.Region, "region", env("REGION", "us-east-1"), "AWS region")
 	fs.StringVar(&c.AccountID, "account-id", env("ACCOUNT_ID", "123456789012"), "AWS account ID")

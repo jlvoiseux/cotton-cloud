@@ -17,7 +17,7 @@ var Registry = prometheus.NewRegistry()
 var (
 	APIRequests = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "cotton_api_requests_total",
-		Help: "AWS API requests, by service, operation and HTTP status.",
+		Help: "API requests, by service, operation and HTTP status.",
 	}, []string{"service", "operation", "code"})
 
 	ReconcilePasses = prometheus.NewCounterVec(prometheus.CounterOpts{
