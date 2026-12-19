@@ -24,6 +24,24 @@ variable "subnet_ids" {
   type        = list(string)
 }
 
+variable "api_port" {
+  description = "Cotton Cloud: the Kubernetes API's fixed port on the Mac (cotton.cloud/api-port). Ignored by AWS."
+  type        = number
+  default     = null
+}
+
+variable "single_node" {
+  description = "Cotton Cloud: let the control plane run workloads, so the cluster needs no system node group (cotton.cloud/single-node). Ignored by AWS."
+  type        = bool
+  default     = false
+}
+
+variable "k3s_disable" {
+  description = "Cotton Cloud: more k3s components to turn off (metrics-server, network-policy). Ignored by AWS."
+  type        = list(string)
+  default     = []
+}
+
 variable "control_plane_log_types" {
   type    = list(string)
   default = ["api", "audit", "authenticator"]
@@ -66,6 +84,13 @@ resource "aws_eks_cluster" "this" {
   }
 
   enabled_cluster_log_types = var.control_plane_log_types
+
+  # Read by Cotton Cloud when the cluster is created.
+  tags = merge(
+    var.api_port == null ? {} : { "cotton.cloud/api-port" = tostring(var.api_port) },
+    var.single_node ? { "cotton.cloud/single-node" = "true" } : {},
+    length(var.k3s_disable) == 0 ? {} : { "cotton.cloud/k3s-disable" = join(",", var.k3s_disable) },
+  )
 
   # The role must be able to manage the cluster before it exists, and until
   # it is gone.

@@ -119,3 +119,14 @@ func TestLifecycleRules(t *testing.T) {
 		}
 	}
 }
+
+func TestDecodeChunked(t *testing.T) {
+	body := "a;chunk-signature=abc\r\n<Lifecycle\r\n5\r\n/>xyz\r\n0\r\nx-amz-checksum-crc32:AAAA\r\n\r\n"
+	got, err := decodeChunked([]byte(body))
+	if err != nil || string(got) != "<Lifecycle/>xyz" {
+		t.Errorf("decoded %q, %v", got, err)
+	}
+	if _, err := decodeChunked([]byte("zz\r\n")); err == nil {
+		t.Error("bad size accepted")
+	}
+}

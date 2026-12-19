@@ -62,6 +62,7 @@ module "eks" {
   name               = local.env
   kubernetes_version = "1.34"
   subnet_ids         = module.network.private_subnet_ids
+  api_port           = 6443
 }
 
 module "nodegroups" {
@@ -87,12 +88,20 @@ module "nodegroups" {
   }
 }
 
+module "addons" {
+  source       = "../../modules/addons"
+  cluster_name = module.eks.name
+  depends_on   = [module.nodegroups]
+}
+
 module "data" {
   source     = "../../modules/data-services"
   name       = local.env
   subnet_ids = module.network.private_subnet_ids
   postgres   = { db_name = "game" }
   cache      = {}
+  # Prod keeps a final snapshot; dev can be restored from it.
+  skip_final_snapshot = false
 }
 
 module "observability" {

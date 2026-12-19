@@ -3,8 +3,12 @@
 # private subnets.
 #
 # On Cotton Cloud each runs as a container on the VPC's network: pods reach
-# them at the endpoints below, the Mac through `cotton endpoints`. Security
-# groups are not modelled, so none are created here yet.
+# them at the endpoints below, the Mac through `cotton endpoints`.
+#
+# A database can start from a snapshot (snapshot_identifier: an ephemeral
+# dev restored from a prod snapshot) or, on Cotton Cloud, be seeded from a
+# dump on the Mac (seed: a SQL file for PostgreSQL, a mongodump archive
+# for DocumentDB), through the cotton.cloud/seed tag.
 
 terraform {
   required_providers {
@@ -36,6 +40,8 @@ variable "postgres" {
     username                = optional(string, "app")
     backup_retention_period = optional(number, 7)
     deletion_protection     = optional(bool, false)
+    snapshot_identifier     = optional(string)
+    seed                    = optional(string)
   })
   default = null
 }
@@ -52,16 +58,18 @@ variable "cache" {
 
 variable "docdb" {
   type = object({
-    engine_version = optional(string, "5.0.0")
-    instance_class = optional(string, "db.t4g.medium")
-    instances      = optional(number, 1)
-    username       = optional(string, "app")
+    engine_version      = optional(string, "5.0.0")
+    instance_class      = optional(string, "db.t4g.medium")
+    instances           = optional(number, 1)
+    username            = optional(string, "app")
+    snapshot_identifier = optional(string)
+    seed                = optional(string)
   })
   default = null
 }
 
 variable "skip_final_snapshot" {
-  description = "Delete databases without a final snapshot. Cotton Cloud has no snapshots, so it must be true there."
+  description = "Delete databases without a final snapshot (ephemeral environments)."
   type        = bool
   default     = true
 }
@@ -83,19 +91,27 @@ resource "aws_db_subnet_group" "this" {
 resource "aws_db_instance" "postgres" {
   count = var.postgres == null ? 0 : 1
 
-  identifier              = "${var.name}-postgres"
-  engine                  = "postgres"
-  engine_version          = var.postgres.engine_version
-  instance_class          = var.postgres.instance_class
-  allocated_storage       = var.postgres.allocated_storage
-  db_name                 = var.postgres.db_name
-  username                = var.postgres.username
-  password                = random_password.postgres[0].result
-  db_subnet_group_name    = aws_db_subnet_group.this[0].name
-  backup_retention_period = var.postgres.backup_retention_period
-  deletion_protection     = var.postgres.deletion_protection
-  storage_encrypted       = true
-  skip_final_snapshot     = var.skip_final_snapshot
+  identifier                = "${var.name}-postgres"
+  engine                    = "postgres"
+  engine_version            = var.postgres.engine_version
+  instance_class            = var.postgres.instance_class
+  allocated_storage         = var.postgres.allocated_storage
+  db_name                   = var.postgres.db_name
+  username                  = var.postgres.username
+  password                  = random_password.postgres[0].result
+  db_subnet_group_name      = aws_db_subnet_group.this[0].name
+  backup_retention_period   = var.postgres.backup_retention_period
+  deletion_protection       = var.postgres.deletion_protection
+  storage_encrypted         = true
+  skip_final_snapshot       = var.skip_final_snapshot
+  final_snapshot_identifier = var.skip_final_snapshot ? null : "${var.name}-postgres-final-${formatdate("YYYYMMDDhhmm", plantimestamp())}"
+  snapshot_identifier       = var.postgres.snapshot_identifier
+
+  tags = var.postgres.seed == null ? {} : { "cotton.cloud/seed" = var.postgres.seed }
+
+  lifecycle {
+    ignore_changes = [final_snapshot_identifier, snapshot_identifier]
+  }
 }
 
 # --- ElastiCache ---
@@ -138,14 +154,22 @@ resource "aws_docdb_subnet_group" "this" {
 resource "aws_docdb_cluster" "this" {
   count = var.docdb == null ? 0 : 1
 
-  cluster_identifier   = "${var.name}-docdb"
-  engine               = "docdb"
-  engine_version       = var.docdb.engine_version
-  master_username      = var.docdb.username
-  master_password      = random_password.docdb[0].result
-  db_subnet_group_name = aws_docdb_subnet_group.this[0].name
-  storage_encrypted    = true
-  skip_final_snapshot  = var.skip_final_snapshot
+  cluster_identifier        = "${var.name}-docdb"
+  engine                    = "docdb"
+  engine_version            = var.docdb.engine_version
+  master_username           = var.docdb.username
+  master_password           = random_password.docdb[0].result
+  db_subnet_group_name      = aws_docdb_subnet_group.this[0].name
+  storage_encrypted         = true
+  skip_final_snapshot       = var.skip_final_snapshot
+  final_snapshot_identifier = var.skip_final_snapshot ? null : "${var.name}-docdb-final-${formatdate("YYYYMMDDhhmm", plantimestamp())}"
+  snapshot_identifier       = var.docdb.snapshot_identifier
+
+  tags = var.docdb.seed == null ? {} : { "cotton.cloud/seed" = var.docdb.seed }
+
+  lifecycle {
+    ignore_changes = [final_snapshot_identifier, snapshot_identifier]
+  }
 }
 
 resource "aws_docdb_cluster_instance" "this" {

@@ -3,8 +3,8 @@
 #
 # On Cotton Cloud repository URLs are 127.0.0.1:<registry port>/<name>: push
 # there from the Mac, and use the same URL in pod specs (every cluster
-# pulls it through a mirror). Scanning and lifecycle policies are recorded,
-# not applied.
+# pulls it through a mirror). Lifecycle policies are applied and the
+# registry garbage-collected; scanning is recorded.
 
 terraform {
   required_providers {

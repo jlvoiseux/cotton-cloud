@@ -6,13 +6,16 @@ into k3d clusters, Docker networks and containers, and keeps them converged.
 
 | AWS | On Cotton Cloud |
 |---|---|
-| EKS clusters, managed node groups | k3d clusters (k3s), one agent per node; UDP port ranges published to the Mac for game servers |
-| VPC, subnets | a Docker network per VPC; subnets are records |
-| S3 | SeaweedFS, behind a thin proxy on the Mac |
-| ECR | an OCI registry, mirrored into every cluster |
-| RDS for PostgreSQL, ElastiCache, DocumentDB | one container each (Postgres, Valkey, MongoDB) on the VPC network |
-| CloudWatch | Prometheus, Loki, Alertmanager and Grafana, and the `amazon-cloudwatch-observability` add-on (Grafana Alloy) |
-| IAM, STS | records; nothing is enforced |
+| EKS clusters, managed node groups | k3d clusters (k3s), one agent per node, capped by instance type; UDP ranges and fixed ports published to the Mac; the cluster autoscaler scales tagged node groups |
+| EKS add-ons, pod identity | EBS CSI (gp3, gp3-retain, st1 on a Mac folder), pod identity agent and webhook, observability |
+| VPC, subnets, peering | a Docker network per VPC; an accepted peering attaches the requester's containers to the accepter's network; subnets, security groups, gateways and route tables are records |
+| Route 53 | hosted zones and records, answered by a DNS server on the Mac and forwarded to from every cluster's CoreDNS |
+| S3 | SeaweedFS, behind a thin proxy on the Mac that also applies lifecycle rules |
+| ECR | an OCI registry, mirrored into every cluster; lifecycle policies applied |
+| RDS for PostgreSQL, ElastiCache, DocumentDB | one capped container each (Postgres, Valkey, MongoDB) on the VPC network; snapshots as dumps |
+| SSM Parameter Store | parameters with history and labels, in the store |
+| CloudWatch | Prometheus, Loki, Alertmanager and Grafana, and the `amazon-cloudwatch-observability` add-on (Grafana Alloy, with an OTLP receiver) |
+| IAM, STS | records; nothing is enforced; pods get assumed-role credentials |
 
 Anything else returns `CottonCloudNotImplemented`.
 
@@ -34,6 +37,8 @@ eval "$(./cotton env)"         # point tofu, the AWS CLI and the SDKs at it
 | 4568 | ECR registry (`docker push 127.0.0.1:4568/<repo>:<tag>`) |
 | 4569 | Grafana |
 | 4570 | Console |
+| 4571 | Admission webhooks (TLS, for clusters) |
+| 4572 | DNS for the Route 53 zones (UDP and TCP): `cotton resolver \| sudo sh` |
 
 Everything listens on 127.0.0.1 only, with no authentication. Web pages cannot drive
 it: cross-site writes and foreign `Host` names are refused.
@@ -47,11 +52,17 @@ Cloud. `cotton reset` removes the instance's containers and clusters; `cotton re
 leave memory to engine builds; `cotton start dev` brings them back and `cotton envs`
 lists them. An environment is everything tagged `env = "dev"`.
 
+`cotton usage` shows the resource budget (VM, node and database memory, volumes,
+buckets, images) against its targets and the orphaned storage; `cotton budget volumes
+150Gi` moves a target. `cotton backup DIR` snapshots every database and copies the
+dumps and every bucket to the Mac; `cotton restore DIR` puts them back.
+
 ## The platform stack
 
 [`platform/`](platform) is the City of Stars infrastructure, written as it would be for
-AWS: modules (network, eks, nodegroups, data-services, ecr, observability, agones) and
-environments (`envs/shared`, `envs/dev`, `envs/prod`) with remote state in S3. See
+AWS: modules (network, eks, nodegroups, addons, data-services, ecr, buckets, ingress,
+external-secrets, observability, agones) and environments (`envs/shared`, `envs/tools`,
+an ephemeral `envs/dev`, `envs/prod`) with remote state in S3. See
 [platform/envs/README.md](platform/envs/README.md) to apply it.
 
 ## Console
@@ -77,9 +88,11 @@ environment.
 ## Known gaps
 
 - IAM is not enforced, and every EKS token maps to a cluster admin.
-- No load balancers, security groups, route tables or NAT; launch templates are refused.
-- Node group label, taint and version updates are not implemented; scaling is.
-- One container per database: no replicas, failover, snapshots or Aurora.
+- No load balancers; security groups, gateways and route tables are records that
+  filter and route nothing; launch templates are refused.
+- Peering is one-way (requester to accepter); every client sees every Route 53 zone.
+- Node group version updates are not implemented.
+- One container per database: no replicas, failover or Aurora.
 - The CloudWatch API itself (metrics, logs, alarms) is not served: dashboards and alerts
   are Grafana and Prometheus configuration.
 - The per-cluster Headlamp add-on is not implemented.

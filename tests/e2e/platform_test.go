@@ -23,7 +23,7 @@ import (
 const gameServerImage = "us-docker.pkg.dev/agones-images/examples/simple-game-server:0.39"
 
 // The City of Stars platform stack. The bootstrap,
-// the shared stack, dev and prod apply from platform/ with remote state on
+// the shared stack, tools, dev and prod apply from platform/ with remote state on
 // Cotton Cloud's S3; Agones runs a game server that answers over UDP from
 // the Mac; Cotton Cloud restarts without losing anything; destroying every
 // stack leaves nothing behind.
@@ -35,7 +35,7 @@ func TestPlatform(t *testing.T) {
 	h.tofu(boot, "init")
 	h.tofu(boot, "apply", "-auto-approve", "-var", "s3_use_path_style=true")
 
-	envs := []string{"shared", "dev", "prod"}
+	envs := []string{"shared", "tools", "dev", "prod"}
 	dirs := map[string]string{}
 	for _, env := range envs {
 		dirs[env] = h.copyStack("platform/envs/" + env)

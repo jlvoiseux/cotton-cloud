@@ -159,6 +159,9 @@ func serveSubResource(w http.ResponseWriter, r *http.Request, configs Configs, b
 		io.WriteString(w, body)
 	case http.MethodPut:
 		b, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+		if err == nil && chunked(r) {
+			b, err = decodeChunked(b)
+		}
 		if err != nil {
 			s3Error(w, http.StatusBadRequest, "IncompleteBody", err.Error(), "/"+bucket)
 			return
@@ -218,4 +221,36 @@ func validate(sub, root string, b []byte) error {
 func jsonObject(b []byte) bool {
 	b = bytes.TrimSpace(b)
 	return len(b) > 1 && b[0] == '{'
+}
+
+// chunked reports an aws-chunked body (SigV4 streaming, or a trailing
+// checksum), which carries the document in chunks.
+func chunked(r *http.Request) bool {
+	return strings.Contains(r.Header.Get("Content-Encoding"), "aws-chunked") ||
+		strings.HasPrefix(r.Header.Get("X-Amz-Content-Sha256"), "STREAMING-")
+}
+
+// decodeChunked joins aws-chunked chunks: "size-hex[;ext]\r\ndata\r\n"
+// up to a zero-size chunk, then trailers.
+func decodeChunked(b []byte) ([]byte, error) {
+	var out []byte
+	for {
+		line, rest, ok := bytes.Cut(b, []byte("\r\n"))
+		if !ok {
+			return nil, fmt.Errorf("malformed aws-chunked body")
+		}
+		sizeHex, _, _ := bytes.Cut(line, []byte(";"))
+		var size int
+		if _, err := fmt.Sscanf(string(bytes.TrimSpace(sizeHex)), "%x", &size); err != nil {
+			return nil, fmt.Errorf("malformed aws-chunked size %q", sizeHex)
+		}
+		if size == 0 {
+			return out, nil
+		}
+		if len(rest) < size {
+			return nil, fmt.Errorf("short aws-chunked body")
+		}
+		out = append(out, rest[:size]...)
+		b = bytes.TrimPrefix(rest[size:], []byte("\r\n"))
+	}
 }

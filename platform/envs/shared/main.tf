@@ -28,10 +28,33 @@ provider "aws" {
 }
 
 module "ecr" {
-  source       = "../../modules/ecr"
-  repositories = ["game-server", "game-backend"]
+  source = "../../modules/ecr"
+  repositories = [
+    "game-server",
+    "game-backend",
+    "horde-server",
+    "horde-agent",
+    "zen-server",
+    "build-tools",
+  ]
+}
+
+module "buckets" {
+  source = "../../modules/buckets"
+  buckets = {
+    # Nightly backups: Perforce checkpoints and journals, database dumps.
+    "cos-backups" = { expire_days = 30 }
+    # Horde's artifacts and logs.
+    "cos-horde-storage" = {}
+    # Build outputs handed between steps and to test gates.
+    "cos-build-artifacts" = { expire_days = 14 }
+  }
 }
 
 output "repository_urls" {
   value = module.ecr.repository_urls
+}
+
+output "bucket_arns" {
+  value = module.buckets.bucket_arns
 }

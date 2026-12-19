@@ -205,3 +205,12 @@ output "public_subnet_ids" {
 output "internal_security_group_id" {
   value = aws_security_group.internal.id
 }
+
+output "cidr" {
+  value = aws_vpc.this.cidr_block
+}
+
+output "private_route_table_ids" {
+  description = "One per zone: add routes to peered VPCs here."
+  value       = [for az in local.azs : aws_route_table.private[az].id]
+}

@@ -1,0 +1,4 @@
+apiVersion: v2
+name: agent-workspace
+description: The Linux build agent's workspace, a volume that outlives the agent's pods and nodes.
+version: 0.1.0
