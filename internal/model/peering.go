@@ -3,12 +3,12 @@ package model
 // KindVPCPeering is a VPC peering connection.
 //
 // Peering is one-way, as the platform uses it (tools reaches dev): once
-// accepted, the requester VPC's containers (cluster nodes, databases) are
-// attached to the accepter VPC's network, so its pods and services reach
-// the accepter's by address. The accepter's containers are not attached
-// to the requester's network; Docker networks cannot route, so a
-// connection the accepter opens towards a requester address only works
-// to the attached containers' addresses on its own network.
+// accepted, the requester VPC's cluster nodes are attached to the accepter
+// VPC's network, so the requester's pods reach the accepter's databases
+// and nodes by address. Nothing else of the requester is attached (its
+// databases stay out of the accepter's reach), and each attached node
+// drops connections opened from the accepter's network: the accepter
+// cannot open a connection into the requester.
 const KindVPCPeering = "vpc-peering-connection"
 
 type VPCPeeringSpec struct {
