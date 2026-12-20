@@ -38,19 +38,19 @@ func values(v ...string) []route53.Value {
 func setup(t *testing.T) *Responder {
 	st, _ := store.Open(":memory:")
 	t.Cleanup(func() { st.Close() })
-	for id, name := range map[string]string{"Z1": "cos.internal.", "Z2": "dev.cos.internal."} {
+	for id, name := range map[string]string{"Z1": "cottoncloud.internal.", "Z2": "dev.cottoncloud.internal."} {
 		if _, err := st.Create(route53.KindZone, id, "", route53.ZoneSpec{Name: name}, nil); err != nil {
 			t.Fatal(err)
 		}
 	}
-	record(t, st, "Z1", route53.RecordSet{Name: "cos.internal.", Type: "SOA", ResourceRecords: values("ns-1.cotton.internal. hostmaster.cotton.internal. 1 7200 900 1209600 86400")})
-	record(t, st, "Z1", route53.RecordSet{Name: "horde.cos.internal.", Type: "A", ResourceRecords: values("10.20.0.5", "10.20.0.6")})
-	record(t, st, "Z1", route53.RecordSet{Name: "www.cos.internal.", Type: "CNAME", ResourceRecords: values("horde.cos.internal.")})
-	record(t, st, "Z1", route53.RecordSet{Name: "ext.cos.internal.", Type: "CNAME", ResourceRecords: values("example.com.")})
-	record(t, st, "Z1", route53.RecordSet{Name: "*.games.cos.internal.", Type: "A", ResourceRecords: values("10.20.0.9")})
-	record(t, st, "Z1", route53.RecordSet{Name: "a.b.cos.internal.", Type: "TXT", ResourceRecords: values(`"hi there"`)})
-	record(t, st, "Z1", route53.RecordSet{Name: "lb.cos.internal.", Type: "A", AliasTarget: &route53.AliasTarget{DNSName: "horde.cos.internal."}})
-	record(t, st, "Z2", route53.RecordSet{Name: "api.dev.cos.internal.", Type: "A", ResourceRecords: values("10.10.0.7")})
+	record(t, st, "Z1", route53.RecordSet{Name: "cottoncloud.internal.", Type: "SOA", ResourceRecords: values("ns-1.cotton.internal. hostmaster.cotton.internal. 1 7200 900 1209600 86400")})
+	record(t, st, "Z1", route53.RecordSet{Name: "horde.cottoncloud.internal.", Type: "A", ResourceRecords: values("10.20.0.5", "10.20.0.6")})
+	record(t, st, "Z1", route53.RecordSet{Name: "www.cottoncloud.internal.", Type: "CNAME", ResourceRecords: values("horde.cottoncloud.internal.")})
+	record(t, st, "Z1", route53.RecordSet{Name: "ext.cottoncloud.internal.", Type: "CNAME", ResourceRecords: values("example.com.")})
+	record(t, st, "Z1", route53.RecordSet{Name: "*.games.cottoncloud.internal.", Type: "A", ResourceRecords: values("10.20.0.9")})
+	record(t, st, "Z1", route53.RecordSet{Name: "a.b.cottoncloud.internal.", Type: "TXT", ResourceRecords: values(`"hi there"`)})
+	record(t, st, "Z1", route53.RecordSet{Name: "lb.cottoncloud.internal.", Type: "A", AliasTarget: &route53.AliasTarget{DNSName: "horde.cottoncloud.internal."}})
+	record(t, st, "Z2", route53.RecordSet{Name: "api.dev.cottoncloud.internal.", Type: "A", ResourceRecords: values("10.10.0.7")})
 	return &Responder{Store: st, Addr: "127.0.0.1:0"}
 }
 
@@ -68,19 +68,19 @@ func TestAnswers(t *testing.T) {
 		rcode   int
 		answers int
 	}{
-		{"horde.cos.internal.", mdns.TypeA, mdns.RcodeSuccess, 2},
-		{"HORDE.cos.internal.", mdns.TypeA, mdns.RcodeSuccess, 2},
-		{"horde.cos.internal.", mdns.TypeAAAA, mdns.RcodeSuccess, 0}, // no data
-		{"www.cos.internal.", mdns.TypeA, mdns.RcodeSuccess, 3},      // CNAME + 2 A
-		{"ext.cos.internal.", mdns.TypeA, mdns.RcodeSuccess, 1},      // CNAME out of the zone
-		{"x.games.cos.internal.", mdns.TypeA, mdns.RcodeSuccess, 1},  // wildcard
-		{"b.cos.internal.", mdns.TypeA, mdns.RcodeSuccess, 0},        // empty non-terminal
-		{"missing.cos.internal.", mdns.TypeA, mdns.RcodeNameError, 0},
-		{"lb.cos.internal.", mdns.TypeA, mdns.RcodeSuccess, 2}, // alias
-		{"api.dev.cos.internal.", mdns.TypeA, mdns.RcodeSuccess, 1},
-		{"horde.dev.cos.internal.", mdns.TypeA, mdns.RcodeNameError, 0}, // the child zone is authoritative
+		{"horde.cottoncloud.internal.", mdns.TypeA, mdns.RcodeSuccess, 2},
+		{"HORDE.cottoncloud.internal.", mdns.TypeA, mdns.RcodeSuccess, 2},
+		{"horde.cottoncloud.internal.", mdns.TypeAAAA, mdns.RcodeSuccess, 0}, // no data
+		{"www.cottoncloud.internal.", mdns.TypeA, mdns.RcodeSuccess, 3},      // CNAME + 2 A
+		{"ext.cottoncloud.internal.", mdns.TypeA, mdns.RcodeSuccess, 1},      // CNAME out of the zone
+		{"x.games.cottoncloud.internal.", mdns.TypeA, mdns.RcodeSuccess, 1},  // wildcard
+		{"b.cottoncloud.internal.", mdns.TypeA, mdns.RcodeSuccess, 0},        // empty non-terminal
+		{"missing.cottoncloud.internal.", mdns.TypeA, mdns.RcodeNameError, 0},
+		{"lb.cottoncloud.internal.", mdns.TypeA, mdns.RcodeSuccess, 2}, // alias
+		{"api.dev.cottoncloud.internal.", mdns.TypeA, mdns.RcodeSuccess, 1},
+		{"horde.dev.cottoncloud.internal.", mdns.TypeA, mdns.RcodeNameError, 0}, // the child zone is authoritative
 		{"example.com.", mdns.TypeA, mdns.RcodeRefused, 0},
-		{"a.b.cos.internal.", mdns.TypeTXT, mdns.RcodeSuccess, 1},
+		{"a.b.cottoncloud.internal.", mdns.TypeTXT, mdns.RcodeSuccess, 1},
 	}
 	for _, c := range cases {
 		m := ask(r, c.name, c.qtype)
@@ -89,10 +89,10 @@ func TestAnswers(t *testing.T) {
 				mdns.RcodeToString[m.Rcode], len(m.Answer), m.Answer, mdns.RcodeToString[c.rcode], c.answers)
 		}
 	}
-	if m := ask(r, "x.games.cos.internal.", mdns.TypeA); m.Answer[0].Header().Name != "x.games.cos.internal." {
+	if m := ask(r, "x.games.cottoncloud.internal.", mdns.TypeA); m.Answer[0].Header().Name != "x.games.cottoncloud.internal." {
 		t.Errorf("wildcard owner = %s", m.Answer[0].Header().Name)
 	}
-	if m := ask(r, "missing.cos.internal.", mdns.TypeA); len(m.Ns) != 1 || m.Ns[0].Header().Rrtype != mdns.TypeSOA {
+	if m := ask(r, "missing.cottoncloud.internal.", mdns.TypeA); len(m.Ns) != 1 || m.Ns[0].Header().Rrtype != mdns.TypeSOA {
 		t.Errorf("NXDOMAIN without SOA: %v", m.Ns)
 	}
 }
@@ -106,7 +106,7 @@ func TestServe(t *testing.T) {
 	for _, net := range []string{"udp", "tcp"} {
 		c := &mdns.Client{Net: net}
 		q := new(mdns.Msg)
-		q.SetQuestion("horde.cos.internal.", mdns.TypeA)
+		q.SetQuestion("horde.cottoncloud.internal.", mdns.TypeA)
 		m, _, err := c.Exchange(q, r.Addr)
 		if err != nil || len(m.Answer) != 2 {
 			t.Errorf("%s: %v %v", net, m, err)
@@ -121,7 +121,7 @@ func TestTruncate(t *testing.T) {
 	for i := range 100 {
 		many = append(many, fmt.Sprintf("10.30.0.%d", i+1))
 	}
-	record(t, r.Store, "Z1", route53.RecordSet{Name: "big.cos.internal.", Type: "A", ResourceRecords: values(many...)})
+	record(t, r.Store, "Z1", route53.RecordSet{Name: "big.cottoncloud.internal.", Type: "A", ResourceRecords: values(many...)})
 	if err := r.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -129,7 +129,7 @@ func TestTruncate(t *testing.T) {
 	for _, net := range []string{"udp", "tcp"} {
 		c := &mdns.Client{Net: net}
 		q := new(mdns.Msg)
-		q.SetQuestion("big.cos.internal.", mdns.TypeA)
+		q.SetQuestion("big.cottoncloud.internal.", mdns.TypeA)
 		m, _, err := c.Exchange(q, r.Addr)
 		if err != nil {
 			t.Fatalf("%s: %v", net, err)
@@ -147,20 +147,20 @@ func TestSyncCoreDNS(t *testing.T) {
 			Data: map[string]string{"NodeHosts": "172.18.0.2 k3d-dev-server-0\n192.168.65.254 host.k3d.internal\n"}},
 		&appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: "coredns", Namespace: "kube-system"}},
 	)
-	changed, err := SyncCoreDNS(ctx, kube, []string{"dev.cos.internal.", "cos.internal."}, 5300)
+	changed, err := SyncCoreDNS(ctx, kube, []string{"dev.cottoncloud.internal.", "cottoncloud.internal."}, 5300)
 	if err != nil || !changed {
 		t.Fatalf("first sync: %v %v", changed, err)
 	}
 	cm, _ := kube.CoreV1().ConfigMaps("kube-system").Get(ctx, "coredns-custom", metav1.GetOptions{})
 	got := cm.Data["cotton-route53.server"]
-	if !strings.Contains(got, "cos.internal. dev.cos.internal. {") || !strings.Contains(got, "forward . 192.168.65.254:5300") {
+	if !strings.Contains(got, "cottoncloud.internal. dev.cottoncloud.internal. {") || !strings.Contains(got, "forward . 192.168.65.254:5300") {
 		t.Errorf("server block = %s", got)
 	}
 	d, _ := kube.AppsV1().Deployments("kube-system").Get(ctx, "coredns", metav1.GetOptions{})
 	if d.Spec.Template.Annotations["cotton.cloud/coredns-custom"] == "" {
 		t.Error("coredns not restarted")
 	}
-	if changed, _ := SyncCoreDNS(ctx, kube, []string{"cos.internal.", "dev.cos.internal."}, 5300); changed {
+	if changed, _ := SyncCoreDNS(ctx, kube, []string{"cottoncloud.internal.", "dev.cottoncloud.internal."}, 5300); changed {
 		t.Error("unchanged zones rewrote the config")
 	}
 	if changed, err := SyncCoreDNS(ctx, kube, nil, 5300); !changed || err != nil {

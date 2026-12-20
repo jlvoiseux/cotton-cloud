@@ -104,8 +104,9 @@ enforce IAM: any request is accepted, with any credentials.
   Headlamp has no login and is an admin of every cluster.
 - **Secrets.** Database passwords, SSM parameters and Tofu state are kept in plain text
   in `~/.cotton` (readable by you only) and in Docker volumes. Use test credentials.
-- **DNS.** `cotton resolver | sudo sh` writes `/etc/resolver` files only for zones under
-  private top-level domains such as `.internal`; `cotton resolver remove | sudo sh`
+- **DNS.** `cotton resolver | sudo sh` writes `/etc/resolver` files only for
+  `cottoncloud.internal` (Cotton Cloud's own domain, covering every zone under it) and for
+  zones under private top-level domains such as `.internal`; `cotton resolver remove | sudo sh`
   removes them.
 - **Real AWS.** A shell where `cotton env` was not evaluated talks to AWS with your own
   credentials. Check `echo $AWS_ENDPOINT_URL` before applying.

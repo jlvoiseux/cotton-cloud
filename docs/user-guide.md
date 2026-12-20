@@ -40,9 +40,9 @@ OrbStack and works on Docker Desktop.
 
 - At first launch, pick **Docker**. Cotton Cloud runs its own Kubernetes clusters (k3d), so
   OrbStack's Kubernetes is not needed; leave it off.
-- Give the VM the memory: `orb config set memory_mib 36864` (36 GiB on a 48 GiB Mac), then
-  `orb stop && orb start`. Keep a few cores for macOS: `orb config set cpu 10`. The disk grows on
-  demand, so the disk warning does not apply.
+- Give the VM the memory: `orb config set memory_mib 32768` (32 GiB) or more, leaving macOS
+  at least 8 GiB. Keep two cores for macOS: `orb config set cpu <cores - 2>`. Then
+  `orb stop && orb start`. The disk grows on demand, so the disk warning does not apply.
 - Turn off **Expose ports to LAN** (`orb config set docker.expose_ports_to_lan false`). Cotton
   Cloud binds every port to 127.0.0.1 anyway; this keeps node group ports from leaking too.
 - Use its context: `docker context use orbstack`, and put `~/.orbstack/bin` on your `PATH`
@@ -175,17 +175,27 @@ A VPC peering connection, once accepted, attaches the requester's containers to 
 accepter's network, so the requester can reach the accepter but not the other way round.
 
 Route 53 private hosted zones are served by a DNS server that every cluster's CoreDNS forwards
-to. To resolve them from the Mac as well, run once (and again after creating or deleting
-zones, which also removes the files of zones that are gone):
+to. To resolve them from the Mac as well, run once:
 
 ```sh
 cotton resolver | sudo sh
 ```
 
-It writes one `/etc/resolver` file per zone under a private top-level domain (`.internal`,
-`.test`, `.lan`, `home.arpa`...) and skips the others, so a zone named after a real domain
-never takes over that domain's names on the Mac. `cotton resolver remove | sudo sh` removes
-every file it wrote.
+macOS sends a domain's lookups to another DNS server only when a file in `/etc/resolver`
+says so, and that folder belongs to root: hence `sudo`. The script writes:
+
+- `/etc/resolver/cottoncloud.internal`, always. `cottoncloud.internal` is Cotton Cloud's own
+  domain: name your zones under it (`dev.cottoncloud.internal`, `tools.cottoncloud.internal`)
+  and they resolve on the Mac as soon as they exist, with no new file and no new password.
+- One file per other zone under a private top-level domain (`.internal`, `.test`, `.lan`,
+  `home.arpa`...), so for those, run it again after creating or deleting zones; it also
+  removes the files of zones that are gone. Zones under a real top-level domain are skipped,
+  so a zone named after a real domain never takes over that domain's names on the Mac.
+
+Only names under these domains go to Cotton Cloud; every other lookup on the Mac is
+untouched. While Cotton Cloud is stopped, those names fail to resolve after a short wait.
+`cotton resolver remove | sudo sh` removes every file it wrote. Several instances share the
+`cottoncloud.internal` file: the last one to run `cotton resolver` gets it.
 
 ### Databases and caches
 
@@ -387,9 +397,12 @@ Both refuse while `cotton serve` is running on the same data directory. After `-
   the kubeconfig points at an old port: run `aws eks update-kubeconfig` again.
 - **S3 answers 502 for a few seconds after Docker restarts.** The proxy finds the store's new
   address within 30 seconds.
-- **Names in private zones do not resolve on the Mac.** Run `cotton resolver | sudo sh` again
-  after creating zones. Zones under a real top-level domain (`.com`, `.dev`...) are skipped,
-  as the script's comments say: name them under `.internal` instead.
+- **Names in private zones do not resolve on the Mac.** Check that
+  `/etc/resolver/cottoncloud.internal` exists (else run `cotton resolver | sudo sh` once). For
+  zones outside `cottoncloud.internal`, run it again after creating them. Zones under a real
+  top-level domain (`.com`, `.dev`...) are skipped, as the script's comments say: name them
+  under `cottoncloud.internal` instead. `dscacheutil -q host -a name <name>` shows what macOS
+  resolves.
 - **`cotton` says it needs the operator token.** Run it with the same `-data-dir` (or
   `COTTON_DATA_DIR`) as `cotton serve`, which writes the token there.
 - **Clusters fail with `Unauthorized`, or pods cannot reach the AWS endpoint.** The nodes cannot

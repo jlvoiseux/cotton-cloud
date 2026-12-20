@@ -13,9 +13,11 @@ import (
 	"github.com/jlvoiseux/cotton-cloud/internal/app"
 )
 
-// resolver prints the shell commands that point macOS at the responder for
-// every hosted zone: one /etc/resolver file per zone, which needs sudo.
-// "cotton resolver remove" prints the commands that delete them all.
+// resolver prints the shell commands that point macOS at the responder:
+// one /etc/resolver file for homeDomain, which covers every zone under it,
+// and one per other hosted zone. Writing them needs sudo, so zones under
+// homeDomain need it once only. "cotton resolver remove" prints the
+// commands that delete them all.
 func resolver(args []string) error {
 	remove := len(args) > 0 && args[0] == "remove"
 	if remove {
@@ -53,13 +55,22 @@ var (
 	instanceName = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_-]*$`)
 )
 
+// homeDomain is Cotton Cloud's own domain: a zone under it (dev.cottoncloud.internal)
+// resolves on the Mac with no new /etc/resolver file.
+const homeDomain = "cottoncloud.internal"
+
+// underHome reports a zone that homeDomain's resolver file covers.
+func underHome(zone string) bool {
+	return zone == homeDomain || strings.HasSuffix(zone, "."+homeDomain)
+}
+
 // resolverMarker is the first line of every file the script writes, so a
 // later run removes the files of zones that are gone, and only those.
 func resolverMarker(instance string) string { return "# cotton-cloud:" + instance }
 
 // privateZone reports whether macOS may send a zone's queries to Cotton
 // Cloud: only names under a top-level domain that is not delegated on the
-// Internet (cos.internal, dev.test, corp.lan) or under home.arpa, so a
+// Internet (corp.internal, dev.test, corp.lan) or under home.arpa, so a
 // zone named com or github.com cannot take over real names. .local
 // (multicast DNS) and .localhost are refused too.
 func privateZone(zone string) error {
@@ -88,11 +99,14 @@ func resolverScript(instance string, info app.DNSInfo) (string, error) {
 	if _, err := strconv.Atoi(port); err != nil {
 		return "", fmt.Errorf("unexpected DNS address %q", info.Address)
 	}
-	var zones []string
+	zones := []string{homeDomain}
 	var skipped []string
 	for _, z := range info.Zones {
 		if !zoneName.MatchString(z) || strings.Contains(z, "..") {
 			return "", fmt.Errorf("refusing zone name %q: only a-z, 0-9, dots and dashes", z)
+		}
+		if underHome(z) {
+			continue
 		}
 		if err := privateZone(z); err != nil {
 			skipped = append(skipped, "# Skipped: "+err.Error()+"\n")
@@ -101,12 +115,8 @@ func resolverScript(instance string, info app.DNSInfo) (string, error) {
 		zones = append(zones, z)
 	}
 	marker := resolverMarker(instance)
-	s := fmt.Sprintf("# Point macOS at Cotton Cloud's DNS (%s) for the Route 53 zones.\n# Run with: cotton resolver | sudo sh   (undo: cotton resolver remove | sudo sh)\n", info.Address)
+	s := fmt.Sprintf("# Point macOS at Cotton Cloud's DNS (%s) for %s and the Route 53 zones.\n# Run with: cotton resolver | sudo sh   (undo: cotton resolver remove | sudo sh)\n", info.Address, homeDomain)
 	s += strings.Join(skipped, "")
-	if len(zones) == 0 {
-		s += "# No private hosted zones: removing this instance's resolver files.\n"
-		return s + removeLoop(marker, nil), nil
-	}
 	s += "mkdir -p /etc/resolver\n"
 	s += removeLoop(marker, zones)
 	for _, z := range zones {

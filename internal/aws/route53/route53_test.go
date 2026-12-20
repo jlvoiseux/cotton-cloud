@@ -48,13 +48,13 @@ func change(action types.ChangeAction, name string, typ types.RRType, values ...
 func TestZonesAndRecords(t *testing.T) {
 	c, st := setup(t)
 	ctx := context.Background()
-	out, err := c.CreateHostedZone(ctx, &sdkr53.CreateHostedZoneInput{Name: sdkaws.String("Cos.Internal"), CallerReference: sdkaws.String("r1"),
+	out, err := c.CreateHostedZone(ctx, &sdkr53.CreateHostedZoneInput{Name: sdkaws.String("CottonCloud.Internal"), CallerReference: sdkaws.String("r1"),
 		HostedZoneConfig: &types.HostedZoneConfig{Comment: sdkaws.String("tools")}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	id := *out.HostedZone.Id
-	if *out.HostedZone.Name != "cos.internal." || len(out.DelegationSet.NameServers) != 2 || out.ChangeInfo.Status != types.ChangeStatusInsync {
+	if *out.HostedZone.Name != "cottoncloud.internal." || len(out.DelegationSet.NameServers) != 2 || out.ChangeInfo.Status != types.ChangeStatusInsync {
 		t.Errorf("created %+v %+v", out.HostedZone, out.DelegationSet)
 	}
 	if _, err := c.CreateHostedZone(ctx, &sdkr53.CreateHostedZoneInput{Name: sdkaws.String("x.internal"), CallerReference: sdkaws.String("r1")}); code(err) != "HostedZoneAlreadyExists" {
@@ -83,9 +83,9 @@ func TestZonesAndRecords(t *testing.T) {
 
 	ch, err := c.ChangeResourceRecordSets(ctx, &sdkr53.ChangeResourceRecordSetsInput{HostedZoneId: &id, ChangeBatch: &types.ChangeBatch{
 		Changes: []types.Change{
-			change(types.ChangeActionCreate, "horde.cos.internal", types.RRTypeA, "10.20.0.5"),
-			change(types.ChangeActionCreate, "*.games.cos.internal", types.RRTypeCname, "horde.cos.internal"),
-			change(types.ChangeActionUpsert, "cos.internal", types.RRTypeTxt, `"hello"`),
+			change(types.ChangeActionCreate, "horde.cottoncloud.internal", types.RRTypeA, "10.20.0.5"),
+			change(types.ChangeActionCreate, "*.games.cottoncloud.internal", types.RRTypeCname, "horde.cottoncloud.internal"),
+			change(types.ChangeActionUpsert, "cottoncloud.internal", types.RRTypeTxt, `"hello"`),
 		}}})
 	if err != nil {
 		t.Fatal(err)
@@ -96,8 +96,8 @@ func TestZonesAndRecords(t *testing.T) {
 	// A CNAME beside an A record, and an existing CREATE, fail the batch.
 	_, err = c.ChangeResourceRecordSets(ctx, &sdkr53.ChangeResourceRecordSetsInput{HostedZoneId: &id, ChangeBatch: &types.ChangeBatch{
 		Changes: []types.Change{
-			change(types.ChangeActionCreate, "new.cos.internal", types.RRTypeA, "10.0.0.1"),
-			change(types.ChangeActionCreate, "horde.cos.internal", types.RRTypeCname, "x"),
+			change(types.ChangeActionCreate, "new.cottoncloud.internal", types.RRTypeA, "10.0.0.1"),
+			change(types.ChangeActionCreate, "horde.cottoncloud.internal", types.RRTypeCname, "x"),
 		}}})
 	if code(err) != "InvalidChangeBatch" {
 		t.Errorf("CNAME conflict: %v", err)
@@ -115,7 +115,7 @@ func TestZonesAndRecords(t *testing.T) {
 	for _, rs := range list.ResourceRecordSets {
 		names = append(names, *rs.Name+" "+string(rs.Type))
 	}
-	want := []string{"cos.internal. NS", "cos.internal. SOA", "cos.internal. TXT", `\052.games.cos.internal. CNAME`, "horde.cos.internal. A"}
+	want := []string{"cottoncloud.internal. NS", "cottoncloud.internal. SOA", "cottoncloud.internal. TXT", `\052.games.cottoncloud.internal. CNAME`, "horde.cottoncloud.internal. A"}
 	if len(names) != len(want) {
 		t.Fatalf("records = %q", names)
 	}
@@ -127,7 +127,7 @@ func TestZonesAndRecords(t *testing.T) {
 	}
 	// Paging from a name and type, one at a time.
 	page, err := c.ListResourceRecordSets(ctx, &sdkr53.ListResourceRecordSetsInput{HostedZoneId: &id,
-		StartRecordName: sdkaws.String("cos.internal"), StartRecordType: types.RRTypeSoa, MaxItems: sdkaws.Int32(1)})
+		StartRecordName: sdkaws.String("cottoncloud.internal"), StartRecordType: types.RRTypeSoa, MaxItems: sdkaws.Int32(1)})
 	if err != nil || len(page.ResourceRecordSets) != 1 || page.ResourceRecordSets[0].Type != types.RRTypeSoa || !page.IsTruncated || page.NextRecordType != types.RRTypeTxt {
 		t.Errorf("page: %+v %v", page, err)
 	}
@@ -136,14 +136,14 @@ func TestZonesAndRecords(t *testing.T) {
 		t.Errorf("delete non-empty zone: %v", err)
 	}
 	if _, err := c.ChangeResourceRecordSets(ctx, &sdkr53.ChangeResourceRecordSetsInput{HostedZoneId: &id, ChangeBatch: &types.ChangeBatch{
-		Changes: []types.Change{change(types.ChangeActionDelete, "horde.cos.internal", types.RRTypeA, "10.20.0.6")}}}); code(err) != "InvalidChangeBatch" {
+		Changes: []types.Change{change(types.ChangeActionDelete, "horde.cottoncloud.internal", types.RRTypeA, "10.20.0.6")}}}); code(err) != "InvalidChangeBatch" {
 		t.Errorf("delete with other values: %v", err)
 	}
 	if _, err := c.ChangeResourceRecordSets(ctx, &sdkr53.ChangeResourceRecordSetsInput{HostedZoneId: &id, ChangeBatch: &types.ChangeBatch{
 		Changes: []types.Change{
-			change(types.ChangeActionDelete, "horde.cos.internal", types.RRTypeA, "10.20.0.5"),
-			change(types.ChangeActionDelete, `\052.games.cos.internal`, types.RRTypeCname, "horde.cos.internal"),
-			change(types.ChangeActionDelete, "cos.internal", types.RRTypeTxt, `"hello"`),
+			change(types.ChangeActionDelete, "horde.cottoncloud.internal", types.RRTypeA, "10.20.0.5"),
+			change(types.ChangeActionDelete, `\052.games.cottoncloud.internal`, types.RRTypeCname, "horde.cottoncloud.internal"),
+			change(types.ChangeActionDelete, "cottoncloud.internal", types.RRTypeTxt, `"hello"`),
 		}}}); err != nil {
 		t.Fatal(err)
 	}
@@ -170,19 +170,19 @@ func TestZonesAndRecords(t *testing.T) {
 func TestAliasRecord(t *testing.T) {
 	c, _ := setup(t)
 	ctx := context.Background()
-	z, _ := c.CreateHostedZone(ctx, &sdkr53.CreateHostedZoneInput{Name: sdkaws.String("cos.internal"), CallerReference: sdkaws.String("r")})
+	z, _ := c.CreateHostedZone(ctx, &sdkr53.CreateHostedZoneInput{Name: sdkaws.String("cottoncloud.internal"), CallerReference: sdkaws.String("r")})
 	_, err := c.ChangeResourceRecordSets(ctx, &sdkr53.ChangeResourceRecordSetsInput{HostedZoneId: z.HostedZone.Id, ChangeBatch: &types.ChangeBatch{
 		Changes: []types.Change{
-			change(types.ChangeActionCreate, "lb.cos.internal", types.RRTypeA, "10.0.0.9"),
-			{Action: types.ChangeActionCreate, ResourceRecordSet: &types.ResourceRecordSet{Name: sdkaws.String("www.cos.internal"), Type: types.RRTypeA,
-				AliasTarget: &types.AliasTarget{HostedZoneId: z.HostedZone.Id, DNSName: sdkaws.String("lb.cos.internal"), EvaluateTargetHealth: false}}},
+			change(types.ChangeActionCreate, "lb.cottoncloud.internal", types.RRTypeA, "10.0.0.9"),
+			{Action: types.ChangeActionCreate, ResourceRecordSet: &types.ResourceRecordSet{Name: sdkaws.String("www.cottoncloud.internal"), Type: types.RRTypeA,
+				AliasTarget: &types.AliasTarget{HostedZoneId: z.HostedZone.Id, DNSName: sdkaws.String("lb.cottoncloud.internal"), EvaluateTargetHealth: false}}},
 		}}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	out, _ := c.ListResourceRecordSets(ctx, &sdkr53.ListResourceRecordSetsInput{HostedZoneId: z.HostedZone.Id,
-		StartRecordName: sdkaws.String("www.cos.internal"), StartRecordType: types.RRTypeA, MaxItems: sdkaws.Int32(1)})
-	if rs := out.ResourceRecordSets[0]; rs.AliasTarget == nil || *rs.AliasTarget.DNSName != "lb.cos.internal." || rs.TTL != nil {
+		StartRecordName: sdkaws.String("www.cottoncloud.internal"), StartRecordType: types.RRTypeA, MaxItems: sdkaws.Int32(1)})
+	if rs := out.ResourceRecordSets[0]; rs.AliasTarget == nil || *rs.AliasTarget.DNSName != "lb.cottoncloud.internal." || rs.TTL != nil {
 		t.Errorf("alias = %+v", rs)
 	}
 }
@@ -191,7 +191,7 @@ func TestAliasRecord(t *testing.T) {
 func TestNames(t *testing.T) {
 	c, _ := setup(t)
 	ctx := context.Background()
-	for i, name := range []string{"bad name.internal", "a;rm -rf.internal", "x/../y.internal", "*.cos.internal", "under_score.internal", "a..b"} {
+	for i, name := range []string{"bad name.internal", "a;rm -rf.internal", "x/../y.internal", "*.cottoncloud.internal", "under_score.internal", "a..b"} {
 		_, err := c.CreateHostedZone(ctx, &sdkr53.CreateHostedZoneInput{Name: sdkaws.String(name), CallerReference: sdkaws.String(fmt.Sprint(i))})
 		if code(err) != "InvalidDomainName" {
 			t.Errorf("zone %q: %v", name, err)
@@ -214,7 +214,7 @@ func TestNames(t *testing.T) {
 func TestBatchWritesChangesOnly(t *testing.T) {
 	c, st := setup(t)
 	ctx := context.Background()
-	z, _ := c.CreateHostedZone(ctx, &sdkr53.CreateHostedZoneInput{Name: sdkaws.String("cos.internal"), CallerReference: sdkaws.String("r")})
+	z, _ := c.CreateHostedZone(ctx, &sdkr53.CreateHostedZoneInput{Name: sdkaws.String("cottoncloud.internal"), CallerReference: sdkaws.String("r")})
 	batch := func(ch types.Change) {
 		t.Helper()
 		if _, err := c.ChangeResourceRecordSets(ctx, &sdkr53.ChangeResourceRecordSetsInput{HostedZoneId: z.HostedZone.Id,
@@ -222,10 +222,10 @@ func TestBatchWritesChangesOnly(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	batch(change(types.ChangeActionCreate, "a.cos.internal", types.RRTypeA, "10.0.0.1"))
-	id := zoneIDOf(z) + "|a.cos.internal.|A|"
+	batch(change(types.ChangeActionCreate, "a.cottoncloud.internal", types.RRTypeA, "10.0.0.1"))
+	id := zoneIDOf(z) + "|a.cottoncloud.internal.|A|"
 	before, _ := st.Get(route53.KindRecordSet, id)
-	batch(change(types.ChangeActionUpsert, "b.cos.internal", types.RRTypeA, "10.0.0.2"))
+	batch(change(types.ChangeActionUpsert, "b.cottoncloud.internal", types.RRTypeA, "10.0.0.2"))
 	after, _ := st.Get(route53.KindRecordSet, id)
 	if before == nil || after == nil || after.Generation != before.Generation {
 		t.Errorf("untouched set rewritten: %+v -> %+v", before, after)
