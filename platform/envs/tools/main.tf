@@ -31,8 +31,9 @@ locals {
   env    = "tools"
   cidr   = "10.30.0.0/16"
   region = "us-east-1"
-  # The ingress on the Mac: 127.0.0.1:13080 (HTTP) and 13443 (HTTPS).
-  ingress_ports = { web = 13080, websecure = 13443 }
+  # The ingress on the Mac: 127.0.0.1:8100 (HTTP; tools 81xx, dev 82xx,
+  # prod 83xx).
+  ingress_port = 8100
 }
 
 provider "aws" {
@@ -80,7 +81,7 @@ module "nodegroups" {
       max_size       = 1
       desired_size   = 1
       labels         = { role = "system" }
-      ports          = "${local.ingress_ports.web}:30080/tcp ${local.ingress_ports.websecure}:30443/tcp"
+      ports          = "${local.ingress_port}:30080/tcp"
     }
     # The Linux build agent: Horde schedules builds here, the cluster
     # autoscaler adds the node when an agent pod is pending and removes it
@@ -148,13 +149,22 @@ resource "helm_release" "agent_workspace" {
   depends_on = [module.addons]
 }
 
-# Private names for the farm's services, answered in the VPC (and, on
-# Cotton Cloud, on the Mac through `cotton resolver`).
+# Private names: *.tools.cottoncloud.internal answers 127.0.0.1, where the Mac
+# reaches the ingress (on Cotton Cloud, through `cotton resolver`). The
+# Host header picks the service.
 resource "aws_route53_zone" "internal" {
-  name = "tools.cos.internal"
+  name = "tools.cottoncloud.internal"
   vpc {
     vpc_id = module.network.vpc_id
   }
+}
+
+resource "aws_route53_record" "wildcard" {
+  zone_id = aws_route53_zone.internal.zone_id
+  name    = "*.tools.cottoncloud.internal"
+  type    = "A"
+  ttl     = 300
+  records = ["127.0.0.1"]
 }
 
 # Horde's database credentials, for External Secrets.

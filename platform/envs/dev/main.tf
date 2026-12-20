@@ -33,7 +33,9 @@ locals {
   # Agones's port range, published to the Mac by every game server node.
   game_ports     = { min = 7000, max = 7099 }
   game_host_port = 17000
-  gameservers    = { max = 2, desired = 1 }
+  # The ingress on the Mac: 127.0.0.1:8200 (HTTP).
+  ingress_port = 8200
+  gameservers  = { max = 2, desired = 1 }
 }
 
 variable "postgres_snapshot" {
@@ -98,6 +100,9 @@ module "nodegroups" {
       taints        = [{ key = "dedicated", value = "gameservers", effect = "NO_SCHEDULE" }]
       udp_ports     = "${local.game_ports.min}-${local.game_ports.max}"
       udp_host_port = local.game_host_port
+      # Node 0 always exists (min_size 1): kube-proxy forwards the node port
+      # to Traefik on the control plane.
+      ports = "${local.ingress_port}:30080/tcp"
     }
   }
 }
@@ -119,6 +124,29 @@ module "data" {
     seed                    = var.postgres_seed
   }
   cache = {}
+}
+
+module "ingress" {
+  source     = "../../modules/ingress"
+  depends_on = [module.nodegroups]
+}
+
+# Private names: *.dev.cottoncloud.internal answers 127.0.0.1, where the Mac
+# reaches the ingress (on Cotton Cloud, through `cotton resolver`). The
+# Host header picks the service.
+resource "aws_route53_zone" "internal" {
+  name = "dev.cottoncloud.internal"
+  vpc {
+    vpc_id = module.network.vpc_id
+  }
+}
+
+resource "aws_route53_record" "wildcard" {
+  zone_id = aws_route53_zone.internal.zone_id
+  name    = "*.dev.cottoncloud.internal"
+  type    = "A"
+  ttl     = 300
+  records = ["127.0.0.1"]
 }
 
 # --- One-way peering from tools ---

@@ -8,15 +8,22 @@ S3-native locking:
 - `tools`: the always-on build farm: a cluster with a system node group
   and a build node group the cluster autoscaler scales from zero,
   DocumentDB and Valkey for Horde, the Linux agent's retained workspace
-  volume, an ingress on `127.0.0.1:13080`, External Secrets and a private
-  Route 53 zone.
+  volume, an ingress on `127.0.0.1:8100`, External Secrets and the private
+  zone `tools.cottoncloud.internal`.
 - `dev`: ephemeral, brought up and destroyed as needed. A single-node
   cluster with an autoscaled game server node group, PostgreSQL (empty,
   seeded with `-var postgres_seed=fixture.sql` from `~/.cotton/seeds`, or restored with
   `-var postgres_snapshot=<prod snapshot>`), a cache, observability and
-  Agones, and the one-way peering that lets tools reach it.
+  Agones, an ingress on `127.0.0.1:8200`, the private zone
+  `dev.cottoncloud.internal`, and the one-way peering that lets tools reach it.
 - `prod`: one EKS cluster with its VPC, node groups, databases, the
-  observability add-on and Agones.
+  observability add-on, Agones, an ingress on `127.0.0.1:8300` and the
+  private zone `prod.cottoncloud.internal`.
+
+Each zone answers `*.<env>.cottoncloud.internal` with 127.0.0.1, so from the Mac
+`http://<service>.<env>.cottoncloud.internal:<ingress port>` reaches the ingress,
+which routes on the host name. Run `cotton resolver | sudo sh` after
+applying a stack that adds or removes a zone.
 
 Apply the bootstrap first (once), then `shared`, then `tools`, then the
 other environments (`dev` looks up the tools VPC).

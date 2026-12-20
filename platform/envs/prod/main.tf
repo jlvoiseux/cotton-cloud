@@ -27,7 +27,9 @@ locals {
   # Agones's port range, published to the Mac by every game server node.
   game_ports     = { min = 7000, max = 7099 }
   game_host_port = 18000
-  gameservers    = { max = 3, desired = 2 }
+  # The ingress on the Mac: 127.0.0.1:8300 (HTTP).
+  ingress_port = 8300
+  gameservers  = { max = 3, desired = 2 }
 }
 
 provider "aws" {
@@ -74,6 +76,7 @@ module "nodegroups" {
       max_size     = 2
       desired_size = 1
       labels       = { role = "system" }
+      ports        = "${local.ingress_port}:30080/tcp"
     }
     gameservers = {
       min_size      = 1
@@ -101,6 +104,30 @@ module "data" {
   cache      = {}
   # Prod keeps a final snapshot; dev can be restored from it.
   skip_final_snapshot = false
+}
+
+module "ingress" {
+  source        = "../../modules/ingress"
+  node_selector = { role = "system" }
+  depends_on    = [module.nodegroups]
+}
+
+# Private names: *.prod.cottoncloud.internal answers 127.0.0.1, where the Mac
+# reaches the ingress (on Cotton Cloud, through `cotton resolver`). The
+# Host header picks the service.
+resource "aws_route53_zone" "internal" {
+  name = "prod.cottoncloud.internal"
+  vpc {
+    vpc_id = module.network.vpc_id
+  }
+}
+
+resource "aws_route53_record" "wildcard" {
+  zone_id = aws_route53_zone.internal.zone_id
+  name    = "*.prod.cottoncloud.internal"
+  type    = "A"
+  ttl     = 300
+  records = ["127.0.0.1"]
 }
 
 module "observability" {

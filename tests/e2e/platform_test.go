@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"os/exec"
 	"strconv"
 	"strings"
@@ -13,6 +14,7 @@ import (
 	"time"
 
 	sdkrds "github.com/aws/aws-sdk-go-v2/service/rds"
+	mdns "github.com/miekg/dns"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
 
@@ -45,6 +47,8 @@ func TestPlatform(t *testing.T) {
 		h.tofu(dirs[env], "apply", "-auto-approve")
 		h.requireNoChanges(dirs[env])
 	}
+
+	h.requireIngresses(map[string]int{"tools": 8100, "dev": 8200, "prod": 8300})
 
 	ctx := context.Background()
 	kube, err := h.app.Clusters.Kube(ctx, model.K3dClusterName(instance, "dev"))
@@ -229,4 +233,30 @@ func (h *harness) leftovers() []string {
 		}
 	}
 	return left
+}
+
+// requireIngresses checks each environment's names and ingress from the
+// Mac: *.<env>.cottoncloud.internal answers 127.0.0.1 on Cotton Cloud's DNS, and
+// Traefik answers on the env's port (404: no route yet).
+func (h *harness) requireIngresses(ports map[string]int) {
+	h.t.Helper()
+	for env, p := range ports {
+		q := new(mdns.Msg)
+		q.SetQuestion("api."+env+".cottoncloud.internal.", mdns.TypeA)
+		m, err := mdns.Exchange(q, h.app.DNS.Addr)
+		if err != nil || len(m.Answer) != 1 || m.Answer[0].(*mdns.A).A.String() != "127.0.0.1" {
+			h.t.Errorf("api.%s.cottoncloud.internal: %v %v", env, m, err)
+		}
+		url := fmt.Sprintf("http://127.0.0.1:%d/", p)
+		h.waitFor(env+" ingress on "+url, 2*time.Minute, func() bool {
+			req, _ := http.NewRequest("GET", url, nil)
+			req.Host = "api." + env + ".cottoncloud.internal"
+			resp, err := http.DefaultClient.Do(req)
+			if err != nil {
+				return false
+			}
+			resp.Body.Close()
+			return resp.StatusCode == http.StatusNotFound && strings.Contains(resp.Header.Get("Content-Type"), "text/plain")
+		})
+	}
 }
