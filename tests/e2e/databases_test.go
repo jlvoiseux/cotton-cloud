@@ -8,14 +8,20 @@ import (
 	"encoding/json"
 	"fmt"
 	"net"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	sdkaws "github.com/aws/aws-sdk-go-v2/aws"
+	sdkrds "github.com/aws/aws-sdk-go-v2/service/rds"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/jlvoiseux/cotton-cloud/internal/model"
+	"github.com/jlvoiseux/cotton-cloud/internal/sdkclient"
 )
 
 type dbEndpoint struct {
@@ -25,9 +31,13 @@ type dbEndpoint struct {
 
 // Postgres, Valkey and MongoDB on the VPC's network, reached
 // from a pod at their AWS endpoints and from the Mac at their published
-// ports.
+// ports; Postgres seeded from a fixture, then restored from a snapshot.
 func TestDatabases(t *testing.T) {
 	h := start(t)
+	if err := os.WriteFile(filepath.Join(h.app.Config.SeedDir, "fixture.sql"),
+		[]byte("CREATE TABLE fixture (v text);\nINSERT INTO fixture VALUES ('seeded');\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	dir := h.copyStack("tests/e2e/testdata/databases")
 	h.tofu(dir, "init")
 	h.tofu(dir, "apply", "-auto-approve")
@@ -83,7 +93,31 @@ func TestDatabases(t *testing.T) {
 		t.Errorf("postgres SSLRequest from the Mac = %q", got)
 	}
 
-	h.tofu(dir, "destroy", "-auto-approve")
+	// The fixture was loaded; a snapshot of the database restores it into
+	// a new one, as dev starts from a prod snapshot.
+	h.waitFor("Postgres seeded from the fixture", 2*time.Minute, func() bool {
+		return h.psql("e2e-postgres", "SELECT v FROM fixture") == "seeded"
+	})
+	rdsc := sdkrds.NewFromConfig(sdkclient.Config("us-east-1", "http://localhost:"+port(h.app.Server.Addr())))
+	if _, err := rdsc.CreateDBSnapshot(ctx, &sdkrds.CreateDBSnapshotInput{
+		DBInstanceIdentifier: sdkaws.String("e2e-postgres"), DBSnapshotIdentifier: sdkaws.String("e2e-seeded")}); err != nil {
+		t.Fatal(err)
+	}
+	h.waitFor("snapshot available", 2*time.Minute, func() bool {
+		out, err := rdsc.DescribeDBSnapshots(ctx, &sdkrds.DescribeDBSnapshotsInput{DBSnapshotIdentifier: sdkaws.String("e2e-seeded")})
+		return err == nil && len(out.DBSnapshots) == 1 && sdkaws.ToString(out.DBSnapshots[0].Status) == "available"
+	})
+	restore := []string{"-var", "restore_from=e2e-seeded"}
+	h.tofu(dir, append([]string{"apply", "-auto-approve"}, restore...)...)
+	h.requireNoChanges(dir, restore...)
+	h.waitFor("restored Postgres has the snapshot's data", 2*time.Minute, func() bool {
+		return h.psql("e2e-restored-postgres", "SELECT v FROM fixture") == "seeded"
+	})
+
+	h.tofu(dir, append([]string{"destroy", "-auto-approve"}, restore...)...)
+	if _, err := rdsc.DeleteDBSnapshot(ctx, &sdkrds.DeleteDBSnapshotInput{DBSnapshotIdentifier: sdkaws.String("e2e-seeded")}); err != nil {
+		t.Errorf("delete snapshot: %v", err)
+	}
 	h.waitFor("everything gone", 2*time.Minute, func() bool {
 		return len(h.managedObjects(model.KindDBInstance, model.KindDBCluster, model.KindCacheReplicationGroup,
 			model.KindDBSubnetGroup, model.KindCacheSubnetGroup, model.KindVPC)) == 0
@@ -119,4 +153,15 @@ func postgresSSLProbe(t *testing.T, addr string) byte {
 		t.Fatalf("read from %s: %v", addr, err)
 	}
 	return b[0]
+}
+
+// psql runs a query in an RDS instance's container, as the module's
+// master user, and returns its unaligned output ("" on error).
+func (h *harness) psql(id, query string) string {
+	out, err := exec.Command("docker", "exec", model.DBContainerName(instance, "rds", id),
+		"psql", "-U", "app", "-d", "game", "-tAc", query).Output()
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(out))
 }

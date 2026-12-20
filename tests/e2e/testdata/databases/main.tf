@@ -1,5 +1,6 @@
-# RDS for PostgreSQL, ElastiCache and DocumentDB in a VPC, and
-# a cluster in the same VPC.
+# RDS for PostgreSQL (seeded from a fixture), ElastiCache and DocumentDB in a
+# VPC, and a cluster in the same VPC. With restore_from, a second PostgreSQL
+# starts from that snapshot, as dev does from a prod snapshot.
 terraform {
   required_providers {
     aws = {
@@ -36,9 +37,22 @@ module "data" {
   source     = "../../../../platform/modules/data-services"
   name       = "e2e"
   subnet_ids = module.network.private_subnet_ids
-  postgres   = { db_name = "game" }
+  postgres   = { db_name = "game", seed = "fixture.sql" }
   cache      = {}
   docdb      = {}
+}
+
+variable "restore_from" {
+  type    = string
+  default = null
+}
+
+module "restored" {
+  count      = var.restore_from == null ? 0 : 1
+  source     = "../../../../platform/modules/data-services"
+  name       = "e2e-restored"
+  subnet_ids = module.network.private_subnet_ids
+  postgres   = { db_name = "game", snapshot_identifier = var.restore_from }
 }
 
 output "postgres" {

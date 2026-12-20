@@ -1,5 +1,5 @@
-# Node groups, scaling, and a UDP game server port reached from
-# the Mac.
+# Node groups, scaling (by hand and by the cluster autoscaler), a UDP game
+# server port reached from the Mac, the storage and pod identity add-ons.
 terraform {
   required_providers {
     aws = {
@@ -44,13 +44,57 @@ module "nodegroups" {
       udp_ports     = "7000-7009"
       udp_host_port = 17000
     }
+    # Scaled from zero by the cluster autoscaler when a pod needs it.
+    build = {
+      min_size     = 0
+      max_size     = 1
+      desired_size = 0
+      autoscaled   = true
+      labels       = { role = "build" }
+      taints       = [{ key = "dedicated", value = "build", effect = "NO_SCHEDULE" }]
+    }
   }
+}
+
+module "addons" {
+  source       = "../../../../platform/modules/addons"
+  cluster_name = module.eks.name
+  depends_on   = [module.nodegroups]
+}
+
+# Pod identity: pods of the pod-identity service account get the role's
+# credentials.
+resource "aws_iam_role" "pod" {
+  name = "e2e-pod"
+  assume_role_policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Effect    = "Allow"
+      Principal = { Service = "pods.eks.amazonaws.com" }
+      Action    = ["sts:AssumeRole", "sts:TagSession"]
+    }]
+  })
+}
+
+resource "aws_eks_pod_identity_association" "pod" {
+  cluster_name    = module.eks.name
+  namespace       = "default"
+  service_account = "pod-identity"
+  role_arn        = aws_iam_role.pod.arn
+  depends_on      = [module.addons]
 }
 
 provider "kubernetes" {
   host                   = module.eks.endpoint
   cluster_ca_certificate = module.eks.certificate_authority
   token                  = module.eks.token
+}
+
+resource "kubernetes_service_account" "pod" {
+  metadata {
+    name = "pod-identity"
+  }
+  depends_on = [module.nodegroups]
 }
 
 # A UDP echo server on a host port of the game node, as an Agones game

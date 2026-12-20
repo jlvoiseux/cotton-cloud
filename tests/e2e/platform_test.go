@@ -15,6 +15,7 @@ import (
 
 	sdkrds "github.com/aws/aws-sdk-go-v2/service/rds"
 	mdns "github.com/miekg/dns"
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
 
@@ -51,6 +52,7 @@ func TestPlatform(t *testing.T) {
 	h.requireIngresses(map[string]int{"tools": 8100, "dev": 8200, "prod": 8300})
 
 	ctx := context.Background()
+	h.requirePeering(ctx, dirs)
 	kube, err := h.app.Clusters.Kube(ctx, model.K3dClusterName(instance, "dev"))
 	if err != nil {
 		t.Fatal(err)
@@ -258,5 +260,32 @@ func (h *harness) requireIngresses(ports map[string]int) {
 			resp.Body.Close()
 			return resp.StatusCode == http.StatusNotFound && strings.Contains(resp.Header.Get("Content-Type"), "text/plain")
 		})
+	}
+}
+
+// requirePeering checks dev's one-way peering from tools: a tools pod
+// reaches dev's Postgres, a dev pod does not reach tools' DocumentDB.
+func (h *harness) requirePeering(ctx context.Context, dirs map[string]string) {
+	h.t.Helper()
+	var devPG, toolsDocDB dbEndpoint
+	for v, src := range map[*dbEndpoint][2]string{&devPG: {"dev", "postgres"}, &toolsDocDB: {"tools", "docdb"}} {
+		if err := json.Unmarshal([]byte(h.tofu(dirs[src[0]], "output", "-json", src[1])), v); err != nil || v.Address == "" {
+			h.t.Fatalf("output %s of %s: %+v, %v", src[1], src[0], v, err)
+		}
+	}
+	probe := func(env string, to dbEndpoint) bool {
+		kube, err := h.app.Clusters.Kube(ctx, model.K3dClusterName(instance, env))
+		if err != nil {
+			h.t.Fatal(err)
+		}
+		ok, _ := h.runPod(ctx, kube, "peering-probe", corev1.PodSpec{Containers: []corev1.Container{
+			shell(fmt.Sprintf("nc -z -w 5 %s %d", to.Address, to.Port))}})
+		return ok
+	}
+	if !probe("tools", devPG) {
+		h.t.Errorf("tools cannot reach dev's Postgres at %s:%d through the peering", devPG.Address, devPG.Port)
+	}
+	if probe("dev", toolsDocDB) {
+		h.t.Errorf("dev reaches tools' DocumentDB at %s:%d: the peering is one-way", toolsDocDB.Address, toolsDocDB.Port)
 	}
 }
