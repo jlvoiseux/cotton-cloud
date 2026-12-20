@@ -24,8 +24,12 @@ the `cotton.cloud/` tags, environments, the resource budget, backups and trouble
 
 ## Run it
 
-Needs a Docker engine (tested on OrbStack; Docker Desktop works too, see
+Needs an Apple silicon Mac, a Docker engine (tested on OrbStack; Docker Desktop works too, see
 [Docker engines](docs/user-guide.md#docker-engines)), Go 1.26 and OpenTofu 1.10 or later.
+
+**Arm64 only.** Every node, and every image Cotton Cloud runs, is arm64 and runs natively;
+nothing runs under Rosetta or other emulation. Node groups must use an `ARM_64` AMI type
+(the default); x86_64 ones are refused. Build your own images for arm64 (or multi-arch).
 
 ```sh
 go build -o cotton ./cmd/cotton

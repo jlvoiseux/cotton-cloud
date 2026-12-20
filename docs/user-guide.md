@@ -20,6 +20,10 @@ writing infrastructure for it, and looking after the machine it runs on. The
 
 ## Before you start
 
+- **An Apple silicon Mac. Arm64 only:** every node and every image Cotton Cloud runs is arm64
+  and runs natively, never under Rosetta. Node groups must use an `ARM_64` AMI type (the
+  default); x86_64 types are refused (see [Node groups](#node-groups)). Build your own images
+  for arm64, or multi-arch.
 - **A Mac with plenty of memory.** The Docker engine (OrbStack or Docker Desktop) should give its
   VM at least 32 GiB of memory and 300 GiB of disk. Cotton Cloud starts with less, but shows a
   warning (`-min-vm-memory`, `-min-vm-disk`). See [Docker engines](#docker-engines).
