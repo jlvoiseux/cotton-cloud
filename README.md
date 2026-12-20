@@ -131,6 +131,7 @@ environment.
   filter and route nothing; launch templates are refused.
 - Peering is one-way (requester to accepter); every client sees every Route 53 zone.
 - Node group version updates are not implemented.
+- Nodes are arm64 only (the Mac's architecture): x86_64 AMI types are refused, not emulated.
 - One container per database: no replicas, failover or Aurora. Engine version
   upgrades are not implemented; master password changes are.
 - The CloudWatch API itself (metrics, logs, alarms) is not served: dashboards and alerts

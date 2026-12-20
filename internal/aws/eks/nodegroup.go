@@ -126,7 +126,7 @@ func (s *service) createNodegroup(r *http.Request) (any, error) {
 	if spec.AMIType == "" {
 		spec.AMIType = model.DefaultAMIType
 	}
-	if _, err := model.NodeArch(spec.AMIType); err != nil {
+	if err := model.CheckAMIType(spec.AMIType); err != nil {
 		return nil, &apierr.NotImplementedError{Service: "eks", Operation: err.Error()}
 	}
 	for _, t := range spec.InstanceTypes {

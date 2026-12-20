@@ -47,15 +47,15 @@ OrbStack and works on Docker Desktop.
   Cloud binds every port to 127.0.0.1 anyway; this keeps node group ports from leaking too.
 - Use its context: `docker context use orbstack`, and put `~/.orbstack/bin` on your `PATH`
   (OrbStack's shell setup does this).
-- Leave **Use Rosetta** on only if you run x86_64 node groups (`ami_type = "AL2023_x86_64_STANDARD"`
-  and the like). Everything else Cotton Cloud starts is arm64 and runs natively; Rosetta is
-  used only for amd64 images.
+- **Use Rosetta** is not needed: every node and every image Cotton Cloud starts is arm64 and
+  runs natively. It only matters for amd64-only images you run yourself, which then run
+  emulated, slowly; prefer multi-arch or arm64 images.
 - Clusters reach Cotton Cloud's API through `host.k3d.internal`. On OrbStack, Cotton Cloud
   points that name at the address behind `host.docker.internal` (k3d's default, the network
   gateway, does not reach the Mac there). Nothing to configure.
 
-**Docker Desktop.** Set the memory and disk under Settings, Resources, and keep "Use Rosetta for
-x86_64/amd64 emulation" on only for x86_64 node groups, as above.
+**Docker Desktop.** Set the memory and disk under Settings, Resources. "Use Rosetta for
+x86_64/amd64 emulation" is not needed, as above.
 
 ## Start Cotton Cloud
 
@@ -141,7 +141,10 @@ shipping metrics, logs and OTLP data to the local monitoring stack), and `coredn
 ### Node groups
 
 Each node of a managed node group is a k3s agent container, sized by its instance type: the
-container gets `memory-scale` (half, by default) of the instance type's memory.
+container gets `memory-scale` (half, by default) of the instance type's memory. Nodes are arm64
+only, the Mac's architecture: `ami_type` must be an `ARM_64` type (the default,
+`AL2023_ARM_64_STANDARD`); x86_64 types are refused with `CottonCloudNotImplemented` rather
+than run under emulation.
 
 | Tag on the node group | Effect |
 |---|---|

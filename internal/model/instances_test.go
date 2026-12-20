@@ -37,9 +37,11 @@ func TestSizes(t *testing.T) {
 	if FormatBytes(1536*MiB) != "1.5 GiB" || FormatBytes(512*MiB) != "512 MiB" {
 		t.Errorf("format: %s, %s", FormatBytes(1536*MiB), FormatBytes(512*MiB))
 	}
-	for ami, want := range map[string]string{"": "arm64", "AL2023_ARM_64_STANDARD": "arm64", "BOTTLEROCKET_x86_64": "amd64"} {
-		if got, err := NodeArch(ami); err != nil || got != want {
-			t.Errorf("%q = %s, %v", ami, got, err)
+	// Nodes are arm64 only.
+	for ami, ok := range map[string]bool{"": true, "AL2023_ARM_64_STANDARD": true, "BOTTLEROCKET_ARM_64": true,
+		"AL2023_x86_64_STANDARD": false, "BOTTLEROCKET_x86_64": false, "WINDOWS_CORE_2022_x86_64": false, "CUSTOM": false} {
+		if err := CheckAMIType(ami); (err == nil) != ok {
+			t.Errorf("%q: %v, want accepted %v", ami, err, ok)
 		}
 	}
 }

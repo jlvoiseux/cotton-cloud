@@ -27,8 +27,6 @@ type NodegroupReconciler struct {
 	Instance string
 	Store    *store.Store
 	Clusters runtime.Clusters
-	// Docker pulls amd64 node images.
-	Docker runtime.Docker
 	// MemoryScale is the share of an instance type's memory a node gets.
 	MemoryScale float64
 	// VolumesDir holds the Mac folders backing st1 (see ClusterReconciler).
@@ -135,22 +133,12 @@ func (r *NodegroupReconciler) Reconcile(ctx context.Context, o *store.Object) (r
 	return reconcile.Outcome{Status: status}, nil
 }
 
-// image is the node image for the group's architecture: amd64 nodes run
-// an amd64 k3s image under emulation.
+// image is the node image: arm64, as every node (model.CheckAMIType).
 func (r *NodegroupReconciler) image(ctx context.Context, spec model.EKSNodegroupSpec) (string, error) {
-	image, err := model.K3sImage(spec.Version)
-	if err != nil {
+	if err := model.CheckAMIType(spec.AMIType); err != nil {
 		return "", err
 	}
-	arch, err := model.NodeArch(spec.AMIType)
-	if err != nil || arch == "arm64" || r.Docker == nil {
-		return image, err
-	}
-	tag := image + "-" + arch
-	if err := r.Docker.PullPlatform(ctx, image, "linux/"+arch, tag); err != nil {
-		return "", err
-	}
-	return tag, nil
+	return model.K3sImage(spec.Version)
 }
 
 // size is a node's memory and CPU cap: its first instance type's, scaled,

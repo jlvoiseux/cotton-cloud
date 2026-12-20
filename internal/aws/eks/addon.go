@@ -211,7 +211,7 @@ func (s *service) describeAddonVersions(r *http.Request) (any, error) {
 			"owner":     "aws",
 			"addonVersions": []map[string]any{{
 				"addonVersion":          model.Addons[name].Version,
-				"architecture":          []string{"amd64", "arm64"},
+				"architecture":          []string{model.NodeArch},
 				"compatibilities":       compat,
 				"requiresConfiguration": false,
 			}},

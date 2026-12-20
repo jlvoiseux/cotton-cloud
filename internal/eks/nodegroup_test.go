@@ -145,12 +145,11 @@ func TestNodegroupForgetsVanishedNode(t *testing.T) {
 
 func TestNodegroupCapsAndRelabels(t *testing.T) {
 	st, fc, r := nodegroupFixture(t, model.EKSNodegroupSpec{
-		Name: "sys", MaxSize: 2, DesiredSize: 1, InstanceTypes: []string{"m7g.xlarge"}, AMIType: "AL2023_x86_64_STANDARD",
+		Name: "sys", MaxSize: 2, DesiredSize: 1, InstanceTypes: []string{"m7g.xlarge"}, AMIType: "AL2023_ARM_64_STANDARD",
 		Labels: map[string]string{"role": "system", "old": "x"},
 		Taints: []model.Taint{{Key: "dedicated", Value: "sys", Effect: "NO_SCHEDULE"}},
 	})
-	docker := runtime.NewFakeDocker()
-	r.Clusters, r.Docker, r.MemoryScale, r.VolumesDir = fc, docker, 0.5, "/vols"
+	r.Clusters, r.MemoryScale, r.VolumesDir = fc, 0.5, "/vols"
 	r.MaxCPUs = func() float64 { return 3 }
 	ctx := context.Background()
 	fc.Create(ctx, runtime.ClusterSpec{Name: "t-dev"})
@@ -163,8 +162,8 @@ func TestNodegroupCapsAndRelabels(t *testing.T) {
 	if n.Spec.Memory != "8192m" || n.Spec.CPUs != 3 {
 		t.Errorf("caps = %s, %g; want half of 16 GiB and the VM's 3 CPUs", n.Spec.Memory, n.Spec.CPUs)
 	}
-	if n.Spec.Image != model.K3sImages["1.33"]+"-amd64" || docker.Pulled[n.Spec.Image] == "" {
-		t.Errorf("x86_64 node image = %s, pulled %v", n.Spec.Image, docker.Pulled)
+	if n.Spec.Image != model.K3sImages["1.33"] {
+		t.Errorf("node image = %s", n.Spec.Image)
 	}
 	if len(n.Spec.Volumes) != 3 || n.Spec.Volumes[2] != "/vols/t/dev/st1:"+model.NodePathST1 {
 		t.Errorf("volumes = %v", n.Spec.Volumes)

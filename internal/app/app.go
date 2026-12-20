@@ -158,7 +158,7 @@ func New(cfg Config) (a *App, err error) {
 	a.addonReconciler = &eks.AddonReconciler{Instance: cfg.Instance, Store: st, Clusters: a.Clusters, Observability: cfg.Observability}
 	a.Manager.Register(model.KindEKSAddon, a.addonReconciler)
 	a.Manager.Register(model.KindEKSNodegroup, &eks.NodegroupReconciler{Instance: cfg.Instance, Store: st, Clusters: a.Clusters,
-		Docker: docker, MemoryScale: cfg.MemoryScale, VolumesDir: cfg.VolumesDir, MaxCPUs: a.vmCPUs})
+		MemoryScale: cfg.MemoryScale, VolumesDir: cfg.VolumesDir, MaxCPUs: a.vmCPUs})
 	a.Manager.OnConverged = func(o *store.Object) {
 		if err := environments.Converged(st, o, a.Manager.Handles); err != nil {
 			slog.Warn("record bring-up", "error", err)

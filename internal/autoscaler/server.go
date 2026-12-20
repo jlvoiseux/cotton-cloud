@@ -257,7 +257,7 @@ func (s *Server) NodeGroupTemplateNodeInfo(ctx context.Context, req *protos.Node
 	if g.status.MemoryBytes == 0 {
 		return nil, status.Errorf(codes.Unavailable, "node group %s has not been sized yet", g.o.ID)
 	}
-	arch, _ := model.NodeArch(g.spec.AMIType)
+	arch := model.NodeArch
 	name := model.K3dNodeName(s.Instance, g.spec.Cluster, g.spec.Name, 0) + "-template"
 	labels := map[string]string{
 		"kubernetes.io/arch": arch, "kubernetes.io/os": "linux", "kubernetes.io/hostname": name,

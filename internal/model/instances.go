@@ -173,21 +173,22 @@ func FormatBytes(b int64) string {
 	return strconv.FormatInt(b, 10) + " B"
 }
 
-// AMI types Cotton Cloud tells apart. Every node is a k3s container: the
-// AMI type only picks its CPU architecture. Without one, nodes are arm64,
-// the Mac's: x86_64 nodes run under emulation (Rosetta), slowly.
-func NodeArch(amiType string) (string, error) {
+// NodeArch is the architecture of every node: the Mac's. Nodes never run
+// under emulation.
+const NodeArch = "arm64"
+
+// CheckAMIType accepts the arm64 Linux AMI types (Graviton): every node is
+// an arm64 k3s container, and x86_64 nodes would run under emulation.
+func CheckAMIType(amiType string) error {
 	switch {
 	case amiType == "":
-		return "arm64", nil
+		return nil
 	case strings.HasPrefix(amiType, "WINDOWS"), amiType == "CUSTOM":
-		return "", fmt.Errorf("AMI type %s is not served (use an ARM_64 or x86_64 Linux type)", amiType)
+		return fmt.Errorf("AMI type %s is not served (use an ARM_64 Linux type)", amiType)
 	case strings.Contains(amiType, "ARM_64"):
-		return "arm64", nil
-	case strings.Contains(amiType, "x86_64"):
-		return "amd64", nil
+		return nil
 	}
-	return "", fmt.Errorf("AMI type %s is not served (use an ARM_64 or x86_64 type)", amiType)
+	return fmt.Errorf("AMI type %s is not served: nodes are arm64 only (use an ARM_64 type, e.g. %s)", amiType, DefaultAMIType)
 }
 
 // DefaultAMIType is reported for node groups created without one.

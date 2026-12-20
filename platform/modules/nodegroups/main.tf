@@ -45,8 +45,7 @@ variable "node_groups" {
     # Cotton Cloud's AWS-memory scale is applied to the instance type;
     # memory overrides it ("6Gi"), as a tag.
     memory = optional(string)
-    # AL2023_ARM_64_STANDARD (Graviton) by default; AL2023_x86_64_STANDARD
-    # for amd64 nodes (Rosetta on a Mac).
+    # An ARM_64 type (Graviton): Cotton Cloud runs arm64 nodes only.
     ami_type = optional(string, "AL2023_ARM_64_STANDARD")
     # The cluster autoscaler owns desired_size once it runs.
     autoscaled = optional(bool, false)

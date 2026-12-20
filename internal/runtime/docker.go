@@ -130,9 +130,6 @@ type Docker interface {
 	VM(ctx context.Context) (VM, error)
 	// DiskUsage measures volumes and images. It can take seconds.
 	DiskUsage(ctx context.Context) (DiskUsage, error)
-	// PullPlatform pulls an image for another platform (linux/amd64) and
-	// tags it as tag, so containers created from tag run it emulated.
-	PullPlatform(ctx context.Context, ref, platform, tag string) error
 	// RunOnce runs a container to completion and removes it, returning
 	// its exit code and output.
 	RunOnce(ctx context.Context, spec ContainerSpec) (int, string, error)
@@ -510,21 +507,6 @@ func (d *dockerClient) DiskUsage(ctx context.Context) (DiskUsage, error) {
 		out.BuildCacheBytes += b.Size
 	}
 	return out, nil
-}
-
-func (d *dockerClient) PullPlatform(ctx context.Context, ref, platform, tag string) error {
-	if insp, err := d.c.ImageInspect(ctx, tag); err == nil && platform == insp.Os+"/"+insp.Architecture {
-		return nil
-	}
-	slog.Info("pulling image", "image", ref, "platform", platform)
-	rc, err := d.c.ImagePull(ctx, ref, image.PullOptions{Platform: platform})
-	if err != nil {
-		return fmt.Errorf("pull %s for %s: %w", ref, platform, err)
-	}
-	if err := drainPull(ref, rc); err != nil {
-		return err
-	}
-	return d.c.ImageTag(ctx, ref, tag)
 }
 
 func (d *dockerClient) RunOnce(ctx context.Context, spec ContainerSpec) (int, string, error) {

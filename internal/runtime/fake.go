@@ -32,8 +32,6 @@ type FakeDocker struct {
 	// FakeDisk is what DiskUsage reports; without volumes, every volume
 	// is listed empty.
 	FakeDisk DiskUsage
-	// Pulled records PullPlatform: tag -> ref@platform.
-	Pulled map[string]string
 	// Runs records RunOnce.
 	Runs []ContainerSpec
 	// Files holds copied files, "container:/path" -> content.
@@ -362,19 +360,6 @@ func (f *FakeDocker) DiskUsage(ctx context.Context) (DiskUsage, error) {
 		}
 	}
 	return du, nil
-}
-
-func (f *FakeDocker) PullPlatform(ctx context.Context, ref, platform, tag string) error {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if f.Fail != nil {
-		return f.Fail
-	}
-	if f.Pulled == nil {
-		f.Pulled = map[string]string{}
-	}
-	f.Pulled[tag] = ref + "@" + platform
-	return nil
 }
 
 func (f *FakeDocker) RunOnce(ctx context.Context, spec ContainerSpec) (int, string, error) {

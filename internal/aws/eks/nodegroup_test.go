@@ -154,6 +154,10 @@ func TestNodegroupValidation(t *testing.T) {
 		NodeRole: sdkaws.String("r"), Subnets: f.subnets, AmiType: types.AMITypesWindowsCore2022X8664}); code(err) != aws.NotImplementedCode {
 		t.Errorf("windows AMI: %v", err)
 	}
+	if _, err := f.c.CreateNodegroup(ctx, &sdkeks.CreateNodegroupInput{ClusterName: sdkaws.String("dev"), NodegroupName: sdkaws.String("c"),
+		NodeRole: sdkaws.String("r"), Subnets: f.subnets, AmiType: types.AMITypesAl2023X8664Standard}); code(err) != aws.NotImplementedCode {
+		t.Errorf("x86_64 AMI (nodes are arm64 only): %v", err)
+	}
 	if _, err := f.c.UpdateNodegroupVersion(ctx, &sdkeks.UpdateNodegroupVersionInput{ClusterName: sdkaws.String("dev"), NodegroupName: sdkaws.String("a")}); code(err) != aws.NotImplementedCode {
 		t.Errorf("version update: %v", err)
 	}
