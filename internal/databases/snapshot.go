@@ -44,7 +44,9 @@ func PostgresBackup(user, password, dbName string) Backup {
 	return Backup{
 		Dump: []string{"sh", "-c", env + "pg_dumpall -U " + shellQuote(user) + " -f " + DumpPath},
 		Restore: []string{"sh", "-c", "set -o pipefail; " + skip + " | " + env +
-			"psql -q -v ON_ERROR_STOP=1 -U " + shellQuote(user) + " -d postgres >/dev/null"},
+			// In the instance's database: a plain SQL seed lands there, and a
+			// pg_dumpall dump switches databases itself.
+			"psql -q -v ON_ERROR_STOP=1 -U " + shellQuote(user) + " -d " + shellQuote(dbName) + " >/dev/null"},
 		Ext: "sql",
 	}
 }

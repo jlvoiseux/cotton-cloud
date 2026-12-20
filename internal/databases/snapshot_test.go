@@ -26,6 +26,10 @@ func TestSnapshotAndRestore(t *testing.T) {
 	engine, _ := Postgres("17", "admin", "pw", "game", 5432, 0)
 	engine.ReadyOutput = ""
 	backup := PostgresBackup("admin", "pw", "game")
+	// A plain SQL seed runs in the instance's database.
+	if !strings.Contains(backup.Restore[2], "-d 'game'") {
+		t.Errorf("restore does not run in the instance's database: %s", backup.Restore[2])
+	}
 	var restore *Restore
 	var final string
 	r := &Reconciler{Instance: "t", Store: st, Docker: docker, Desired: func(*store.Object) (Desired, error) {
