@@ -178,8 +178,10 @@ A VPC is a Docker network. Subnets, security groups, internet and NAT gateways, 
 route tables are records that EC2 clients can create, describe and tag. They do not filter or
 route anything: every container on a VPC network can reach every other one.
 
-A VPC peering connection, once accepted, attaches the requester's containers to the
-accepter's network, so the requester can reach the accepter but not the other way round.
+A VPC peering connection, once accepted, attaches the requester's cluster nodes to the
+accepter's network, so pods in the requester reach the accepter's databases and nodes. It is
+one-way: the requester's databases are not attached, and its nodes drop connections opened
+from the accepter's network, so nothing in the accepter can reach into the requester.
 
 Route 53 private hosted zones are served by a DNS server that every cluster's CoreDNS forwards
 to. To resolve them from the Mac as well, run once:
@@ -218,7 +220,7 @@ the VPC; `cotton endpoints` also lists the port each one has on the Mac.
 
 | Tag | Effect |
 |---|---|
-| `cotton.cloud/seed` = `fixture.sql` | data loaded when an RDS instance or DocumentDB cluster is first created, from a file in the seed directory (`~/.cotton/seeds`, `-seed-dir`) |
+| `cotton.cloud/seed` = `fixture.sql` | data loaded when an RDS instance or DocumentDB cluster is first created, from a file in the seed directory (`~/.cotton/seeds`, `-seed-dir`): for PostgreSQL, SQL run in the instance's database (`db_name`) or a `pg_dumpall` dump; for DocumentDB, a `mongodump --gzip --archive` |
 | `cotton.cloud/seed` = `snapshot:<snapshot id>` | the same, from a snapshot |
 | `cotton.cloud/maxmemory-policy` = `allkeys-lru` | eviction policy of a cache |
 
