@@ -101,6 +101,7 @@ func TestNodegroups(t *testing.T) {
 	}
 
 	h.requireAutoscaling(ctx, kube)
+	h.requireNodes(ctx, kube, model.K3dServerName(instance, "e2e"), game0)
 
 	h.tofu(dir, "destroy", "-auto-approve")
 	h.waitFor("everything gone", 120*time.Second, func() bool {
@@ -110,6 +111,38 @@ func TestNodegroups(t *testing.T) {
 	if err := exec.Command("docker", "volume", "inspect", model.ClusterRetainVolume(instance, "e2e")).Run(); err != nil {
 		t.Errorf("gp3-retain volume with data removed with its cluster: %v", err)
 	}
+}
+
+// requireNodes checks what Cotton Cloud sets on node containers: the
+// control plane's memory cap, the image age limit, the API server's name on
+// the VPC, and the Mac's address, which must survive a restart by Docker.
+func (h *harness) requireNodes(ctx context.Context, kube kubernetes.Interface, server, agent string) {
+	h.t.Helper()
+	run := func(args ...string) string {
+		out, err := exec.Command("docker", args...).CombinedOutput()
+		if err != nil {
+			h.t.Errorf("docker %s: %v\n%s", strings.Join(args, " "), err, out)
+		}
+		return string(out)
+	}
+	if mem := strings.TrimSpace(run("inspect", "-f", "{{.HostConfig.Memory}}", server)); mem != "2147483648" {
+		h.t.Errorf("control plane capped at %s bytes", mem)
+	}
+	for _, n := range []string{server, agent} {
+		cfg, err := kube.CoreV1().RESTClient().Get().AbsPath("/api/v1/nodes/" + n + "/proxy/configz").DoRaw(ctx)
+		if err != nil || !strings.Contains(string(cfg), `"imageMaximumGCAge":"24h0m0s"`) {
+			h.t.Errorf("%s keeps unused images: %v", n, err)
+		}
+	}
+	run("exec", agent, "nslookup", model.ClusterHostname("e2e"))
+	for _, n := range []string{agent, server} {
+		run("restart", n)
+		run("exec", n, "grep", "host.k3d.internal", "/etc/hosts")
+	}
+	h.waitFor("API server after its restart", 2*time.Minute, func() bool {
+		_, err := kube.CoreV1().Nodes().Get(ctx, agent, metav1.GetOptions{})
+		return err == nil
+	})
 }
 
 // requirePodIdentity runs the AWS CLI in a pod of the associated service

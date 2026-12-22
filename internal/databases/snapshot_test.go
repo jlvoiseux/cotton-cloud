@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -25,7 +26,7 @@ func TestSnapshotAndRestore(t *testing.T) {
 
 	engine, _ := Postgres("17", "admin", "pw", "game", 5432, 0)
 	engine.ReadyOutput = ""
-	backup := PostgresBackup("admin", "pw", "game")
+	backup := PostgresBackup("admin", "pw", "game", 5432)
 	// A plain SQL seed runs in the instance's database.
 	if !strings.Contains(backup.Restore[2], "-d 'game'") {
 		t.Errorf("restore does not run in the instance's database: %s", backup.Restore[2])
@@ -124,7 +125,7 @@ func testDB(t *testing.T) (context.Context, *store.Store, *runtime.FakeDocker, *
 	engine.ReadyOutput = ""
 	restore := &Restore{}
 	r := &Reconciler{Instance: "t", Store: st, Docker: docker, Desired: func(*store.Object) (Desired, error) {
-		d := Desired{VPCID: "vpc-1", Service: "rds", Engine: engine, Backup: PostgresBackup("admin", "pw", "game"),
+		d := Desired{VPCID: "vpc-1", Service: "rds", Engine: engine, Backup: PostgresBackup("admin", "pw", "game", 5432),
 			FinalSnapshotKind: model.KindDBSnapshot, FinalSnapshot: "last"}
 		if restore.ID != "" {
 			d.Restore = restore
@@ -145,7 +146,7 @@ func TestFinalSnapshotOfStoppedDatabase(t *testing.T) {
 	st.MarkDeleting(db.Kind, db.ID)
 
 	sr := &SnapshotReconciler{Store: st, Docker: docker, Dir: t.TempDir(), SourceKind: model.KindDBInstance,
-		Backup: func(model.DBSnapshotSpec) Backup { return PostgresBackup("admin", "pw", "game") }}
+		Backup: func(model.DBSnapshotSpec) Backup { return PostgresBackup("admin", "pw", "game", 5432) }}
 	docker.Files = map[string][]byte{"t-rds-game-db:" + DumpPath: []byte("dump")}
 	snap, _ := st.Create(model.KindDBSnapshot, "last", "game-db", model.DBSnapshotSpec{Source: "game-db"}, nil)
 	if out, err := sr.Reconcile(ctx, snap); err != nil || out.Status.(model.DBSnapshotStatus).File == "" {
@@ -164,7 +165,7 @@ func TestFinalSnapshotFails(t *testing.T) {
 	db, _ = st.Get(db.Kind, db.ID)
 
 	sr := &SnapshotReconciler{Store: st, Docker: docker, Dir: t.TempDir(), SourceKind: model.KindDBInstance,
-		Backup: func(model.DBSnapshotSpec) Backup { return PostgresBackup("admin", "pw", "game") }}
+		Backup: func(model.DBSnapshotSpec) Backup { return PostgresBackup("admin", "pw", "game", 5432) }}
 	docker.ExecFunc = func(_ string, cmd []string) (int, string) {
 		if cmd[0] == "sh" {
 			return 1, "pg_dumpall: error: connection failed"
@@ -243,6 +244,57 @@ func TestRestoreRetry(t *testing.T) {
 	}
 	if len(rec.removed) != 1 || rec.removed[0] != "t-rds-copy-data" {
 		t.Errorf("volumes removed: %v", rec.removed)
+	}
+}
+
+// A dump sets the master password back to the one it was taken with: the
+// database gets its own again, and a second load changes nothing.
+func TestRestoreKeepsTheNewPassword(t *testing.T) {
+	ctx, st, docker, r, _ := testDB(t)
+	file := filepath.Join(t.TempDir(), "dump")
+	os.WriteFile(file, []byte("x"), 0o600)
+	held := "new-password"
+	docker.ExecFunc = func(_ string, cmd []string) (int, string) {
+		script := cmd[len(cmd)-1]
+		switch {
+		case strings.Contains(script, "mongorestore"):
+			if !strings.Contains(script, "--port 27018") {
+				t.Errorf("restore on another port: %s", script)
+			}
+			held = "source-password"
+		case strings.Contains(script, "changeUserPassword"):
+			if cmd[slices.Index(cmd, "-p")+1] != held {
+				return 1, "Authentication failed."
+			}
+			held = "new-password"
+		}
+		return 0, "1"
+	}
+	r.Desired = func(*store.Object) (Desired, error) {
+		e, err := MongoDB("5.0.0", "horde", "new-password", 27018, 0)
+		return Desired{VPCID: "vpc-1", Service: "docdb", Engine: e, Password: "new-password", Backup: MongoBackup("horde", "new-password", 27018),
+			Restore: &Restore{ID: "nightly", File: file, Password: "source-password"}}, err
+	}
+	db, _ := st.Create(model.KindDBCluster, "copy", "", model.DBClusterSpec{}, nil)
+	out, err := r.Reconcile(ctx, db)
+	if err != nil || out.Status.(model.DBStatus).Restored != "nightly" || held != "new-password" {
+		t.Errorf("restored %+v, %v; the database holds %s", out, err, held)
+	}
+}
+
+// A database that cannot run (a bad tag, a class set by hand) can still be
+// deleted.
+func TestFinalizeWithoutARunnableSpec(t *testing.T) {
+	ctx, st, docker, r, _ := testDB(t)
+	db, _ := st.Create(model.KindDBInstance, "game-db", "", model.DBInstanceSpec{}, nil)
+	if _, err := r.Reconcile(ctx, db); err != nil {
+		t.Fatal(err)
+	}
+	r.Desired = func(*store.Object) (Desired, error) {
+		return Desired{Service: "rds"}, errors.New("unknown instance class")
+	}
+	if err := r.Finalize(ctx, db); err != nil || docker.Containers["t-rds-game-db"] != nil {
+		t.Errorf("finalize: %v, container %+v", err, docker.Containers["t-rds-game-db"])
 	}
 }
 

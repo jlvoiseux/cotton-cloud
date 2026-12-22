@@ -19,6 +19,7 @@ package s3proxy
 
 import (
 	"bytes"
+	"context"
 	"encoding/xml"
 	"io"
 	"log/slog"
@@ -48,7 +49,13 @@ type createBucketConfiguration struct {
 // when not nil, returns the store's filer address, which ListBuckets is
 // answered from (see ListBuckets).
 func New(backend func() string, tags Tags, configs *Configs, filer func() string) http.Handler {
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	// Objects pass through as stored: asking for gzip on the client's
+	// behalf would unpack those stored compressed.
+	transport.DisableCompression = true
+	transport.MaxIdleConnsPerHost = 128 // one host, many parallel transfers
 	rp := &httputil.ReverseProxy{
+		Transport: transport,
 		Rewrite: func(r *httputil.ProxyRequest) {
 			u, _ := url.Parse(backend())
 			r.SetURL(u)
@@ -75,7 +82,7 @@ func New(backend func() string, tags Tags, configs *Configs, filer func() string
 		}
 		if configs != nil {
 			if bucket, sub, ok := subResource(r); ok {
-				serveSubResource(w, r, *configs, bucket, sub, func() bool { return bucketExists(backend(), bucket) })
+				serveSubResource(w, r, *configs, bucket, sub, func() (bool, error) { return bucketExists(r.Context(), backend(), bucket) })
 				return
 			}
 		}
@@ -146,17 +153,17 @@ func virtualBucket(hostport string) string {
 
 // bucketExists asks the store (unsigned: the store serves the Mac's
 // requests without checking signatures, as the proxy does).
-func bucketExists(backend, bucket string) bool {
-	req, err := http.NewRequest(http.MethodHead, strings.TrimSuffix(backend, "/")+"/"+url.PathEscape(bucket), nil)
+func bucketExists(ctx context.Context, backend, bucket string) (bool, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodHead, strings.TrimSuffix(backend, "/")+"/"+url.PathEscape(bucket), nil)
 	if err != nil {
-		return false
+		return false, err
 	}
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
-		return false
+		return false, err
 	}
 	resp.Body.Close()
-	return resp.StatusCode != http.StatusNotFound
+	return resp.StatusCode != http.StatusNotFound, nil
 }
 
 type statusRecorder struct {

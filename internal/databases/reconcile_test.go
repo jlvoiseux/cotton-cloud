@@ -112,6 +112,9 @@ func TestEngineVersions(t *testing.T) {
 	if _, err := Valkey("redis", "5.0.6", "", 6379, 0, ""); err == nil {
 		t.Error("redis 5 accepted")
 	}
+	if _, err := Valkey("valkey", "8.0", "", 6379, 0, "allkeys-lur"); err == nil {
+		t.Error("unknown eviction policy accepted")
+	}
 	if _, err := MongoDB("5.0.0", "u", "p", 27017, 0); err != nil {
 		t.Error(err)
 	}

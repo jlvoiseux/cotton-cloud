@@ -81,7 +81,7 @@ func (r *NodegroupReconciler) Reconcile(ctx context.Context, o *store.Object) (r
 	existing := map[int]runtime.NodeInfo{}
 	for _, n := range nodes {
 		i := model.NodeIndex(r.Instance, spec.Cluster, spec.Name, n.Name)
-		if !slices.Contains(indices, i) {
+		if !slices.Contains(indices, i) || n.Outdated {
 			if err := r.removeNode(ctx, kube, n.Name); err != nil {
 				return reconcile.Outcome{}, err
 			}
@@ -113,6 +113,15 @@ func (r *NodegroupReconciler) Reconcile(ctx context.Context, o *store.Object) (r
 
 	var prev model.EKSNodegroupStatus
 	o.DecodeStatus(&prev)
+	// A node removed by a pass that was cut short, or by hand, before its
+	// Node object was.
+	for _, name := range prev.Nodes {
+		if !slices.Contains(names, name) {
+			if err := forgetNode(ctx, kube, name); err != nil {
+				return reconcile.Outcome{}, err
+			}
+		}
+	}
 	status := model.EKSNodegroupStatus{Nodes: names, Labels: kubeLabels(spec), Taints: kubeTaints(spec),
 		MemoryBytes: size.MemoryBytes, VCPUs: size.VCPUs}
 	// Active once every node has registered with the cluster, with the

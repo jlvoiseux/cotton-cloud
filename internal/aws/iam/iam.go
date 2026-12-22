@@ -74,6 +74,10 @@ type roleResult struct {
 	Role    role     `xml:"Role"`
 }
 
+// escape URL-encodes a policy document as IAM does (RFC 3986: a space is
+// %20, not +).
+func escape(doc string) string { return strings.ReplaceAll(url.QueryEscape(doc), "+", "%20") }
+
 func (s *service) role(o *store.Object) role {
 	var spec model.IAMRoleSpec
 	o.DecodeSpec(&spec)
@@ -83,7 +87,7 @@ func (s *service) role(o *store.Object) role {
 		RoleID:   spec.RoleID,
 		Arn:      s.id.GlobalARN("iam", "role"+spec.Path+o.ID),
 		// AWS returns the trust policy URL-encoded.
-		AssumeRolePolicyDocument: url.QueryEscape(spec.AssumeRolePolicyDocument),
+		AssumeRolePolicyDocument: escape(spec.AssumeRolePolicyDocument),
 		CreateDate:               spec.CreateDate,
 		Description:              spec.Description,
 		MaxSessionDuration:       spec.MaxSessionDuration,
@@ -297,7 +301,7 @@ func (s *service) getRolePolicy(ctx context.Context, p aws.Params) (any, error) 
 	if err != nil {
 		return nil, err
 	}
-	return &getRolePolicyResult{RoleName: spec.Role, PolicyName: spec.Name, PolicyDocument: url.QueryEscape(spec.Document)}, nil
+	return &getRolePolicyResult{RoleName: spec.Role, PolicyName: spec.Name, PolicyDocument: escape(spec.Document)}, nil
 }
 
 func (s *service) deleteRolePolicy(ctx context.Context, p aws.Params) (any, error) {

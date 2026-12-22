@@ -105,6 +105,11 @@ func (s *service) createSubnet(ctx context.Context, p aws.Params) (any, error) {
 		}
 	}
 	az := p.String("AvailabilityZone")
+	for _, z := range s.zones() {
+		if z.ZoneID == p.String("AvailabilityZoneId") {
+			az = z.ZoneName
+		}
+	}
 	if az == "" {
 		az = s.id.Region + "a"
 	}

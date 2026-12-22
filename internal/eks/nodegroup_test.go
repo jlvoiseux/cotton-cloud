@@ -215,3 +215,52 @@ func TestNodegroupFixedPortsOnNodeZero(t *testing.T) {
 		t.Errorf("node 1 ports = %+v", p)
 	}
 }
+
+// A node whose container went before its Node object (a scale-down cut
+// short) does not stay behind as NotReady.
+func TestNodegroupForgetsRemovedNodes(t *testing.T) {
+	st, fc, r := nodegroupFixture(t, model.EKSNodegroupSpec{Name: "game", MaxSize: 2, DesiredSize: 2})
+	r.Clusters = fc
+	ctx := context.Background()
+	fc.Create(ctx, runtime.ClusterSpec{Name: "t-dev"})
+	st.UpdateStatus(model.KindEKSCluster, "dev", store.StatusUpdate{Phase: store.PhaseActive})
+	out, err := r.Reconcile(ctx, get(t, st, "dev/game"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.UpdateStatus(model.KindEKSNodegroup, "dev/game", store.StatusUpdate{Phase: store.PhaseActive, Status: out.Status})
+	o := get(t, st, "dev/game")
+	var spec model.EKSNodegroupSpec
+	o.DecodeSpec(&spec)
+	spec.DesiredSize = 1
+	st.UpdateSpec(o.Kind, o.ID, spec)
+	gone := out.Status.(model.EKSNodegroupStatus).Nodes[1]
+	fc.DeleteNode(ctx, gone)
+	if _, err := r.Reconcile(ctx, get(t, st, "dev/game")); err != nil {
+		t.Fatal(err)
+	}
+	nodes, _ := fc.Cluster("t-dev").Kube.CoreV1().Nodes().List(ctx, metav1.ListOptions{})
+	if len(nodes.Items) != 1 || nodes.Items[0].Name == gone {
+		t.Errorf("%d Node objects left", len(nodes.Items))
+	}
+}
+
+func TestNodegroupReplacesOutdatedNodes(t *testing.T) {
+	st, fc, r := nodegroupFixture(t, model.EKSNodegroupSpec{Name: "game", MaxSize: 2, DesiredSize: 2})
+	r.Clusters = fc
+	ctx := context.Background()
+	fc.Create(ctx, runtime.ClusterSpec{Name: "t-dev"})
+	st.UpdateStatus(model.KindEKSCluster, "dev", store.StatusUpdate{Phase: store.PhaseActive})
+	if _, err := r.Reconcile(ctx, get(t, st, "dev/game")); err != nil {
+		t.Fatal(err)
+	}
+	c := fc.Cluster("t-dev")
+	old, kept := c.Nodes["t-dev-game-0"], c.Nodes["t-dev-game-1"]
+	old.Outdated = true
+	if _, err := r.Reconcile(ctx, get(t, st, "dev/game")); err != nil {
+		t.Fatal(err)
+	}
+	if n := c.Nodes["t-dev-game-0"]; n == nil || n == old || c.Nodes["t-dev-game-1"] != kept {
+		t.Errorf("nodes = %v; want only the outdated one replaced", c.Nodes)
+	}
+}

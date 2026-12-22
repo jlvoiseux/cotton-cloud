@@ -15,7 +15,7 @@ import (
 
 // KindEndpoint records a cluster's listener port, so it stays the same
 // across restarts and the autoscaler's config with it. Its status records
-// the port the cluster's autoscaler was last deployed with: a record with
+// what the cluster's autoscaler was last deployed with: a record with
 // no cluster autoscaled any more means a deployment to remove, even after
 // a restart.
 const KindEndpoint = "autoscaler-endpoint"
@@ -29,7 +29,7 @@ type endpointSpec struct {
 }
 
 type endpointStatus struct {
-	Applied int `json:"applied,omitempty"`
+	Applied string `json:"appliedHash,omitempty"`
 }
 
 // Listeners runs one gRPC server per cluster.
@@ -93,21 +93,22 @@ func (l *Listeners) Ensure(cluster string) (int, error) {
 	return port, nil
 }
 
-// Applied returns the port the cluster's autoscaler was last deployed
-// with (0 for none yet), and false when the cluster has no endpoint.
-func (l *Listeners) Applied(cluster string) (int, bool) {
+// Applied returns the hash of what the cluster's autoscaler was last
+// deployed with ("" for none yet), and false when the cluster has no
+// endpoint.
+func (l *Listeners) Applied(cluster string) (string, bool) {
 	o, err := l.Store.Get(KindEndpoint, cluster)
 	if err != nil {
-		return 0, false
+		return "", false
 	}
 	var st endpointStatus
 	o.DecodeStatus(&st)
 	return st.Applied, true
 }
 
-// SetApplied records the port the cluster's autoscaler was deployed with.
-func (l *Listeners) SetApplied(cluster string, port int) error {
-	return l.Store.UpdateStatus(KindEndpoint, cluster, store.StatusUpdate{Phase: store.PhaseActive, Status: endpointStatus{Applied: port}})
+// SetApplied records what the cluster's autoscaler was deployed with.
+func (l *Listeners) SetApplied(cluster, hash string) error {
+	return l.Store.UpdateStatus(KindEndpoint, cluster, store.StatusUpdate{Phase: store.PhaseActive, Status: endpointStatus{Applied: hash}})
 }
 
 // Stop stops a cluster's server and forgets its endpoint.

@@ -2,6 +2,9 @@ package app
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"log/slog"
 	"time"
 
@@ -35,6 +38,17 @@ func autoscaledClusters(st *store.Store) map[string]bool {
 		}
 	}
 	return out
+}
+
+// deployed identifies objects applied to a cluster: another version of
+// Cotton Cloud applies others, and a cluster created again (it has a new
+// CA) holds none.
+func deployed(cluster *store.Object, objs []any) string {
+	var st model.EKSClusterStatus
+	cluster.DecodeStatus(&st)
+	b, _ := json.Marshal(objs)
+	sum := sha256.Sum256(append(b, st.CAData...))
+	return hex.EncodeToString(sum[:8])
 }
 
 // syncAutoscalers deploys the autoscaler where it is wanted and removes it
@@ -74,14 +88,16 @@ func (a *App) syncAutoscalers(ctx context.Context) {
 			slog.Error("autoscaler provider", "cluster", c.ID, "error", err)
 			continue
 		}
-		if applied == port {
+		objs := autoscaler.Objects("host.k3d.internal", port)
+		hash := deployed(c, objs)
+		if applied == hash {
 			continue
 		}
-		if err := eks.ApplyObjects(ctx, kube, autoscaler.Objects("host.k3d.internal", port)); err != nil {
+		if err := eks.ApplyObjects(ctx, kube, objs); err != nil {
 			slog.Warn("apply cluster autoscaler", "cluster", c.ID, "error", err)
 			continue
 		}
-		if err := a.Autoscalers.SetApplied(c.ID, port); err != nil {
+		if err := a.Autoscalers.SetApplied(c.ID, hash); err != nil {
 			slog.Warn("record cluster autoscaler", "cluster", c.ID, "error", err)
 			continue
 		}

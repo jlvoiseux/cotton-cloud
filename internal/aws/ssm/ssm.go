@@ -110,6 +110,12 @@ func (s *service) arn(name string) string {
 
 func (s *service) get(name string) (*store.Object, Spec, error) {
 	var spec Spec
+	// An ARN names a parameter too, without telling /name from name.
+	if rest, ok := strings.CutPrefix(name, s.arn("")); ok {
+		if name = rest; strings.Contains(rest, "/") {
+			name = "/" + rest
+		}
+	}
 	o, err := s.store.Get(Kind, name)
 	if apierr.IsNotFound(err) {
 		return nil, spec, ssmError("ParameterNotFound", "no parameter "+name)
@@ -207,9 +213,9 @@ func (s *service) putParameter(ctx context.Context, p aws.Params) (any, error) {
 	return map[string]any{"Version": v.Version, "Tier": v.Tier}, nil
 }
 
-// selector splits name:version.
+// selector splits name:version; the name may be an ARN.
 func selector(full string) (name, sel string) {
-	if i := strings.LastIndex(full, ":"); i > 0 {
+	if i := strings.LastIndex(full, ":"); i > strings.LastIndex(full, "/") && i > 0 {
 		return full[:i], full[i+1:]
 	}
 	return full, ""
@@ -284,11 +290,9 @@ func (s *service) all() ([]*store.Object, error) {
 func page[T any](items []T, p aws.Params, def int) ([]T, string) {
 	start := 0
 	fmt.Sscan(p.String("NextToken"), &start)
-	if start > len(items) {
-		start = len(items)
-	}
+	start = min(max(start, 0), len(items))
 	n := p.Int("MaxResults", def)
-	if n <= 0 {
+	if n <= 0 || n > def {
 		n = def
 	}
 	end := min(start+n, len(items))
@@ -310,7 +314,7 @@ func (s *service) getParametersByPath(ctx context.Context, p aws.Params) (any, e
 	if err != nil {
 		return nil, err
 	}
-	var out []any
+	out := []any{}
 	for _, o := range objs {
 		rest, ok := strings.CutPrefix(o.ID, prefix)
 		if !ok || (!recursive && strings.Contains(rest, "/")) {
@@ -340,6 +344,9 @@ func (s *service) getParametersByPath(ctx context.Context, p aws.Params) (any, e
 func matchFilters(o *store.Object, filters []aws.Params) (bool, error) {
 	for _, f := range filters {
 		key, option := f.String("Key"), f.String("Option")
+		if !slices.Contains([]string{"", "Equals", "BeginsWith", "OneLevel", "Recursive"}, option) {
+			return false, aws.NotImplemented("ssm", "the parameter filter option "+option)
+		}
 		values := f.Strings("Values")
 		ok := false
 		switch {
@@ -374,7 +381,7 @@ func (s *service) describeParameters(ctx context.Context, p aws.Params) (any, er
 	if p.Has("Filters") {
 		return nil, aws.NotImplemented("ssm", "DescribeParameters with Filters (use ParameterFilters)")
 	}
-	var out []any
+	out := []any{}
 	for _, o := range objs {
 		ok, err := matchFilters(o, p.List("ParameterFilters"))
 		if err != nil {

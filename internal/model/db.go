@@ -55,7 +55,8 @@ type DBSnapshotStatus struct {
 
 // TagSeed seeds a new database once it is up, from a dump in the seed
 // directory (a SQL file for Postgres, a mongodump --archive --gzip for
-// DocumentDB) or from a snapshot ("snapshot:<id>").
+// DocumentDB) or from a snapshot ("snapshot:<id>"). It is read when the
+// database is created: changing it later never touches the data.
 const TagSeed = "cotton.cloud/seed"
 
 // SubnetGroupSpec is an RDS/DocumentDB or ElastiCache subnet group: a
@@ -110,8 +111,10 @@ type DBInstanceSpec struct {
 	MonitoringInterval  int      `json:"monitoringInterval"`
 	CACertificate       string   `json:"caCertificate"`
 	CreatedAt           string   `json:"createdAt"`
-	// RestoreFrom is the snapshot the instance was restored from.
+	// RestoreFrom is the snapshot the instance was restored from; Seed is
+	// TagSeed when it was created.
 	RestoreFrom string `json:"restoreFrom,omitempty"`
+	Seed        string `json:"seed,omitempty"`
 	// FinalSnapshot is taken before the instance is deleted.
 	FinalSnapshot string `json:"finalSnapshot,omitempty"`
 }
@@ -140,7 +143,8 @@ type DBClusterSpec struct {
 	ParameterGroup     string   `json:"parameterGroup"`
 	LogExports         []string `json:"logExports"`
 	CreatedAt          string   `json:"createdAt"`
-	RestoreFrom        string   `json:"restoreFrom,omitempty"`
+	RestoreFrom        string   `json:"restoreFrom,omitempty"` // as DBInstanceSpec's
+	Seed               string   `json:"seed,omitempty"`
 	FinalSnapshot      string   `json:"finalSnapshot,omitempty"`
 }
 

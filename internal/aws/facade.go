@@ -7,6 +7,7 @@ import (
 	"context"
 	"log/slog"
 	"net/http"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -135,6 +136,9 @@ func (w *statusWriter) WriteHeader(code int) {
 	w.ResponseWriter.WriteHeader(code)
 }
 
+// readOnly matches the operations that change nothing.
+var readOnly = regexp.MustCompile("^(Get|List|Describe)")
+
 // serveQuery answers a query protocol request and returns its operation.
 func (f *Facade) serveQuery(w http.ResponseWriter, r *http.Request, s *QueryService, requestID string) (op string) {
 	qr, err := protocol.DecodeQueryRequest(r)
@@ -144,6 +148,11 @@ func (f *Facade) serveQuery(w http.ResponseWriter, r *http.Request, s *QueryServ
 	}
 	op = qr.Action
 	log := slog.With("service", s.Name, "action", qr.Action)
+	if r.Method != http.MethodPost && !readOnly.MatchString(op) {
+		// Any web page can make the browser send a GET; SDKs POST.
+		writeQueryError(w, s, &Error{Code: "InvalidAction", Message: op + " needs a POST request", Status: http.StatusMethodNotAllowed}, requestID)
+		return
+	}
 	action, ok := s.Actions[qr.Action]
 	if !ok {
 		log.Warn("not implemented")

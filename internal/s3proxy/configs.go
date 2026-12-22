@@ -131,14 +131,20 @@ func subResource(r *http.Request) (bucket, sub string, ok bool) {
 func s3Error(w http.ResponseWriter, status int, code, message, resource string) {
 	w.Header().Set("Content-Type", "application/xml")
 	w.WriteHeader(status)
-	fmt.Fprintf(w, `<?xml version="1.0" encoding="UTF-8"?><Error><Code>%s</Code><Message>%s</Message><Resource>%s</Resource></Error>`,
-		code, message, resource)
+	io.WriteString(w, xml.Header)
+	xml.NewEncoder(w).Encode(struct {
+		XMLName                 xml.Name `xml:"Error"`
+		Code, Message, Resource string
+	}{Code: code, Message: message, Resource: resource})
 }
 
 // serveSubResource answers GET, PUT and DELETE of a kept sub-resource,
 // once the bucket is known to exist (exists asks the store).
-func serveSubResource(w http.ResponseWriter, r *http.Request, configs Configs, bucket, sub string, exists func() bool) {
-	if !exists() {
+func serveSubResource(w http.ResponseWriter, r *http.Request, configs Configs, bucket, sub string, exists func() (bool, error)) {
+	if ok, err := exists(); err != nil {
+		s3Error(w, http.StatusServiceUnavailable, "ServiceUnavailable", err.Error(), "/"+bucket)
+		return
+	} else if !ok {
 		s3Error(w, http.StatusNotFound, "NoSuchBucket", "no such bucket", "/"+bucket)
 		return
 	}

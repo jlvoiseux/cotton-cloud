@@ -386,7 +386,11 @@ func (s *service) createReplicationGroup(ctx context.Context, p aws.Params) (any
 			spec.EngineVersion = databases.DefaultValkeyVersion
 		}
 	}
-	if _, err := databases.Valkey(spec.Engine, spec.EngineVersion, spec.AuthToken, spec.Port, 0, ""); err != nil {
+	tags := p.Tags("Tags")
+	if _, err := databases.Valkey(spec.Engine, spec.EngineVersion, spec.AuthToken, spec.Port, 0, tags[model.TagMaxMemoryPolicy]); err != nil {
+		return nil, aws.Invalid("%s", err)
+	}
+	if err := model.CheckMemoryTag(tags); err != nil {
 		return nil, aws.Invalid("%s", err)
 	}
 	if spec.NodeType == "" {
@@ -424,7 +428,7 @@ func (s *service) createReplicationGroup(ctx context.Context, p aws.Params) (any
 	var gs model.SubnetGroupSpec
 	g.DecodeSpec(&gs)
 	spec.SubnetGroup, spec.VPCID = g.ID, gs.VPCID
-	o, err := s.store.Create(model.KindCacheReplicationGroup, id, g.ID, spec, p.Tags("Tags"))
+	o, err := s.store.Create(model.KindCacheReplicationGroup, id, g.ID, spec, tags)
 	if err != nil {
 		if apierr.IsAlreadyExists(err) {
 			return nil, aws.Fault("ReplicationGroupAlreadyExists", http.StatusBadRequest, "replication group %s exists already", id)

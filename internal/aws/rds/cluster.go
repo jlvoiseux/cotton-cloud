@@ -94,7 +94,7 @@ func (s *service) cluster(o *store.Object) xmlDBCluster {
 		// One container serves writer and readers.
 		x.Endpoint, x.ReaderEndpoint = status.Address, status.Address
 	}
-	members, _ := s.store.ListChildren(model.KindDBInstance, o.ID)
+	members, _ := ClusterMembers(s.store, o.ID)
 	for i, m := range members {
 		var ms model.DBInstanceSpec
 		m.DecodeSpec(&ms)
@@ -103,6 +103,17 @@ func (s *service) cluster(o *store.Object) xmlDBCluster {
 		})
 	}
 	return x
+}
+
+// ClusterMembers are a cluster's instances. An RDS instance's parent is
+// its subnet group, which may have the cluster's name.
+func ClusterMembers(st *store.Store, cluster string) ([]*store.Object, error) {
+	objs, err := st.ListChildren(model.KindDBInstance, cluster)
+	return slices.DeleteFunc(objs, func(o *store.Object) bool {
+		var spec model.DBInstanceSpec
+		o.DecodeSpec(&spec)
+		return spec.Cluster != cluster
+	}), err
 }
 
 type clusterResult struct {
@@ -154,6 +165,10 @@ func (s *service) newCluster(p aws.Params, restoreFrom string) (any, error) {
 		LogExports:         nonNil(p.Strings("EnableCloudwatchLogsExports")),
 		CreatedAt:          time.Now().UTC().Format(time.RFC3339),
 		RestoreFrom:        restoreFrom,
+		Seed:               p.Tags("Tags")[model.TagSeed],
+	}
+	if err := model.CheckMemoryTag(p.Tags("Tags")); err != nil {
+		return nil, aws.Invalid("%s", err)
 	}
 	if spec.EngineVersion == "" {
 		spec.EngineVersion = databases.DefaultDocDBVersion
@@ -272,13 +287,16 @@ func (s *service) deleteCluster(ctx context.Context, p aws.Params) (any, error) 
 	if err != nil {
 		return nil, err
 	}
+	if o.Deleting {
+		return clusterResult{DBCluster: s.cluster(o)}, nil
+	}
 	var spec model.DBClusterSpec
 	o.DecodeSpec(&spec)
 	if spec.DeletionProtection {
 		return nil, aws.Fault("InvalidParameterCombination", http.StatusBadRequest,
 			"cluster has deletion protection on: disable deletion protection to delete it")
 	}
-	members, err := s.store.ListChildren(model.KindDBInstance, o.ID)
+	members, err := ClusterMembers(s.store, o.ID)
 	if err != nil {
 		return nil, err
 	}

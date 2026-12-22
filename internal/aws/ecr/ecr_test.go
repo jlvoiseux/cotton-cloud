@@ -141,6 +141,19 @@ func TestImages(t *testing.T) {
 	if err != nil || len(del.ImageIds) != 1 || len(del.Failures) != 1 {
 		t.Errorf("batch delete = %+v, %v", del, err)
 	}
+	// One of two tags: the registry could only delete both.
+	del, err = c.BatchDeleteImage(ctx, &sdkecr.BatchDeleteImageInput{RepositoryName: sdkaws.String("app"),
+		ImageIds: []types.ImageIdentifier{{ImageTag: sdkaws.String("v1")}}})
+	if err != nil || len(del.ImageIds) != 0 || len(del.Failures) != 1 || len(fake.Tags("app")) != 2 {
+		t.Errorf("delete one of two tags = %+v, %v; tags %v", del, err, fake.Tags("app"))
+	}
+	fake.Push("app", "v2", "sha256:ccc")
+	fake.Push("app", "v2-again", "sha256:ccc")
+	del, err = c.BatchDeleteImage(ctx, &sdkecr.BatchDeleteImageInput{RepositoryName: sdkaws.String("app"),
+		ImageIds: []types.ImageIdentifier{{ImageTag: sdkaws.String("v2")}, {ImageTag: sdkaws.String("v2-again")}}})
+	if err != nil || len(del.ImageIds) != 2 || len(del.Failures) != 0 {
+		t.Errorf("delete every tag = %+v, %v", del, err)
+	}
 	if _, err := c.DeleteRepository(ctx, &sdkecr.DeleteRepositoryInput{RepositoryName: sdkaws.String("app"), Force: true}); err != nil {
 		t.Fatalf("force delete: %v", err)
 	}
@@ -188,5 +201,32 @@ func TestDeleteMarksGC(t *testing.T) {
 	}
 	if _, err := c.DeleteRepository(ctx, &sdkecr.DeleteRepositoryInput{RepositoryName: sdkaws.String("app"), Force: true}); err != nil || !pending() {
 		t.Errorf("forced delete while down: %v, pending %v", err, pending())
+	}
+}
+
+func TestImmutable(t *testing.T) {
+	st, _ := store.Open(":memory:")
+	defer st.Close()
+	f := aws.NewFacade()
+	f.AddJSON(ecr.New(aws.Identity{AccountID: "123456789012", Region: "us-east-1", Partition: "aws"}, st, nil, func() string { return "h" }))
+	srv := httptest.NewServer(f)
+	defer srv.Close()
+	c, ctx := sdkecr.NewFromConfig(awstest.Config(t, srv)), context.Background()
+	if _, err := c.CreateRepository(ctx, &sdkecr.CreateRepositoryInput{RepositoryName: sdkaws.String("cos/api"), ImageTagMutability: "NEVER"}); code(err) != "InvalidParameterException" {
+		t.Errorf("unknown mutability: %v", err)
+	}
+	if _, err := c.CreateRepository(ctx, &sdkecr.CreateRepositoryInput{RepositoryName: sdkaws.String("cos/api"), ImageTagMutability: types.ImageTagMutabilityImmutable}); err != nil {
+		t.Fatal(err)
+	}
+	check := ecr.Immutable(st)
+	if fixed, err := check("cos/api"); err != nil || !fixed {
+		t.Errorf("immutable = %v, %v", fixed, err)
+	}
+	if fixed, err := check("unknown"); err != nil || fixed {
+		t.Errorf("unknown repository = %v, %v", fixed, err)
+	}
+	c.PutImageTagMutability(ctx, &sdkecr.PutImageTagMutabilityInput{RepositoryName: sdkaws.String("cos/api"), ImageTagMutability: types.ImageTagMutabilityMutable})
+	if fixed, _ := check("cos/api"); fixed {
+		t.Error("still immutable after PutImageTagMutability")
 	}
 }

@@ -181,8 +181,12 @@ func List(st *store.Store) ([]Environment, error) {
 // Set stops or starts an environment. Starting one starts the measure of
 // its bring-up.
 func Set(st *store.Store, env string, stopped bool) error {
-	_, err := st.Get(model.KindEnvironment, env)
+	var before model.EnvironmentSpec
+	o, err := st.Get(model.KindEnvironment, env)
 	exists := err == nil
+	if exists {
+		o.DecodeSpec(&before)
+	}
 	switch {
 	case exists:
 		if err := st.UpdateSpec(model.KindEnvironment, env, model.EnvironmentSpec{Stopped: stopped}); err != nil {
@@ -194,7 +198,7 @@ func Set(st *store.Store, env string, stopped bool) error {
 		}
 	}
 	// Running is the default: an environment never stopped needs no record.
-	if !stopped && exists {
+	if !stopped && before.Stopped {
 		if err := st.UpdateStatus(model.KindEnvironment, env, store.StatusUpdate{Phase: store.PhaseActive, Status: status{Since: time.Now()}}); err != nil {
 			return err
 		}

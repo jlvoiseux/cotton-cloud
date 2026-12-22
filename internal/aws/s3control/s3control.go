@@ -12,6 +12,7 @@ import (
 	"encoding/xml"
 	"io"
 	"net/http"
+	"sync"
 
 	"github.com/jlvoiseux/cotton-cloud/internal/apierr"
 	"github.com/jlvoiseux/cotton-cloud/internal/aws"
@@ -77,6 +78,8 @@ type BucketTags struct{ Store *store.Store }
 func bucketARN(bucket string) string { return "arn:aws:s3:::" + bucket }
 
 func (b BucketTags) SetBucketTags(bucket string, tags map[string]string) error {
+	mu.Lock()
+	defer mu.Unlock()
 	return put(b.Store, bucketARN(bucket), tags)
 }
 
@@ -85,8 +88,12 @@ func (b BucketTags) SetBucketTags(bucket string, tags map[string]string) error {
 func (b BucketTags) Get(bucket string) map[string]string { return get(b.Store, bucketARN(bucket)) }
 
 func (b BucketTags) DeleteBucketTags(bucket string) error {
-	return put(b.Store, bucketARN(bucket), nil)
+	return b.SetBucketTags(bucket, nil)
 }
+
+// mu makes put and update, which look before they write, atomic: S3
+// Control and the S3 proxy call them at once.
+var mu sync.Mutex
 
 func get(st *store.Store, arn string) map[string]string {
 	o, err := st.Get(Kind, arn)
@@ -113,6 +120,8 @@ func put(st *store.Store, arn string, tags map[string]string) error {
 
 // update changes a resource's tags.
 func update(st *store.Store, arn string, set map[string]string, remove []string) error {
+	mu.Lock()
+	defer mu.Unlock()
 	tags, err := st.UpdateTags(Kind, arn, set, remove)
 	if apierr.IsNotFound(err) {
 		return put(st, arn, set)

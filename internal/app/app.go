@@ -182,6 +182,7 @@ func New(cfg Config) (a *App, err error) {
 		return ep.HostEndpoint
 	})
 	a.registry = reg
+	a.Facade.HandleInternal("GET "+registry.CheckPath+"/v2/{path...}", reg.CheckPush(ecr.Immutable(st)))
 	a.Facade.AddJSON(ecr.New(id, st, reg, a.registryHost))
 	a.Facade.AddJSON(ssm.New(id, st))
 	a.Facade.AddRest(route53.New(id, st))
@@ -303,21 +304,24 @@ func (a *App) Run(ctx context.Context) error {
 		}
 		a.every(ctx, 5*time.Second, func(context.Context) { a.Stack.SyncTargets(a.Store) })
 	}
+	front, err := registryFront(a.Config, portOf(a.Server.Addr()))
+	if err != nil {
+		return fmt.Errorf("registry front: %w", err)
+	}
+	a.Regional.Services[front.Name] = front
 	if err := a.Regional.Ensure(a.Store); err != nil {
 		return err
 	}
 	// Cluster nodes reach the API on the host through host.k3d.internal,
 	// which k3d maps to the host on every platform.
 	a.clusterReconciler.WebhookURL = "http://host.k3d.internal:" + portOf(a.Server.Addr()) + "/_cotton/eks/authenticate"
+	s3 := a.Regional.Services["s3"]
 	podIdentity := &eks.PodIdentityConfig{
 		WebhookURL: "https://host.k3d.internal:" + portOf(a.Webhooks.Addr()),
 		CABundle:   a.webhookCA,
 		APIURL:     "http://host.k3d.internal:" + portOf(a.Server.Addr()),
 		Region:     a.Config.Region,
-		S3URL: func() string {
-			ep, _ := regional.Endpoint(a.Store, "s3")
-			return ep.NetworkEndpoint
-		},
+		S3URL:      fmt.Sprintf("http://%s:%d", s3.Hostname, s3.ContainerPort),
 	}
 	a.podIdentity.Store(podIdentity)
 	a.addonReconciler.PodIdentity = podIdentity
@@ -461,7 +465,7 @@ func portOf(addr string) string {
 // default, so pushes need no TLS. "" until the registry is up, when its
 // port is picked at random.
 func (a *App) registryHost() string {
-	if ep, ok := regional.Endpoint(a.Store, "ecr"); ok {
+	if ep, ok := regional.Endpoint(a.Store, "ecr-front"); ok {
 		return "127.0.0.1:" + registry.Port(ep.HostEndpoint)
 	}
 	if a.Config.RegistryPort != 0 {
@@ -476,7 +480,7 @@ func (a *App) registryHost() string {
 // the registry is up.
 func (a *App) registriesConfig() (string, bool) {
 	host := a.registryHost()
-	if _, ok := regional.Endpoint(a.Store, "ecr"); !ok || host == "" {
+	if _, ok := regional.Endpoint(a.Store, "ecr-front"); !ok || host == "" {
 		return "", false
 	}
 	endpoint := fmt.Sprintf("http://%s:5000", registryHostname)

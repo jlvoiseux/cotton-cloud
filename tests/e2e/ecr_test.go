@@ -39,6 +39,16 @@ func TestECR(t *testing.T) {
 	docker(t, "push", image)
 	t.Cleanup(func() { exec.Command("docker", "rmi", image).Run() })
 
+	// Its tags are immutable: another image over v1 is refused.
+	docker(t, "pull", "busybox:1.36")
+	docker(t, "tag", "busybox:1.36", image)
+	if out, err := exec.Command("docker", "push", image).CombinedOutput(); err == nil || !strings.Contains(string(out), "repository is immutable") {
+		t.Errorf("push over v1: %v\n%s", err, out)
+	}
+	docker(t, "tag", "busybox:1.36", repo+":v2")
+	docker(t, "push", repo+":v2")
+	docker(t, "rmi", repo+":v2")
+
 	ctx := context.Background()
 	kube, err := h.app.Clusters.Kube(ctx, model.K3dClusterName(instance, "e2e"))
 	if err != nil {
@@ -64,7 +74,7 @@ func TestECR(t *testing.T) {
 		BaseEndpoint: sdkaws.String("http://localhost:" + port(h.app.Server.Addr())),
 	})
 	imgs, err := client.DescribeImages(ctx, &sdkecr.DescribeImagesInput{RepositoryName: sdkaws.String("e2e/echo")})
-	if err != nil || len(imgs.ImageDetails) != 1 || imgs.ImageDetails[0].ImageTags[0] != "v1" {
+	if err != nil || len(imgs.ImageDetails) != 2 {
 		t.Errorf("DescribeImages = %+v, %v", imgs, err)
 	}
 

@@ -138,6 +138,10 @@ func (s *service) routeState(r rtRoute) string {
 		if _, err := s.store.Get(kindNATGateway, r.NATGatewayID); err != nil {
 			return "blackhole"
 		}
+	case r.PeeringID != "":
+		if o, err := s.store.Get(model.KindVPCPeering, r.PeeringID); err != nil || o.Deleting {
+			return "blackhole"
+		}
 	}
 	return "active"
 }

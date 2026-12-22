@@ -4,6 +4,7 @@ package registrytest
 import (
 	"encoding/json"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -17,10 +18,14 @@ type Fake struct {
 	repos map[string]map[string]string
 	// Created is the config's creation time of a digest; none by default.
 	Created map[string]time.Time
+	// Children makes a digest an index of others.
+	Children map[string][]string
+	// Deleted are the manifests deleted, in order.
+	Deleted []string
 }
 
 func NewFake() *Fake {
-	return &Fake{repos: map[string]map[string]string{}, Created: map[string]time.Time{}}
+	return &Fake{repos: map[string]map[string]string{}, Created: map[string]time.Time{}, Children: map[string][]string{}}
 }
 
 func (f *Fake) Push(repo, tag, digest string) {
@@ -69,6 +74,9 @@ func (f *Fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if tag == ref || d == ref {
 			digest = d
 		}
+		if slices.Contains(f.Children[d], ref) {
+			digest = ref
+		}
 	}
 	if digest == "" {
 		http.NotFound(w, r)
@@ -77,9 +85,19 @@ func (f *Fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet:
 		w.Header().Set("Docker-Content-Digest", digest)
+		if children := f.Children[digest]; len(children) > 0 {
+			var manifests []map[string]string
+			for _, c := range children {
+				manifests = append(manifests, map[string]string{"digest": c})
+			}
+			w.Header().Set("Content-Type", "application/vnd.oci.image.index.v1+json")
+			json.NewEncoder(w).Encode(map[string]any{"manifests": manifests})
+			return
+		}
 		w.Header().Set("Content-Type", "application/vnd.oci.image.manifest.v1+json")
 		w.Write([]byte(`{"config":{"size":100,"digest":"config-` + digest + `"},"layers":[{"size":1000},{"size":24}]}`))
 	case http.MethodDelete:
+		f.Deleted = append(f.Deleted, digest)
 		for tag, d := range f.repos[repo] {
 			if d == digest {
 				delete(f.repos[repo], tag)

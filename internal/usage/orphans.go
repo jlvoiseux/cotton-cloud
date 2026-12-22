@@ -47,6 +47,9 @@ type Orphans struct {
 	Docker     runtime.Docker
 	Clusters   runtime.Clusters
 	VolumesDir string
+	// VolumeSizes is the size of each Docker volume, as last measured: a
+	// page listing orphans must not measure every volume. May be nil.
+	VolumeSizes func() map[string]int64
 }
 
 func (o *Orphans) clusters() (map[string]*store.Object, error) {
@@ -73,8 +76,8 @@ func (o *Orphans) List(ctx context.Context) ([]Orphan, error) {
 		return nil, err
 	}
 	var sizes map[string]int64
-	if du, err := o.Docker.DiskUsage(ctx); err == nil {
-		sizes = du.Volumes
+	if o.VolumeSizes != nil {
+		sizes = o.VolumeSizes()
 	}
 	for _, v := range vols {
 		cl, ok := model.RetainVolumeCluster(o.Instance, v)

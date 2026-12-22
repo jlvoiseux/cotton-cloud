@@ -88,6 +88,12 @@ func TestBringUp(t *testing.T) {
 		t.Error("measured again without a start")
 	}
 
+	// Starting one that runs changes nothing.
+	Set(st, "dev", false)
+	if bringUp() != first {
+		t.Error("starting a running environment dropped its bring-up")
+	}
+
 	// A stop and start measures from the start.
 	Set(st, "dev", true)
 	if bringUp() != 0 {

@@ -92,6 +92,13 @@ func TestClusterLifecycle(t *testing.T) {
 	if err != nil || up.Update.Status != types.UpdateStatusSuccessful {
 		t.Errorf("update = %+v, %v", up, err)
 	}
+	// Nothing is left to do on a cluster that is stopped.
+	o, _ := f.st.Get(model.KindEKSCluster, "dev")
+	f.st.UpdateStatus(model.KindEKSCluster, "dev", store.StatusUpdate{Phase: store.PhaseStopped, ObservedGeneration: o.Generation})
+	du, err := f.c.DescribeUpdate(ctx, &sdkeks.DescribeUpdateInput{Name: sdkaws.String("dev"), UpdateId: up.Update.Id})
+	if err != nil || du.Update.Status != types.UpdateStatusSuccessful {
+		t.Errorf("update of a stopped cluster = %+v, %v", du, err)
+	}
 
 	if _, err := f.c.DeleteCluster(ctx, &sdkeks.DeleteClusterInput{Name: sdkaws.String("dev")}); err != nil {
 		t.Fatal(err)

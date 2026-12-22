@@ -36,12 +36,15 @@ func (a *App) runRetention(ctx context.Context) {
 			}
 		}
 		if _, up := a.s3Client(); up && time.Since(lastS3) >= s3RetentionInterval {
-			lastS3 = time.Now()
+			// A failed run is tried again at the next turn, not a day later.
 			res, err := s3Runner.Run(ctx)
 			if err != nil {
 				slog.Error("s3 lifecycle", "error", err)
-			} else if len(res.Expired)+len(res.Aborted) > 0 {
-				slog.Info("s3 lifecycle", "expired", res.Expired, "aborted", res.Aborted)
+			} else {
+				lastS3 = time.Now()
+				if len(res.Expired)+len(res.Aborted) > 0 {
+					slog.Info("s3 lifecycle", "expired", res.Expired, "aborted", res.Aborted)
+				}
 			}
 		}
 		select {

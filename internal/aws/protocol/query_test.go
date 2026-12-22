@@ -81,10 +81,10 @@ func TestParseDeeplyNested(t *testing.T) {
 
 func TestParseIpPermissions(t *testing.T) {
 	params := map[string][]string{
-		"IpPermissions.1.IpProtocol":           {"tcp"},
-		"IpPermissions.1.FromPort":             {"80"},
-		"IpPermissions.1.ToPort":               {"80"},
-		"IpPermissions.1.IpRanges.1.CidrIp":   {"0.0.0.0/0"},
+		"IpPermissions.1.IpProtocol":        {"tcp"},
+		"IpPermissions.1.FromPort":          {"80"},
+		"IpPermissions.1.ToPort":            {"80"},
+		"IpPermissions.1.IpRanges.1.CidrIp": {"0.0.0.0/0"},
 	}
 	result := ParseQueryParams(params)
 	perms := result["IpPermissions"].([]any)

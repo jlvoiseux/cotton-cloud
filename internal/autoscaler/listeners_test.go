@@ -21,10 +21,10 @@ func TestListenersAppliedAndPrune(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if applied, known := l.Applied("dev"); !known || applied != 0 {
-		t.Fatalf("before deploying: %d, %v", applied, known)
+	if applied, known := l.Applied("dev"); !known || applied != "" {
+		t.Fatalf("before deploying: %q, %v", applied, known)
 	}
-	if err := l.SetApplied("dev", port); err != nil {
+	if err := l.SetApplied("dev", "hash"); err != nil {
 		t.Fatal(err)
 	}
 
@@ -32,8 +32,8 @@ func TestListenersAppliedAndPrune(t *testing.T) {
 	l.Shutdown()
 	l = &Listeners{Instance: "cc", Store: st}
 	defer l.Shutdown()
-	if applied, known := l.Applied("dev"); !known || applied != port {
-		t.Fatalf("after a restart: %d, %v; want %d", applied, known, port)
+	if applied, known := l.Applied("dev"); !known || applied != "hash" {
+		t.Fatalf("after a restart: %q, %v", applied, known)
 	}
 	if again, err := l.Ensure("dev"); err != nil || again != port {
 		t.Errorf("port after a restart = %d, %v; want %d", again, err, port)

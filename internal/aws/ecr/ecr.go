@@ -4,12 +4,15 @@
 package ecr
 
 import (
+	"cmp"
 	"context"
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -121,6 +124,9 @@ func (s *service) createRepository(ctx context.Context, p aws.Params) (any, erro
 		CreatedAt:          float64(time.Now().Unix()),
 	}
 	if v := p.String("imageTagMutability"); v != "" {
+		if err := checkMutability(v); err != nil {
+			return nil, err
+		}
 		spec.ImageTagMutability = v
 	}
 	if len(p.List("imageTagMutabilityExclusionFilters")) > 0 {
@@ -191,8 +197,13 @@ func (s *service) deleteRepository(ctx context.Context, p aws.Params) (any, erro
 		return nil, ecrError("RepositoryNotEmptyException",
 			fmt.Sprintf("repository %s in registry %s holds images: delete them first, or force", o.ID, s.id.AccountID))
 	}
-	for _, img := range images {
-		if err := s.registry.Delete(ctx, o.ID, img.Digest); err != nil {
+	if len(images) > 0 {
+		digests := knownDigests(o)
+		for _, img := range images {
+			digests = append(digests, img.Digest)
+		}
+		slices.Sort(digests)
+		if err := s.registry.Delete(ctx, o.ID, slices.Compact(digests), nil); err != nil {
 			return nil, err
 		}
 	}
@@ -232,9 +243,38 @@ func (s *service) update(p aws.Params, change func(*model.ECRRepositorySpec)) (*
 	return o, spec, nil
 }
 
+func checkMutability(v string) error {
+	if v != "MUTABLE" && v != immutable {
+		return invalid("imageTagMutability must be MUTABLE or IMMUTABLE")
+	}
+	return nil
+}
+
+const immutable = "IMMUTABLE"
+
+// Immutable reports whether a repository's tags are, for the registry's
+// front. A repository ECR does not know takes any push.
+func Immutable(st *store.Store) func(repo string) (bool, error) {
+	return func(repo string) (bool, error) {
+		o, err := st.Get(model.KindECRRepository, repo)
+		if apierr.IsNotFound(err) {
+			return false, nil
+		}
+		if err != nil {
+			return false, err
+		}
+		var spec model.ECRRepositorySpec
+		err = o.DecodeSpec(&spec)
+		return spec.ImageTagMutability == immutable, err
+	}
+}
+
 func (s *service) putImageTagMutability(ctx context.Context, p aws.Params) (any, error) {
 	v, err := p.Required("imageTagMutability")
 	if err != nil {
+		return nil, err
+	}
+	if err := checkMutability(v); err != nil {
 		return nil, err
 	}
 	o, spec, err := s.update(p, func(spec *model.ECRRepositorySpec) { spec.ImageTagMutability = v })
@@ -369,6 +409,14 @@ func (s *service) imagesByDigest(ctx context.Context, repo string) (map[string][
 	return byDigest, digests, nil
 }
 
+// knownDigests are the images of a repository the retention runner knows,
+// tagged or not: the registry lists only tags.
+func knownDigests(o *store.Object) []string {
+	var known retention.ECRStatus
+	o.DecodeStatus(&known)
+	return slices.Collect(maps.Keys(known.Images))
+}
+
 // selected filters digests by imageIds (tags or digests), if any.
 func selected(p aws.Params, byDigest map[string][]registry.Image, digests []string) ([]string, []map[string]any) {
 	ids := p.List("imageIds")
@@ -464,18 +512,37 @@ func (s *service) batchDeleteImage(ctx context.Context, p aws.Params) (any, erro
 	if err != nil {
 		return nil, err
 	}
+	if len(p.List("imageIds")) == 0 {
+		return nil, invalid("imageIds is required")
+	}
 	byDigest, digests, err := s.imagesByDigest(ctx, o.ID)
 	if err != nil {
 		return nil, s.registryError(err)
 	}
 	sel, failures := selected(p, byDigest, digests)
-	// The registry deletes manifests, not tags: deleting one tag of an
-	// image with several would delete them all.
+	slices.Sort(sel)
+	sel = slices.Compact(sel)
+	// The registry deletes manifests, not tags: one tag of an image with
+	// others is refused rather than deleting them all.
+	named := map[string]bool{}
+	for _, id := range p.List("imageIds") {
+		named[cmp.Or(id.String("imageDigest"), id.String("imageTag"))] = true
+	}
+	sel = slices.DeleteFunc(sel, func(d string) bool {
+		for _, img := range byDigest[d] {
+			if !named[d] && !named[img.Tag] {
+				failures = append(failures, map[string]any{"imageId": map[string]string{"imageDigest": d}, "failureCode": "InvalidImageTag",
+					"failureReason": "the image has other tags (" + img.Tag + "): Cotton Cloud deletes whole images; name its digest, or every tag"})
+				return true
+			}
+		}
+		return false
+	})
+	if err := s.registry.Delete(ctx, o.ID, sel, knownDigests(o)); err != nil {
+		return nil, err
+	}
 	deleted := []map[string]string{}
 	for _, d := range sel {
-		if err := s.registry.Delete(ctx, o.ID, d); err != nil {
-			return nil, err
-		}
 		for _, img := range byDigest[d] {
 			deleted = append(deleted, map[string]string{"imageDigest": d, "imageTag": img.Tag})
 		}

@@ -7,6 +7,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/jlvoiseux/cotton-cloud/internal/store"
 )
 
 type memTags struct {
@@ -123,5 +125,38 @@ func TestVirtualHostedStyle(t *testing.T) {
 	}
 	if _, ok := tags.tags["cos-backups"]; !ok {
 		t.Error("virtual-hosted CreateBucket not tracked")
+	}
+}
+
+// Objects stored compressed reach clients as stored, and a store that
+// does not answer is not a missing bucket.
+func TestProxyLeavesObjectsAndFailuresAsTheyAre(t *testing.T) {
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Accept-Encoding") != "" {
+			t.Errorf("the proxy asked for %s", r.Header.Get("Accept-Encoding"))
+		}
+		w.Header().Set("Content-Encoding", "gzip")
+		w.Write([]byte("stored bytes"))
+	}))
+	st, _ := store.Open(":memory:")
+	defer st.Close()
+	proxy := httptest.NewServer(New(func() string { return backend.URL }, &memTags{}, &Configs{Store: st}, nil))
+	defer proxy.Close()
+	client := &http.Client{Transport: &http.Transport{DisableCompression: true}}
+	get := func(path string) (int, string) {
+		resp, err := client.Get(proxy.URL + path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		b, _ := io.ReadAll(resp.Body)
+		return resp.StatusCode, string(b)
+	}
+	if code, body := get("/bucket/dump.gz"); code != http.StatusOK || body != "stored bytes" {
+		t.Errorf("object: %d %q", code, body)
+	}
+	backend.Close()
+	if code, body := get("/a&b?lifecycle"); code != http.StatusServiceUnavailable || !strings.Contains(body, "/a&amp;b") {
+		t.Errorf("sub-resource while the store is down: %d %s", code, body)
 	}
 }

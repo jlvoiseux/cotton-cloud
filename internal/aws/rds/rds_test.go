@@ -215,7 +215,7 @@ func TestSnapshots(t *testing.T) {
 		t.Fatalf("describe %+v %v", desc, err)
 	}
 	restored, err := f.rds.RestoreDBInstanceFromDBSnapshot(ctx, &sdkrds.RestoreDBInstanceFromDBSnapshotInput{
-		DBInstanceIdentifier: sdkaws.String("dev-db"), DBSnapshotIdentifier: sdkaws.String("nightly"), DBInstanceClass: sdkaws.String("db.t4g.micro")})
+		DBInstanceIdentifier: sdkaws.String("dev-db"), DBSnapshotIdentifier: snap.DBSnapshot.DBSnapshotArn, DBInstanceClass: sdkaws.String("db.t4g.micro")})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -292,5 +292,59 @@ func TestClusterSnapshots(t *testing.T) {
 	}
 	if _, err := f.st.Get(model.KindDBClusterSnapshot, "horde-final"); err != nil {
 		t.Error(err)
+	}
+}
+
+// What cannot run is refused when it is asked for, and a seed is what the
+// tag said at creation.
+func TestCreateChecks(t *testing.T) {
+	f := setup(t)
+	ctx := context.Background()
+	f.subnetGroup(t, "subnet-a", "subnet-b")
+	create := func(id string, tags ...types.Tag) error {
+		_, err := f.rds.CreateDBInstance(ctx, &sdkrds.CreateDBInstanceInput{
+			DBInstanceIdentifier: &id, Engine: sdkaws.String("postgres"), DBInstanceClass: sdkaws.String("db.t4g.small"),
+			AllocatedStorage: sdkaws.Int32(20), MasterUsername: sdkaws.String("app"), MasterUserPassword: sdkaws.String("secret"),
+			DBSubnetGroupName: sdkaws.String("db"), Tags: tags})
+		return err
+	}
+	tag := func(k, v string) types.Tag { return types.Tag{Key: &k, Value: &v} }
+	if err := create("bad", tag(model.TagMemory, "lots")); code(err) != "InvalidParameterValue" {
+		t.Errorf("bad memory tag: %v", err)
+	}
+	if err := create("game", tag(model.TagSeed, "fixture.sql")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.rds.AddTagsToResource(ctx, &sdkrds.AddTagsToResourceInput{ResourceName: sdkaws.String("arn:aws:rds:us-east-1:123456789012:db:game"),
+		Tags: []types.Tag{tag(model.TagSeed, "other.sql")}}); err != nil {
+		t.Fatal(err)
+	}
+	o, _ := f.st.Get(model.KindDBInstance, "game")
+	var spec model.DBInstanceSpec
+	o.DecodeSpec(&spec)
+	if spec.Seed != "fixture.sql" {
+		t.Errorf("seed %q", spec.Seed)
+	}
+	if _, err := f.rds.ModifyDBInstance(ctx, &sdkrds.ModifyDBInstanceInput{DBInstanceIdentifier: sdkaws.String("game"),
+		DBInstanceClass: sdkaws.String("db.z9.huge")}); code(err) != "InvalidParameterValue" {
+		t.Errorf("unknown class: %v", err)
+	}
+	del := &sdkrds.DeleteDBInstanceInput{DBInstanceIdentifier: sdkaws.String("game"), SkipFinalSnapshot: sdkaws.Bool(true)}
+	if _, err := f.rds.DeleteDBInstance(ctx, del); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.rds.DeleteDBInstance(ctx, del); code(err) != "InvalidDBInstanceState" {
+		t.Errorf("second delete: %v", err)
+	}
+}
+
+// An RDS instance in a subnet group with a cluster's name is not a member.
+func TestClusterMembers(t *testing.T) {
+	f := setup(t)
+	f.st.Create(model.KindDBInstance, "game", "shared", model.DBInstanceSpec{SubnetGroup: "shared"}, nil)
+	f.st.Create(model.KindDBInstance, "docs-0", "shared", model.DBInstanceSpec{Cluster: "shared"}, nil)
+	members, err := rds.ClusterMembers(f.st, "shared")
+	if err != nil || len(members) != 1 || members[0].ID != "docs-0" {
+		t.Errorf("members %v, %v", members, err)
 	}
 }

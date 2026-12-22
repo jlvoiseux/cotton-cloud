@@ -5,6 +5,7 @@
 package e2e
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"net"
@@ -17,11 +18,20 @@ import (
 	"time"
 
 	"github.com/jlvoiseux/cotton-cloud/internal/app"
+	"github.com/jlvoiseux/cotton-cloud/internal/model"
 	"github.com/jlvoiseux/cotton-cloud/internal/regional"
 )
 
 // Instance is the name of the test instance; it is purged before and after.
-const instance = "cottone2e"
+// Different tests can run side by side, each run with its own name, of which
+// none starts with another, and its own E2E_API_PORT, 60 apart.
+var instance = cmp.Or(os.Getenv("E2E_INSTANCE"), "cottone2e")
+
+func init() {
+	if p, err := strconv.Atoi(os.Getenv("E2E_API_PORT")); err == nil {
+		model.APIPortFirst, model.APIPortLast = p, p+59
+	}
+}
 
 type harness struct {
 	t   *testing.T
@@ -60,6 +70,7 @@ func startWith(t *testing.T, configure func(*app.Config)) *harness {
 		// its VM, where docker push runs.
 		RegistryPort: freePort(t),
 		GrafanaPort:  0,
+		ServerMemory: "2g", // the default of cotton serve
 	}
 	if configure != nil {
 		configure(&cfg)
@@ -140,7 +151,7 @@ func listenAddr() string {
 }
 
 func pluginCache(t *testing.T) string {
-	dir := filepath.Join(os.TempDir(), "cotton-e2e-plugin-cache")
+	dir := filepath.Join(os.TempDir(), instance+"-plugin-cache") // not safe to share between runs
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}

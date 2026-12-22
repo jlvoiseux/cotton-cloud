@@ -1,18 +1,23 @@
 package app
 
 import (
+	"crypto/sha256"
+	"fmt"
+	"os"
 	"path/filepath"
 
 	"github.com/jlvoiseux/cotton-cloud/internal/headlamp"
 	"github.com/jlvoiseux/cotton-cloud/internal/model"
 	"github.com/jlvoiseux/cotton-cloud/internal/observability"
 	"github.com/jlvoiseux/cotton-cloud/internal/regional"
+	"github.com/jlvoiseux/cotton-cloud/internal/registry"
 )
 
 // Images are pinned; all publish arm64 builds.
 const (
 	imageSeaweedFS = "chrislusf/seaweedfs:4.03"
 	imageRegistry  = "registry:2.8.3"
+	imageNginx     = "nginx:1.28.0-alpine-slim"
 )
 
 // regionalServices defines the services every VPC shares.
@@ -39,6 +44,7 @@ func regionalServices(cfg Config) *regional.Set {
 				// The filer, for the S3 proxy's ListBuckets: the store
 				// shows no bucket to requests without an IAM identity.
 				ExtraPorts: map[string]int{"filer": 8888},
+				Memory:     2 * model.GiB,
 			},
 			"ecr": {
 				Name:  "ecr",
@@ -50,10 +56,11 @@ func regionalServices(cfg Config) *regional.Set {
 					// Metrics for Prometheus, on the VPC networks only.
 					"REGISTRY_HTTP_DEBUG_ADDR=:5001", "REGISTRY_HTTP_DEBUG_PROMETHEUS_ENABLED=true"},
 				ContainerPort: 5000,
-				HostPort:      cfg.RegistryPort,
-				Hostname:      registryHostname,
-				ProbePath:     "/v2/",
-				Mounts:        []string{ecrVolume + ":/var/lib/registry"},
+				// Clients go through the front (registryFront).
+				Hostname:  registryStoreHostname,
+				ProbePath: "/v2/",
+				Mounts:    []string{ecrVolume + ":/var/lib/registry"},
+				Memory:    512 * model.MiB,
 			},
 		},
 	}
@@ -102,7 +109,35 @@ var mirrors = []mirror{
 	{"registry.k8s.io", "https://registry.k8s.io", "k8s"},
 }
 
-const registryHostname = "registry.cotton.internal"
+const (
+	registryHostname      = "registry.cotton.internal"
+	registryStoreHostname = "registry-store.cotton.internal"
+)
+
+// registryFront writes the configuration of what clients of the registry
+// talk to, and returns its service: see registry.FrontConfig.
+func registryFront(cfg Config, apiPort string) (regional.Service, error) {
+	conf := registry.FrontConfig(registryStoreHostname, apiPort)
+	path := filepath.Join(cfg.DataDir, "registry", "nginx.conf")
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return regional.Service{}, err
+	}
+	if err := os.WriteFile(path, []byte(conf), 0o644); err != nil {
+		return regional.Service{}, err
+	}
+	return regional.Service{
+		Name:          "ecr-front",
+		Image:         imageNginx,
+		Env:           []string{fmt.Sprintf("COTTON_CONFIG_HASH=%x", sha256.Sum256([]byte(conf)))}, // a change recreates it
+		ContainerPort: 5000,
+		HostPort:      cfg.RegistryPort,
+		Hostname:      registryHostname,
+		ProbePath:     "/v2/",
+		Mounts:        []string{filepath.Dir(path) + ":/etc/cotton:ro"},
+		Cmd:           []string{"nginx", "-c", "/etc/cotton/nginx.conf", "-g", "daemon off;"},
+		Memory:        64 * model.MiB,
+	}, nil
+}
 
 func observabilityStack(cfg Config) *observability.Stack {
 	return &observability.Stack{Instance: cfg.Instance, Dir: filepath.Join(cfg.DataDir, "observability"), GrafanaPort: cfg.GrafanaPort}

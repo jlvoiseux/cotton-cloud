@@ -81,6 +81,9 @@ func backup(args []string) error {
 	if err != nil {
 		return err
 	}
+	// Only a folder that is a backup already is cleaned of stale objects.
+	_, err = os.Stat(filepath.Join(dir, "manifest.json"))
+	again := err == nil
 	ctx := context.Background()
 	m := manifest{Time: time.Now().UTC()}
 	stamp := m.Time.Format("20060102-150405")
@@ -139,12 +142,18 @@ func backup(args []string) error {
 		return err
 	}
 	for _, b := range buckets.Buckets {
-		n, size, err := c.downloadBucket(ctx, *b.Name, filepath.Join(dir, "s3", *b.Name))
+		bucketDir := filepath.Join(dir, "s3", *b.Name)
+		saved, size, err := c.downloadBucket(ctx, *b.Name, bucketDir)
 		if err != nil {
 			return err
 		}
+		if again {
+			if err := prune(bucketDir, saved); err != nil {
+				return err
+			}
+		}
 		m.Buckets = append(m.Buckets, *b.Name)
-		fmt.Printf("bucket %s: %d objects, %s\n", *b.Name, n, model.FormatBytes(size))
+		fmt.Printf("bucket %s: %d objects, %s\n", *b.Name, len(saved), model.FormatBytes(size))
 	}
 	out, _ := json.MarshalIndent(m, "", "  ")
 	if err := os.WriteFile(filepath.Join(dir, "manifest.json"), out, 0o600); err != nil {
@@ -193,13 +202,31 @@ func (c *clients) downloadSnapshot(ctx context.Context, key, dir string) error {
 	}
 }
 
-func (c *clients) downloadBucket(ctx context.Context, bucket, dir string) (int, int64, error) {
-	n, total := 0, int64(0)
+// prune removes the files under dir that are not in saved: objects an
+// earlier backup to the same folder had, deleted since. A restore would
+// bring them back.
+func prune(dir string, saved map[string]bool) error {
+	err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() || saved[path] {
+			return err
+		}
+		return os.Remove(path)
+	})
+	if os.IsNotExist(err) {
+		return nil // an empty bucket
+	}
+	return err
+}
+
+// downloadBucket saves every object of a bucket under dir, and returns the
+// files it wrote and their total size.
+func (c *clients) downloadBucket(ctx context.Context, bucket, dir string) (map[string]bool, int64, error) {
+	saved, total := map[string]bool{}, int64(0)
 	p := sdks3.NewListObjectsV2Paginator(c.s3, &sdks3.ListObjectsV2Input{Bucket: &bucket})
 	for p.HasMorePages() {
 		page, err := p.NextPage(ctx)
 		if err != nil {
-			return n, total, err
+			return saved, total, err
 		}
 		for _, o := range page.Contents {
 			key := *o.Key
@@ -208,15 +235,15 @@ func (c *clients) downloadBucket(ctx context.Context, bucket, dir string) (int, 
 			}
 			path := filepath.Join(dir, filepath.FromSlash(key))
 			if !strings.HasPrefix(path, filepath.Clean(dir)+string(filepath.Separator)) {
-				return n, total, fmt.Errorf("object key %q leaves the bucket's folder", key)
+				return saved, total, fmt.Errorf("object key %q leaves the bucket's folder", key)
 			}
 			obj, err := c.s3.GetObject(ctx, &sdks3.GetObjectInput{Bucket: &bucket, Key: &key})
 			if err != nil {
-				return n, total, err
+				return saved, total, err
 			}
 			if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 				obj.Body.Close()
-				return n, total, err
+				return saved, total, err
 			}
 			f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
 			if err == nil {
@@ -227,12 +254,12 @@ func (c *clients) downloadBucket(ctx context.Context, bucket, dir string) (int, 
 			}
 			obj.Body.Close()
 			if err != nil {
-				return n, total, err
+				return saved, total, err
 			}
-			n++
+			saved[path] = true
 		}
 	}
-	return n, total, nil
+	return saved, total, nil
 }
 
 func restore(args []string) error {

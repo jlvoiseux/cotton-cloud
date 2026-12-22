@@ -49,9 +49,9 @@ func (r *Reconciler) Reconcile(ctx context.Context, o *store.Object) (reconcile.
 			return reconcile.Outcome{}, fmt.Errorf("attach %s: %w", name, err)
 		}
 	}
-	// Come back to attach the stragglers soon, and otherwise now and then:
-	// a regional service that is recreated leaves every VPC network.
-	out := reconcile.Outcome{Status: status, RequeueAfter: resync}
+	// Come back to attach the stragglers soon. A regional service that is
+	// recreated leaves every VPC network: the resync attaches it again.
+	out := reconcile.Outcome{Status: status}
 	if pending {
 		out.RequeueAfter = reconcile.DefaultPoll
 	}

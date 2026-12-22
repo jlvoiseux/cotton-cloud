@@ -24,7 +24,7 @@ import (
 )
 
 var testPodIdentity = &PodIdentityConfig{WebhookURL: "https://host.k3d.internal:4571", CABundle: []byte("CA"),
-	APIURL: "http://host.k3d.internal:4566", Region: "us-east-1", S3URL: func() string { return "http://s3.cotton.internal:8333" }}
+	APIURL: "http://host.k3d.internal:4566", Region: "us-east-1", S3URL: "http://s3.cotton.internal:8333"}
 
 func associate(st *store.Store, ns, sa, role string) {
 	st.Create(model.KindEKSPodIdentity, "dev/a-1", "dev", model.EKSPodIdentitySpec{Cluster: "dev", ID: "a-1", Namespace: ns, ServiceAccount: sa, RoleARN: role}, nil)

@@ -11,7 +11,7 @@ into k3d clusters, Docker networks and containers, and keeps them converged.
 | VPC, subnets, peering | a Docker network per VPC; an accepted peering attaches the requester's containers to the accepter's network; subnets, security groups, gateways and route tables are records |
 | Route 53 | hosted zones and records, answered by a DNS server on the Mac and forwarded to from every cluster's CoreDNS |
 | S3 | SeaweedFS, behind a thin proxy on the Mac that also applies lifecycle rules |
-| ECR | an OCI registry, mirrored into every cluster; lifecycle policies applied |
+| ECR | an OCI registry, mirrored into every cluster; lifecycle policies and immutable tags applied |
 | RDS for PostgreSQL, ElastiCache, DocumentDB | one capped container each (Postgres, Valkey, MongoDB) on the VPC network; snapshots as dumps |
 | SSM Parameter Store | parameters, in the store |
 | CloudWatch | Prometheus, Loki, Alertmanager and Grafana, and the `amazon-cloudwatch-observability` add-on (Grafana Alloy, with an OTLP receiver) |
@@ -119,7 +119,7 @@ enforce IAM: any request is accepted, with any credentials.
 
 ```sh
 go test -race ./...                        # unit tests, no Docker
-go test -tags e2e -timeout 60m ./tests/e2e  # OpenTofu against a real instance
+go test -tags e2e -timeout 90m ./tests/e2e  # OpenTofu against a real instance
 ```
 
 The end-to-end tests run a separate instance (`cottone2e`) next to yours. `TestPlatform`

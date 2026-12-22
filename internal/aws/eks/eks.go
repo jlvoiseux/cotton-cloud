@@ -369,7 +369,7 @@ func updateStatus(o *store.Object) string {
 	if o.Phase == store.PhaseFailed && o.ObservedGeneration == o.Generation {
 		return "Failed"
 	}
-	if o.Phase == store.PhaseActive && o.ObservedGeneration == o.Generation {
+	if (o.Phase == store.PhaseActive || o.Phase == store.PhaseStopped) && o.ObservedGeneration == o.Generation {
 		return "Successful"
 	}
 	return "InProgress"

@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -38,7 +39,9 @@ type Desired struct {
 	FinalSnapshotKind, FinalSnapshot string
 }
 
-// Reconciler runs one kind of database. Desired reads an object's spec.
+// Reconciler runs one kind of database. Desired reads an object's spec;
+// with an error it still names the container (Service) if it can, so a
+// database that cannot run can be deleted.
 type Reconciler struct {
 	Instance string
 	Store    *store.Store
@@ -142,6 +145,12 @@ func (r *Reconciler) Reconcile(ctx context.Context, o *store.Object) (reconcile.
 		if err := LoadDump(ctx, r.Docker, name, d.Backup, d.Restore.File); err != nil {
 			return reconcile.Outcome{Status: status}, fmt.Errorf("restore %s: %w", d.Restore.ID, err)
 		}
+		if d.Restore.Password != "" {
+			d.PasswordHistory = append(slices.Clone(d.PasswordHistory), d.Restore.Password)
+		}
+		if err := r.syncPassword(ctx, name, d, &status, ""); err != nil {
+			return reconcile.Outcome{Status: status}, err
+		}
 		status.Restored, status.RestoreStarted = d.Restore.ID, ""
 	}
 	if e := d.Exporter; e != nil {
@@ -154,6 +163,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, o *store.Object) (reconcile.
 			Labels:  runtime.ManagedLabels(r.Instance, o.Kind, o.ID),
 			Network: model.VPCNetworkName(r.Instance, d.VPCID),
 			Aliases: []string{exporter},
+			Memory:  128 * model.MiB,
 		}); err != nil {
 			return reconcile.Outcome{}, fmt.Errorf("exporter: %w", err)
 		}
@@ -169,7 +179,7 @@ func exporterAlias(address string) string { return "exporter." + address }
 // without a final snapshot does.
 func (r *Reconciler) Finalize(ctx context.Context, o *store.Object) error {
 	d, err := r.Desired(o)
-	if err != nil {
+	if d.Service == "" {
 		return err
 	}
 	if wait, err := waitForFinal(r.Store, d.FinalSnapshotKind, d.FinalSnapshot); err != nil || wait {

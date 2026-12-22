@@ -255,6 +255,10 @@ func (s *service) newInstance(p aws.Params, restoreFrom string) (any, error) {
 		CACertificate:       p.String("CACertificateIdentifier"),
 		CreatedAt:           time.Now().UTC().Format(time.RFC3339),
 		RestoreFrom:         restoreFrom,
+		Seed:                p.Tags("Tags")[model.TagSeed],
+	}
+	if err := model.CheckMemoryTag(p.Tags("Tags")); err != nil {
+		return nil, aws.Invalid("%s", err)
 	}
 	if spec.BackupWindow == "" {
 		spec.BackupWindow = "03:00-03:30"
@@ -419,8 +423,11 @@ func (s *service) modifyInstance(ctx context.Context, p aws.Params) (any, error)
 			return nil, err
 		}
 	}
-	// Everything else is a record.
 	p.SetString("DBInstanceClass", &spec.Class)
+	if _, err := model.DBClass(spec.Class); err != nil {
+		return nil, aws.Invalid("%s", err)
+	}
+	// Everything else is a record.
 	p.SetString("StorageType", &spec.StorageType)
 	p.SetString("PreferredBackupWindow", &spec.BackupWindow)
 	p.SetString("PreferredMaintenanceWindow", &spec.MaintenanceWindow)
@@ -456,6 +463,9 @@ func (s *service) deleteInstance(ctx context.Context, p aws.Params) (any, error)
 	o, err := s.get(model.KindDBInstance, p.String("DBInstanceIdentifier"))
 	if err != nil {
 		return nil, err
+	}
+	if o.Deleting {
+		return nil, aws.Fault("InvalidDBInstanceState", http.StatusBadRequest, "DB instance %s is already being deleted.", o.ID)
 	}
 	var spec model.DBInstanceSpec
 	o.DecodeSpec(&spec)

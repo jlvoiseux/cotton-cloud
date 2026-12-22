@@ -72,6 +72,17 @@ prometheus.scrape "kubelet" {
   tls_config {
     ca_file = "/var/run/secrets/kubernetes.io/serviceaccount/ca.crt"
   }
+  forward_to = [prometheus.relabel.kubelet.receiver]
+}
+
+// k3s is one process, so its kubelet also reports the API server, the
+// datastore and every controller: 30 times the kubelet's own series.
+prometheus.relabel "kubelet" {
+  rule {
+    source_labels = ["__name__"]
+    regex         = "up|scrape_.+|kubelet_.+"
+    action        = "keep"
+  }
   forward_to = [prometheus.remote_write.cotton.receiver]
 }
 
@@ -212,8 +223,9 @@ func AddonObjects(cluster, env string) []any {
 	}
 	read := []string{"get", "list", "watch"}
 	one := int32(1)
-	small := corev1.ResourceRequirements{Requests: corev1.ResourceList{
-		corev1.ResourceCPU: resource.MustParse("25m"), corev1.ResourceMemory: resource.MustParse("64Mi")}}
+	small := corev1.ResourceRequirements{
+		Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("25m"), corev1.ResourceMemory: resource.MustParse("64Mi")},
+		Limits:   corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("512Mi")}}
 	nonRoot := &corev1.SecurityContext{AllowPrivilegeEscalation: new(bool), RunAsNonRoot: ptr(true), RunAsUser: ptr(int64(65534))}
 
 	return []any{
