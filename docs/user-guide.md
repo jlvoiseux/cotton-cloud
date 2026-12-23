@@ -188,6 +188,11 @@ A VPC is a Docker network. Subnets, security groups, internet and NAT gateways, 
 route tables are records that EC2 clients can create, describe and tag. They do not filter or
 route anything: every container on a VPC network can reach every other one.
 
+VPCs are kept apart: names of one do not resolve in another, and cluster nodes drop new
+connections, theirs and their pods', to other VPCs' addresses. A new node, or one that
+restarted, gets these rules within 30 seconds. It is a guard against mistakes, not a security
+boundary: see [Security](../README.md#security).
+
 A VPC peering connection, once accepted, attaches the requester's cluster nodes to the
 accepter's network, so pods in the requester reach the accepter's databases and nodes. It is
 one-way: the requester's databases are not attached, and its nodes drop connections opened
@@ -239,7 +244,10 @@ Replicas, failover and engine upgrades do not.
 
 ### S3, ECR, SSM, IAM
 
-- **S3** buckets live in a SeaweedFS store behind a proxy on `127.0.0.1:4567`. Bucket
+- **S3** buckets live in a SeaweedFS store behind a proxy on `127.0.0.1:4567`, and at
+  `http://s3.cotton.internal:8333` from pods, where pod identity points the SDKs. Any
+  credentials and signature are accepted. Buckets can be addressed by path or by host name:
+  `<bucket>.localhost` on the Mac, `<bucket>.s3.cotton.internal` in pods. Bucket
   settings such as policies and encryption are stored, not enforced. Lifecycle rules with a prefix
   filter, expiration in days and aborting incomplete multipart uploads are applied once a day.
 - **ECR** lifecycle policies (image count and age rules) are applied, and deleted images are
@@ -281,8 +289,10 @@ Kubernetes and Helm providers cannot reach its clusters, so start an environment
 applying to it.
 
 The bring-up time is measured from the later of the last `cotton start` and the creation of
-the environment's oldest resource, to the moment every resource has converged. The console's
-Usage page shows it too.
+the environment's oldest resource, to the moment every resource has converged and every
+Deployment, StatefulSet and DaemonSet in its clusters is ready. An apply works in stages, so
+whatever starts within 2 minutes of that moment still counts, and the time shown can grow
+until then. `-` means that something is not up yet. The console's Usage page shows it too.
 
 ## Resource budget
 
@@ -292,7 +302,7 @@ Cotton Cloud keeps track of what everything costs the machine, by budget line:
 |---|---|---|
 | `vm-memory` | memory used by every container in the Docker VM | 36Gi |
 | `vm-disk` | used space on the Docker VM's disk | 300Gi |
-| `node-memory` | memory caps of all cluster nodes | 24Gi |
+| `node-memory` | memory caps of all cluster nodes, control planes included | 24Gi |
 | `db-memory` | memory caps of all databases | 4Gi |
 | `volumes` | Docker volumes | 200Gi |
 | `buckets` | objects in S3 buckets | 70Gi |

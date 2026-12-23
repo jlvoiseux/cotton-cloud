@@ -8,9 +8,9 @@ into k3d clusters, Docker networks and containers, and keeps them converged.
 |---|---|
 | EKS clusters, managed node groups | k3d clusters (k3s), one agent per node, capped by instance type; UDP ranges and fixed ports published to the Mac; the cluster autoscaler scales tagged node groups |
 | EKS add-ons, pod identity | EBS CSI (gp3, gp3-retain, st1 on a Mac folder), pod identity agent and webhook, observability |
-| VPC, subnets, peering | a Docker network per VPC; an accepted peering attaches the requester's containers to the accepter's network; subnets, security groups, gateways and route tables are records |
+| VPC, subnets, peering | a Docker network per VPC, whose cluster nodes drop connections to other VPCs; an accepted peering attaches the requester's containers to the accepter's network; subnets, security groups, gateways and route tables are records |
 | Route 53 | hosted zones and records, answered by a DNS server on the Mac and forwarded to from every cluster's CoreDNS |
-| S3 | SeaweedFS, behind a thin proxy on the Mac that also applies lifecycle rules |
+| S3 | SeaweedFS, behind a thin proxy on the Mac that also applies lifecycle rules, and an nginx on the VPC networks |
 | ECR | an OCI registry, mirrored into every cluster; lifecycle policies and immutable tags applied |
 | RDS for PostgreSQL, ElastiCache, DocumentDB | one capped container each (Postgres, Valkey, MongoDB) on the VPC network; snapshots as dumps |
 | SSM Parameter Store | parameters, in the store |
@@ -103,7 +103,10 @@ enforce IAM: any request is accepted, with any credentials.
   endpoints only the CLI uses (backups, environments, the budget) also need the token
   in the data directory, and `cotton.cloud/seed` reads files from the seed directory
   only.
-- **Browsers.** The API, S3, the console and Headlamp refuse cross-site writes,
+- **Between VPCs.** Cluster nodes drop new connections to other VPCs' networks, unless a
+  peering opens them. That stops mistakes, not attackers: a privileged pod can undo it, and
+  every database's port on the Mac is within reach of every container, as above.
+- **Browsers. The API, S3, the console and Headlamp refuse cross-site writes,
   cross-site WebSockets and unknown `Host` headers, so a web page cannot drive them.
   Headlamp has no login and is an admin of every cluster.
 - **Secrets.** Database passwords, SSM parameters and Tofu state are kept in plain text
@@ -143,8 +146,12 @@ environment.
 - Start an environment before applying to it: the Kubernetes and Helm providers cannot
   reach a stopped cluster. An add-on deleted while its environment is stopped stays in
   the cluster.
-- In-cluster workloads that call S3's ListBuckets on the store directly get an empty
-  list: only the proxy on the Mac answers it (from the store's filer).
+- In-cluster workloads that call S3's ListBuckets get an empty list: only the proxy on the
+  Mac answers it (from the store's filer). It also keeps the bucket settings (lifecycle,
+  policy, encryption) that the store lacks.
+- S3 does not give back an object's `Content-Encoding`: the store drops it.
+- VPCs are kept apart on their cluster nodes. Containers you attach to a VPC's network
+  yourself reach the other VPCs on OrbStack, which routes between Docker networks.
 - After Docker restarts, S3 can answer 502 for up to 30 s, until the next resync finds
   the store's new port.
 
