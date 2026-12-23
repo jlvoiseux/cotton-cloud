@@ -155,13 +155,18 @@ type group struct {
 	id     string
 	spec   sgSpec
 	tags   map[string]string
-	record bool // false for a VPC's synthesized default group
+	record bool // false for a VPC's default group nobody changed yet
 }
 
+func defaultGroupID(vpcID string) string { return "sg-" + suffix(vpcID) }
+
+func (g group) isDefault() bool { return g.id == defaultGroupID(g.spec.VPCID) }
+
 // defaultGroup allows all traffic from itself and all egress, as AWS
-// creates it.
+// creates it. It is synthesized from the VPC until it is changed or
+// tagged, which makes it a record like any other (see recorded).
 func (s *service) defaultGroup(vpcID string) group {
-	id := "sg-" + suffix(vpcID)
+	id := defaultGroupID(vpcID)
 	return group{id: id, tags: map[string]string{}, spec: sgSpec{
 		Name: "default", Description: "default VPC security group", VPCID: vpcID,
 		Rules: []sgRule{
@@ -176,20 +181,23 @@ func (s *service) groups() ([]group, error) {
 	if err != nil {
 		return nil, err
 	}
-	var out []group
-	for _, vpc := range vpcs {
-		out = append(out, s.defaultGroup(vpc.ID))
-	}
 	objs, err := s.store.List(kindSecurityGroup)
 	if err != nil {
 		return nil, err
 	}
+	var records []group
 	for _, o := range objs {
 		var spec sgSpec
 		o.DecodeSpec(&spec)
-		out = append(out, group{id: o.ID, spec: spec, tags: o.Tags, record: true})
+		records = append(records, group{id: o.ID, spec: spec, tags: o.Tags, record: true})
 	}
-	return out, nil
+	var out []group
+	for _, vpc := range vpcs {
+		if !slices.ContainsFunc(records, func(g group) bool { return g.id == defaultGroupID(vpc.ID) }) {
+			out = append(out, s.defaultGroup(vpc.ID))
+		}
+	}
+	return append(out, records...), nil
 }
 
 func (s *service) group(id string) (group, error) {
@@ -205,8 +213,19 @@ func (s *service) group(id string) (group, error) {
 	return group{}, notFound("InvalidGroup.NotFound", id)
 }
 
-// recordGroup returns a group that can change: a record. The synthesized
-// defaults cannot.
+// recorded makes a synthesized default group a record, so it can change.
+func (s *service) recorded(g group) (group, error) {
+	if g.record {
+		return g, nil
+	}
+	if _, err := s.createRecord(kindSecurityGroup, g.id, g.spec.VPCID, g.spec, nil); err != nil {
+		return g, err
+	}
+	g.record = true
+	return g, nil
+}
+
+// recordGroup returns the group a call changes, as a record.
 func (s *service) recordGroup(p aws.Params) (group, error) {
 	id, err := p.Required("GroupId")
 	if err != nil {
@@ -216,10 +235,7 @@ func (s *service) recordGroup(p aws.Params) (group, error) {
 	if err != nil {
 		return g, err
 	}
-	if !g.record {
-		return g, clientError("InvalidParameterValue", "cotton cloud does not change the default security group "+id)
-	}
-	return g, nil
+	return s.recorded(g)
 }
 
 func (s *service) saveGroup(g group) error { return s.updateRecord(kindSecurityGroup, g.id, g.spec) }
@@ -438,7 +454,7 @@ func (s *service) deleteSecurityGroup(ctx context.Context, p aws.Params) (any, e
 	if err != nil {
 		return nil, err
 	}
-	if !g.record {
+	if g.isDefault() {
 		return nil, clientError("CannotDelete", "the specified group: \""+id+"\" name: \"default\" cannot be deleted by a user")
 	}
 	all, err := s.groups()
@@ -585,23 +601,23 @@ func (s *service) describeSecurityGroupRules(ctx context.Context, p aws.Params) 
 
 // setRuleTags finds the group holding a rule, for CreateTags and DeleteTags.
 func (s *service) setRuleTags(id string, change func(map[string]string)) error {
-	objs, err := s.store.List(kindSecurityGroup)
+	groups, err := s.groups()
 	if err != nil {
 		return err
 	}
-	for _, o := range objs {
-		var spec sgSpec
-		o.DecodeSpec(&spec)
-		for i, r := range spec.Rules {
-			if r.ID != id {
-				continue
-			}
-			if spec.Rules[i].Tags == nil {
-				spec.Rules[i].Tags = map[string]string{}
-			}
-			change(spec.Rules[i].Tags)
-			return s.updateRecord(kindSecurityGroup, o.ID, spec)
+	for _, g := range groups {
+		i := slices.IndexFunc(g.spec.Rules, func(r sgRule) bool { return r.ID == id })
+		if i < 0 {
+			continue
 		}
+		if g, err = s.recorded(g); err != nil {
+			return err
+		}
+		if g.spec.Rules[i].Tags == nil {
+			g.spec.Rules[i].Tags = map[string]string{}
+		}
+		change(g.spec.Rules[i].Tags)
+		return s.saveGroup(g)
 	}
 	return notFound("InvalidSecurityGroupRuleId.NotFound", id)
 }

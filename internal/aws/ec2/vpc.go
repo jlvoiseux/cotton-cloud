@@ -137,8 +137,10 @@ func (s *service) deleteVpc(ctx context.Context, p aws.Params) (any, error) {
 		if err != nil {
 			return nil, err
 		}
-		if len(deps) > 0 {
-			return nil, hasDependency(deps[0].ID)
+		for _, dep := range deps {
+			if dep.ID != defaultGroupID(id) { // goes with its VPC
+				return nil, hasDependency(dep.ID)
+			}
 		}
 	}
 	if igw, err := s.vpcInternetGateway(id); err != nil {
@@ -148,6 +150,9 @@ func (s *service) deleteVpc(ctx context.Context, p aws.Params) (any, error) {
 	}
 	if err := s.store.MarkDeleting(model.KindVPC, id); err != nil {
 		return nil, err
+	}
+	if _, err := s.store.Get(kindSecurityGroup, defaultGroupID(id)); err == nil {
+		return ok(), s.store.Remove(kindSecurityGroup, defaultGroupID(id))
 	}
 	return ok(), nil
 }
