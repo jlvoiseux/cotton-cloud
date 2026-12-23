@@ -160,11 +160,6 @@ func New(cfg Config) (a *App, err error) {
 	a.Manager.Register(model.KindEKSAddon, a.addonReconciler)
 	a.Manager.Register(model.KindEKSNodegroup, &eks.NodegroupReconciler{Instance: cfg.Instance, Store: st, Clusters: a.Clusters,
 		MemoryScale: cfg.MemoryScale, VolumesDir: cfg.VolumesDir, MaxCPUs: a.vmCPUs})
-	a.Manager.OnConverged = func(o *store.Object) {
-		if err := environments.Converged(st, o, a.Manager.Handles); err != nil {
-			slog.Warn("record bring-up", "error", err)
-		}
-	}
 
 	// Clusters call the token webhook, the pod identity credentials and
 	// the metrics without credentials; the endpoints only the cotton CLI
@@ -343,6 +338,11 @@ func (a *App) Run(ctx context.Context) error {
 	id := aws.Identity{AccountID: a.Config.AccountID, Region: a.Config.Region, Partition: "aws"}
 	a.every(ctx, time.Hour, func(context.Context) { AutomatedSnapshots(a.Store, id, time.Now()) })
 	a.every(ctx, 15*time.Second, a.syncCoreDNS)
+	a.every(ctx, 5*time.Second, func(ctx context.Context) {
+		if err := environments.Measure(a.Store, a.Manager.Handles, func(cluster string) bool { return a.workloadsReady(ctx, cluster) }, time.Now()); err != nil {
+			slog.Warn("record bring-up", "error", err)
+		}
+	})
 	a.spawn(func() { a.runRetention(ctx) })
 	a.spawn(func() { a.runAutoscalerSync(ctx) })
 	a.spawn(func() { a.Manager.Run(ctx) })
@@ -381,6 +381,19 @@ func (a *App) headlampURL() string {
 		return ""
 	}
 	return "http://127.0.0.1:" + portOf(a.HeadlampProxy.Addr())
+}
+
+// workloadsReady reports whether a cluster answers and every workload in it
+// is ready.
+func (a *App) workloadsReady(ctx context.Context, cluster string) bool {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	kube, err := a.Clusters.Kube(ctx, model.K3dClusterName(a.Config.Instance, cluster))
+	if err != nil {
+		return false
+	}
+	ready, err := environments.WorkloadsReady(ctx, kube)
+	return err == nil && ready
 }
 
 // spawn runs fn in the background; Run waits for it before it returns.

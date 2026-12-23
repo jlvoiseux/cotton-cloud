@@ -10,6 +10,7 @@ package environments
 import (
 	"errors"
 	"net/http"
+	"slices"
 	"sort"
 	"time"
 
@@ -41,8 +42,8 @@ type Environment struct {
 	Stopped   bool     `json:"stopped"`
 	Clusters  []string `json:"clusters"`
 	Databases []string `json:"databases"`
-	// BringUp is how long its objects took to converge after its last
-	// start or first apply; 0 until they all have.
+	// BringUp is how long it took to be up after its last start or first
+	// apply (see Measure); 0 until it is.
 	BringUp time.Duration `json:"bringUpNanos"`
 }
 
@@ -50,64 +51,96 @@ type Environment struct {
 type status struct {
 	// Since is when the environment was last started; zero if never.
 	Since time.Time `json:"since,omitzero"`
-	// ConvergedAt is when all its objects last converged together, and
-	// BringUp how long that took.
+	// ConvergedAt is when the bring-up was last seen complete, and BringUp
+	// how long that took.
 	ConvergedAt time.Time     `json:"convergedAt,omitzero"`
 	BringUp     time.Duration `json:"bringUpNanos,omitempty"`
+	// Busy is set while the bring-up goes on after it was seen complete.
+	Busy bool `json:"busy,omitempty"`
 }
 
-// Converged records the bring-up of o's environment if o was the last of
-// its objects to converge since the environment was started or first
-// applied. Objects of kinds without a reconciler (reconciled false) are
-// plain records and do not count. The reconcilers call it on each
-// convergence.
-func Converged(st *store.Store, o *store.Object, reconciled func(kind string) bool) error {
-	env := model.Env(o.Tags)
-	if env == "" {
-		return nil
-	}
-	var s status
-	var spec model.EnvironmentSpec
-	rec, err := st.Get(model.KindEnvironment, env)
-	if err == nil {
-		rec.DecodeSpec(&spec)
-		rec.DecodeStatus(&s)
-		if spec.Stopped {
-			return nil
-		}
-	}
+// lull is how long nothing may happen before a bring-up is over. An apply
+// creates its resources in turn, so everything there is converges several
+// times on the way, first when there is only a VPC; and the pods of a
+// cluster that was started look ready until its nodes report.
+const lull = 2 * time.Minute
+
+// Measure records the bring-up of every environment: from the later of its
+// last start and its oldest object, to when every object has converged and
+// every workload in its clusters is ready. What starts within a lull of that
+// moment is still part of it. Objects of kinds without a reconciler
+// (reconciled false) are plain records and do not count. ready reports on a
+// cluster's workloads, and is only asked during a bring-up. Call it every
+// few seconds.
+func Measure(st *store.Store, reconciled func(kind string) bool, ready func(cluster string) bool, now time.Time) error {
 	objs, err := st.ListAll()
 	if err != nil {
 		return err
 	}
-	// The bring-up starts at the later of the last start and the oldest
-	// object: one destroyed and applied again starts afresh.
-	var oldest time.Time
-	for _, m := range objs {
-		if model.Env(m.Tags) != env || !reconciled(m.Kind) || m.Deleting {
+	type members struct {
+		oldest           time.Time
+		active, deleting bool
+		clusters         []string
+	}
+	envs := map[string]*members{}
+	for _, o := range objs {
+		env := model.Env(o.Tags)
+		if env == "" || !reconciled(o.Kind) {
 			continue
 		}
-		if m.Phase != store.PhaseActive {
-			return nil
+		m := envs[env]
+		if m == nil {
+			m = &members{oldest: o.CreatedAt, active: true}
+			envs[env] = m
 		}
-		if oldest.IsZero() || m.CreatedAt.Before(oldest) {
-			oldest = m.CreatedAt
+		if o.CreatedAt.Before(m.oldest) {
+			m.oldest = o.CreatedAt
+		}
+		m.active = m.active && o.Phase == store.PhaseActive
+		m.deleting = m.deleting || o.Deleting
+		if o.Kind == model.KindEKSCluster {
+			m.clusters = append(m.clusters, o.ID)
 		}
 	}
-	start := oldest
-	if s.Since.After(start) {
-		start = s.Since
-	}
-	if start.IsZero() || !s.ConvergedAt.Before(start) {
-		return nil // nothing to measure, or measured already
-	}
-	now := time.Now()
-	s.ConvergedAt, s.BringUp = now, now.Sub(start)
-	if rec == nil {
-		var exists *apierr.AlreadyExistsError
-		if _, err := st.Create(model.KindEnvironment, env, "", model.EnvironmentSpec{}, nil); err != nil && !errors.As(err, &exists) {
-			return err
+	var errs []error
+	for env, m := range envs {
+		var s status
+		var spec model.EnvironmentSpec
+		rec, err := st.Get(model.KindEnvironment, env)
+		if err == nil {
+			rec.DecodeSpec(&spec)
+			rec.DecodeStatus(&s)
 		}
+		if spec.Stopped || m.deleting {
+			continue
+		}
+		// One destroyed and applied again starts afresh.
+		start := m.oldest
+		if s.Since.After(start) {
+			start = s.Since
+		}
+		complete := !s.ConvergedAt.Before(start)
+		if complete && !s.Busy && now.Sub(s.ConvergedAt) > lull {
+			continue // over
+		}
+		settled := m.active && !slices.ContainsFunc(m.clusters, func(c string) bool { return !ready(c) })
+		switch {
+		case settled && (!complete || s.Busy):
+			s.ConvergedAt, s.BringUp, s.Busy = now, now.Sub(start), false
+		case !settled && complete && !s.Busy:
+			s.Busy = true
+		default:
+			continue
+		}
+		errs = append(errs, record(st, env, s))
+	}
+	return errors.Join(errs...)
+}
+
+func record(st *store.Store, env string, s status) error {
+	var exists *apierr.AlreadyExistsError
+	if _, err := st.Create(model.KindEnvironment, env, "", model.EnvironmentSpec{}, nil); err != nil && !errors.As(err, &exists) {
+		return err
 	}
 	return st.UpdateStatus(model.KindEnvironment, env, store.StatusUpdate{Phase: store.PhaseActive, Status: s})
 }
@@ -164,7 +197,7 @@ func List(st *store.Store) ([]Environment, error) {
 		o.DecodeStatus(&s)
 		e := get(o.ID)
 		e.Stopped = spec.Stopped
-		if !spec.Stopped && !s.ConvergedAt.Before(s.Since) {
+		if !spec.Stopped && !s.Busy && !s.ConvergedAt.Before(s.Since) {
 			e.BringUp = s.BringUp
 		}
 	}
