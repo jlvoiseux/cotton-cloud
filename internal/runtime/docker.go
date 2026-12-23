@@ -113,6 +113,9 @@ type Docker interface {
 	// NetworkContainers lists the containers attached to a network (none
 	// when it does not exist).
 	NetworkContainers(ctx context.Context, network string) ([]string, error)
+	// NetworkSubnets lists a network's subnets, in CIDR notation (none when
+	// it does not exist).
+	NetworkSubnets(ctx context.Context, network string) ([]string, error)
 	RemoveVolume(ctx context.Context, name string) error
 	// ListVolumes lists the volumes whose names start with prefix. Volumes
 	// created by mounting carry no labels, so they are found by name.
@@ -392,6 +395,21 @@ func (d *dockerClient) NetworkContainers(ctx context.Context, name string) ([]st
 		out = append(out, c.Name)
 	}
 	sort.Strings(out)
+	return out, nil
+}
+
+func (d *dockerClient) NetworkSubnets(ctx context.Context, name string) ([]string, error) {
+	n, err := d.c.NetworkInspect(ctx, name, network.InspectOptions{})
+	if cerrdefs.IsNotFound(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, c := range n.IPAM.Config {
+		out = append(out, c.Subnet)
+	}
 	return out, nil
 }
 

@@ -21,6 +21,9 @@ import (
 type PeeringReconciler struct {
 	Instance string
 	Docker   runtime.Docker
+	// Isolation opens the accepter's network to the nodes attached to it
+	// and closes it again; nil when nothing closes it.
+	Isolation *Isolation
 }
 
 var _ reconcile.Reconciler = (*PeeringReconciler)(nil)
@@ -147,6 +150,9 @@ func (r *PeeringReconciler) Reconcile(ctx context.Context, o *store.Object) (rec
 	if err := errors.Join(guards...); err != nil {
 		return partial(err)
 	}
+	if err := r.Isolation.isolate(ctx, attached); err != nil {
+		return partial(err)
+	}
 	// Containers that left the requester VPC, or are no longer attached
 	// (databases, before peering attached nodes only), are detached.
 	for _, c := range status.Attached {
@@ -180,5 +186,8 @@ func (r *PeeringReconciler) detach(ctx context.Context, network, container strin
 	if err := r.guard(ctx, container, network, nil); err != nil {
 		return err
 	}
-	return r.Docker.Disconnect(ctx, network, container)
+	if err := r.Docker.Disconnect(ctx, network, container); err != nil {
+		return err
+	}
+	return r.Isolation.isolate(ctx, []string{container})
 }

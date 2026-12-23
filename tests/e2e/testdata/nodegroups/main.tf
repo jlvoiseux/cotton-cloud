@@ -23,6 +23,17 @@ module "network" {
   cidr   = "10.30.0.0/16"
 }
 
+# A VPC the cluster's pods must not reach.
+module "other" {
+  source = "../../../../platform/modules/network"
+  name   = "e2e-other"
+  cidr   = "10.31.0.0/16"
+}
+
+output "other_vpc_id" {
+  value = module.other.vpc_id
+}
+
 module "eks" {
   source     = "../../../../platform/modules/eks"
   name       = "e2e"

@@ -28,6 +28,12 @@ module "prod" {
   cidr   = "10.20.0.0/16"
 }
 
+# Closes the group every VPC comes with, which the provider takes over.
+resource "aws_default_security_group" "dev" {
+  vpc_id = module.dev.vpc_id
+  tags   = { Name = "e2e-dev-closed" }
+}
+
 data "aws_iam_policy_document" "eks_assume" {
   statement {
     actions = ["sts:AssumeRole"]

@@ -150,8 +150,9 @@ func New(cfg Config) (a *App, err error) {
 	a.clusterReconciler = &eks.ClusterReconciler{Instance: cfg.Instance, Store: st, Clusters: a.Clusters, Registries: a.registriesConfig,
 		Docker: docker, VolumesDir: cfg.VolumesDir, ServerMemory: cfg.ServerMemory}
 	a.Manager.Register(regional.Kind, &regional.Reconciler{Set: a.Regional, Docker: docker})
-	a.Manager.Register(model.KindVPC, &vpc.Reconciler{Instance: cfg.Instance, Docker: docker, Regional: a.Regional})
-	a.Manager.Register(model.KindVPCPeering, &vpc.PeeringReconciler{Instance: cfg.Instance, Docker: docker})
+	isolation := &vpc.Isolation{Instance: cfg.Instance, Docker: docker}
+	a.Manager.Register(model.KindVPC, &vpc.Reconciler{Instance: cfg.Instance, Docker: docker, Regional: a.Regional, Isolation: isolation})
+	a.Manager.Register(model.KindVPCPeering, &vpc.PeeringReconciler{Instance: cfg.Instance, Docker: docker, Isolation: isolation})
 	a.Manager.Register(model.KindEKSCluster, a.clusterReconciler)
 	a.registerDatabases()
 	a.registerSnapshots()

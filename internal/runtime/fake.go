@@ -16,6 +16,7 @@ type FakeDocker struct {
 	Networks   map[string]map[string]string // name -> labels
 	Containers map[string]*FakeContainer
 	Volumes    map[string]bool
+	Subnets    map[string][]string // network -> what NetworkSubnets lists
 	nextPort   int
 	// Fail, when set, makes every call fail with it (Docker is down).
 	Fail error
@@ -223,6 +224,12 @@ func (f *FakeDocker) Disconnect(ctx context.Context, network, container string) 
 		delete(c.Networks, network)
 	}
 	return nil
+}
+
+func (f *FakeDocker) NetworkSubnets(ctx context.Context, network string) ([]string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.Subnets[network], f.Fail
 }
 
 func (f *FakeDocker) RemoveVolume(ctx context.Context, name string) error {
