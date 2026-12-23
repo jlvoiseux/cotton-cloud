@@ -250,7 +250,7 @@ scrape_configs:
       - targets: ["host.docker.internal:%[1]s"]
   - job_name: s3
     static_configs:
-      - targets: ["s3.cotton.internal:9327"]
+      - targets: ["s3-store.cotton.internal:9327"]
   - job_name: ecr
     static_configs:
       - targets: ["registry-store.cotton.internal:5001"]

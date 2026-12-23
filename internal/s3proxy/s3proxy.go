@@ -1,14 +1,16 @@
 // Package s3proxy fronts the S3 store for clients on the Mac.
 //
-// The store serves the S3 data plane; this proxy passes every request
-// through untouched, streaming bodies. It only watches the two bucket
+// The store serves the S3 data plane; this proxy passes requests through,
+// streaming bodies. It watches the two bucket
 // control-plane calls whose effects the store cannot hold: the tags given
 // to CreateBucket, which the AWS provider then reads back through S3
 // Control (served by Cotton Cloud), and DeleteBucket, which drops them.
 // It also keeps the bucket sub-resources the store lacks (lifecycle,
 // policy, encryption, public access block, ownership controls): see
 // Configs.
-// Workloads on VPC networks talk to the store directly.
+// Uploads signed chunk by chunk lose their signatures, which the store
+// refuses (see dropStreamingSignature).
+// Workloads on VPC networks go through the front instead (see FrontConfig).
 //
 // ListBuckets is answered from the store's filer (see ListBuckets).
 //
@@ -60,6 +62,7 @@ func New(backend func() string, tags Tags, configs *Configs, filer func() string
 			u, _ := url.Parse(backend())
 			r.SetURL(u)
 			r.Out.Host = u.Host
+			dropStreamingSignature(r.Out.Header)
 		},
 		FlushInterval: -1,
 	}

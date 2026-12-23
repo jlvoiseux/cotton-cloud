@@ -309,19 +309,22 @@ func (a *App) Run(ctx context.Context) error {
 		return fmt.Errorf("registry front: %w", err)
 	}
 	a.Regional.Services[front.Name] = front
+	if front, err = s3Front(a.Config); err != nil {
+		return fmt.Errorf("S3 front: %w", err)
+	}
+	a.Regional.Services[front.Name] = front
 	if err := a.Regional.Ensure(a.Store); err != nil {
 		return err
 	}
 	// Cluster nodes reach the API on the host through host.k3d.internal,
 	// which k3d maps to the host on every platform.
 	a.clusterReconciler.WebhookURL = "http://host.k3d.internal:" + portOf(a.Server.Addr()) + "/_cotton/eks/authenticate"
-	s3 := a.Regional.Services["s3"]
 	podIdentity := &eks.PodIdentityConfig{
 		WebhookURL: "https://host.k3d.internal:" + portOf(a.Webhooks.Addr()),
 		CABundle:   a.webhookCA,
 		APIURL:     "http://host.k3d.internal:" + portOf(a.Server.Addr()),
 		Region:     a.Config.Region,
-		S3URL:      fmt.Sprintf("http://%s:%d", s3.Hostname, s3.ContainerPort),
+		S3URL:      fmt.Sprintf("http://%s:%d", s3Hostname, s3Port),
 	}
 	a.podIdentity.Store(podIdentity)
 	a.addonReconciler.PodIdentity = podIdentity
@@ -435,7 +438,10 @@ func (a *App) Endpoints() Endpoints {
 		e.Services[name] = Endpoint{Host: st.HostEndpoint, Network: st.NetworkEndpoint, Ready: ok}
 	}
 	if s3, ok := e.Services["s3"]; ok {
+		// The store's own address is for the proxy and the front only.
 		s3.Host = "http://localhost:" + portOf(a.S3Proxy.Addr())
+		front, ready := regional.Endpoint(a.Store, "s3-front")
+		s3.Network, s3.Ready = front.NetworkEndpoint, s3.Ready && ready
 		e.Services["s3"] = s3
 	}
 	// The Mac goes through Headlamp's proxy, not the container's port.
