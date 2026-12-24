@@ -34,12 +34,13 @@ module "nodegroups" {
 }
 
 module "data" {
-  source     = "../../../../platform/modules/data-services"
-  name       = "e2e"
-  subnet_ids = module.network.private_subnet_ids
-  postgres   = { db_name = "game", seed = "fixture.sql" }
-  cache      = {}
-  docdb      = {}
+  source                   = "../../../../platform/modules/data-services"
+  name                     = "e2e"
+  subnet_ids               = module.network.private_subnet_ids
+  client_security_group_id = module.eks.security_group_id
+  postgres                 = { db_name = "game", seed = "fixture.sql" }
+  cache                    = {}
+  docdb                    = {}
 }
 
 variable "restore_from" {
@@ -48,11 +49,12 @@ variable "restore_from" {
 }
 
 module "restored" {
-  count      = var.restore_from == null ? 0 : 1
-  source     = "../../../../platform/modules/data-services"
-  name       = "e2e-restored"
-  subnet_ids = module.network.private_subnet_ids
-  postgres   = { db_name = "game", snapshot_identifier = var.restore_from }
+  count                    = var.restore_from == null ? 0 : 1
+  source                   = "../../../../platform/modules/data-services"
+  name                     = "e2e-restored"
+  subnet_ids               = module.network.private_subnet_ids
+  client_security_group_id = module.eks.security_group_id
+  postgres                 = { db_name = "game", snapshot_identifier = var.restore_from }
 }
 
 output "postgres" {

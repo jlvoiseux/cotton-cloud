@@ -348,3 +348,59 @@ func TestClusterMembers(t *testing.T) {
 		t.Errorf("members %v, %v", members, err)
 	}
 }
+
+// Databases have the groups they name, in their own VPC, or the VPC's
+// default one; DocumentDB instances have their cluster's.
+func TestSecurityGroups(t *testing.T) {
+	f := setup(t)
+	ctx := context.Background()
+	f.subnetGroup(t, "subnet-a", "subnet-b")
+	f.st.Create(model.KindSecurityGroup, "sg-db", "vpc-1", model.SecurityGroupSpec{Name: "db", VPCID: "vpc-1"}, nil)
+	f.st.Create(model.KindSecurityGroup, "sg-far", "vpc-2", model.SecurityGroupSpec{Name: "db", VPCID: "vpc-2"}, nil)
+	create := func(id string, groups ...string) (*sdkrds.CreateDBInstanceOutput, error) {
+		return f.rds.CreateDBInstance(ctx, &sdkrds.CreateDBInstanceInput{DBInstanceIdentifier: &id, Engine: sdkaws.String("postgres"),
+			DBInstanceClass: sdkaws.String("db.t4g.micro"), AllocatedStorage: sdkaws.Int32(20), MasterUsername: sdkaws.String("app"),
+			MasterUserPassword: sdkaws.String("secret"), DBSubnetGroupName: sdkaws.String("db"), VpcSecurityGroupIds: groups})
+	}
+	for _, bad := range []string{"sg-none", "sg-far"} {
+		if _, err := create("bad", bad); code(err) != "InvalidParameterValue" {
+			t.Errorf("group %s: %v", bad, err)
+		}
+	}
+	only := func(what string, got []types.VpcSecurityGroupMembership, want string) {
+		t.Helper()
+		if len(got) != 1 || *got[0].VpcSecurityGroupId != want || *got[0].Status != "active" {
+			t.Errorf("%s: groups %+v, want %s", what, got, want)
+		}
+	}
+	db, err := create("pg")
+	if err != nil {
+		t.Fatal(err)
+	}
+	only("none named", db.DBInstance.VpcSecurityGroups, "sg-1")
+	mod, err := f.rds.ModifyDBInstance(ctx, &sdkrds.ModifyDBInstanceInput{DBInstanceIdentifier: sdkaws.String("pg"), VpcSecurityGroupIds: []string{"sg-db"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	only("modified", mod.DBInstance.VpcSecurityGroups, "sg-db")
+	if user, _ := aws.SecurityGroupUser(f.st, "sg-db"); user != "pg" {
+		t.Errorf("sg-db is used by %q, want pg", user)
+	}
+
+	if _, err := f.docdb.CreateDBCluster(ctx, &docdb.CreateDBClusterInput{DBClusterIdentifier: sdkaws.String("docs"), Engine: sdkaws.String("docdb"),
+		MasterUsername: sdkaws.String("app"), MasterUserPassword: sdkaws.String("secret"), DBSubnetGroupName: sdkaws.String("db")}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.docdb.CreateDBInstance(ctx, &docdb.CreateDBInstanceInput{DBInstanceIdentifier: sdkaws.String("docs-0"),
+		DBClusterIdentifier: sdkaws.String("docs"), Engine: sdkaws.String("docdb"), DBInstanceClass: sdkaws.String("db.t4g.medium")}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.docdb.ModifyDBCluster(ctx, &docdb.ModifyDBClusterInput{DBClusterIdentifier: sdkaws.String("docs"), VpcSecurityGroupIds: []string{"sg-db"}}); err != nil {
+		t.Fatal(err)
+	}
+	member, err := f.rds.DescribeDBInstances(ctx, &sdkrds.DescribeDBInstancesInput{DBInstanceIdentifier: sdkaws.String("docs-0")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	only("DocumentDB instance", member.DBInstances[0].VpcSecurityGroups, "sg-db")
+}

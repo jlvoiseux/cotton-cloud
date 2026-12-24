@@ -428,6 +428,9 @@ func (s *service) createReplicationGroup(ctx context.Context, p aws.Params) (any
 	var gs model.SubnetGroupSpec
 	g.DecodeSpec(&gs)
 	spec.SubnetGroup, spec.VPCID = g.ID, gs.VPCID
+	if err := aws.CheckSecurityGroups(s.store, spec.VPCID, spec.SecurityGroupIDs); err != nil {
+		return nil, err
+	}
 	o, err := s.store.Create(model.KindCacheReplicationGroup, id, g.ID, spec, tags)
 	if err != nil {
 		if apierr.IsAlreadyExists(err) {
@@ -488,6 +491,9 @@ func (s *service) modifyReplicationGroup(ctx context.Context, p aws.Params) (any
 	p.SetBool("AutoMinorVersionUpgrade", &spec.AutoMinorVersionUpgrade)
 	if p.Has("SecurityGroupIds") {
 		spec.SecurityGroupIDs = p.Strings("SecurityGroupIds")
+		if err := aws.CheckSecurityGroups(s.store, spec.VPCID, spec.SecurityGroupIDs); err != nil {
+			return nil, err
+		}
 	}
 	if err := s.store.UpdateSpec(o.Kind, o.ID, spec); err != nil {
 		return nil, err
@@ -607,7 +613,7 @@ func (s *service) describeCacheClusters(ctx context.Context, p aws.Params) (any,
 			}
 			c.CacheParameterGroup.CacheParameterGroupName = spec.ParameterGroup
 			c.CacheParameterGroup.ParameterApplyStatus = "in-sync"
-			for _, sg := range spec.SecurityGroupIDs {
+			for _, sg := range aws.SecurityGroupsOr(spec.VPCID, spec.SecurityGroupIDs) {
 				c.SecurityGroups = append(c.SecurityGroups, xmlSecurityGroupMembership{sg, "active"})
 			}
 			if p.Bool("ShowCacheNodeInfo", false) {

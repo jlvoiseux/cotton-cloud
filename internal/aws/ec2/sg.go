@@ -9,64 +9,13 @@ import (
 	"strings"
 
 	"github.com/jlvoiseux/cotton-cloud/internal/aws"
+	"github.com/jlvoiseux/cotton-cloud/internal/model"
 )
 
-// A security group record keeps its rules one source each, as
-// DescribeSecurityGroupRules lists them; DescribeSecurityGroups folds them
-// back into IP permissions.
-type sgSpec struct {
-	Name        string   `json:"name"`
-	Description string   `json:"description"`
-	VPCID       string   `json:"vpcId"`
-	Rules       []sgRule `json:"rules"`
-}
-
-type sgRule struct {
-	ID       string `json:"id"`
-	Egress   bool   `json:"egress"`
-	Protocol string `json:"protocol"`
-	FromPort int    `json:"fromPort"`
-	ToPort   int    `json:"toPort"`
-	// One source (or destination).
-	CidrIPv4     string            `json:"cidrIpv4,omitempty"`
-	CidrIPv6     string            `json:"cidrIpv6,omitempty"`
-	PrefixListID string            `json:"prefixListId,omitempty"`
-	GroupID      string            `json:"groupId,omitempty"`
-	Description  string            `json:"description,omitempty"`
-	Tags         map[string]string `json:"tags,omitempty"`
-}
-
-// same reports whether two rules allow the same traffic (descriptions and
-// ids aside), which AWS refuses to hold twice.
-func (r sgRule) same(o sgRule) bool {
-	return r.Egress == o.Egress && r.Protocol == o.Protocol && r.FromPort == o.FromPort && r.ToPort == o.ToPort &&
-		r.CidrIPv4 == o.CidrIPv4 && r.CidrIPv6 == o.CidrIPv6 && r.PrefixListID == o.PrefixListID && r.GroupID == o.GroupID
-}
-
-// normalizeProtocol spells a protocol as AWS reports it.
-func normalizeProtocol(p string) string {
-	switch strings.ToLower(p) {
-	case "-1", "all":
-		return "-1"
-	case "6", "tcp":
-		return "tcp"
-	case "17", "udp":
-		return "udp"
-	case "1", "icmp":
-		return "icmp"
-	case "58", "icmpv6":
-		return "icmpv6"
-	}
-	return strings.ToLower(p)
-}
-
-func (r *sgRule) setPorts(protocol string, from, to int) {
-	r.Protocol = normalizeProtocol(protocol)
-	r.FromPort, r.ToPort = from, to
-	if r.Protocol == "-1" {
-		r.FromPort, r.ToPort = -1, -1
-	}
-}
+type (
+	sgSpec = model.SecurityGroupSpec
+	sgRule = model.SecurityGroupRule
+)
 
 // --- wire shapes ---
 
@@ -158,7 +107,7 @@ type group struct {
 	record bool // false for a VPC's default group nobody changed yet
 }
 
-func defaultGroupID(vpcID string) string { return "sg-" + suffix(vpcID) }
+func defaultGroupID(vpcID string) string { return model.DefaultSecurityGroupID(vpcID) }
 
 func (g group) isDefault() bool { return g.id == defaultGroupID(g.spec.VPCID) }
 
@@ -325,7 +274,7 @@ func (s *service) parsePermissions(p aws.Params, egress bool) ([]sgRule, error) 
 			return nil, clientError("MissingParameter", "IpProtocol is required")
 		}
 		base := sgRule{Egress: egress}
-		base.setPorts(protocol, perm.Int("FromPort", -1), perm.Int("ToPort", -1))
+		base.SetPorts(protocol, perm.Int("FromPort", -1), perm.Int("ToPort", -1))
 		if (base.Protocol == "tcp" || base.Protocol == "udp") && (base.FromPort < 0 || base.ToPort < base.FromPort || base.ToPort > 65535) {
 			return nil, clientError("InvalidParameterValue", "bad port range for protocol "+base.Protocol)
 		}
@@ -471,6 +420,11 @@ func (s *service) deleteSecurityGroup(ctx context.Context, p aws.Params) (any, e
 			}
 		}
 	}
+	if user, err := aws.SecurityGroupUser(s.store, id); err != nil {
+		return nil, err
+	} else if user != "" {
+		return nil, dependency("resource " + id + " has a dependent object: " + user)
+	}
 	return ok(), s.store.Remove(kindSecurityGroup, id)
 }
 
@@ -501,7 +455,7 @@ func (s *service) authorize(p aws.Params, egress bool, action string) (any, erro
 	res := &authorizeResult{XMLName: xml.Name{Local: action + "Response"}, Return: true}
 	for _, r := range rules {
 		for _, have := range g.spec.Rules {
-			if have.same(r) {
+			if have.Same(r) {
 				return nil, clientError("InvalidPermission.Duplicate", "the group has this rule already ("+have.ID+")")
 			}
 		}
@@ -543,7 +497,7 @@ func (s *service) revoke(p aws.Params, egress bool) (any, error) {
 		return nil, err
 	}
 	for _, r := range rules {
-		i := slices.IndexFunc(g.spec.Rules, r.same)
+		i := slices.IndexFunc(g.spec.Rules, r.Same)
 		if i < 0 {
 			return nil, clientError("InvalidPermission.NotFound", "the group has no such rule")
 		}
@@ -568,7 +522,7 @@ func (s *service) modifySecurityGroupRules(ctx context.Context, p aws.Params) (a
 		r := sgRule{ID: old.ID, Egress: old.Egress, Tags: old.Tags, Description: req.String("Description"),
 			CidrIPv4: req.String("CidrIpv4"), CidrIPv6: req.String("CidrIpv6"), PrefixListID: req.String("PrefixListId"),
 			GroupID: req.String("ReferencedGroupId")}
-		r.setPorts(req.String("IpProtocol"), req.Int("FromPort", -1), req.Int("ToPort", -1))
+		r.SetPorts(req.String("IpProtocol"), req.Int("FromPort", -1), req.Int("ToPort", -1))
 		g.spec.Rules[i] = r
 	}
 	return ok(), s.saveGroup(g)

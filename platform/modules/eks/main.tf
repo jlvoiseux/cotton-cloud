@@ -109,6 +109,11 @@ output "endpoint" {
   value = aws_eks_cluster.this.endpoint
 }
 
+output "security_group_id" {
+  description = "The group EKS made for the control plane and every managed node."
+  value       = aws_eks_cluster.this.vpc_config[0].cluster_security_group_id
+}
+
 output "certificate_authority" {
   description = "PEM of the cluster CA."
   value       = base64decode(aws_eks_cluster.this.certificate_authority[0].data)

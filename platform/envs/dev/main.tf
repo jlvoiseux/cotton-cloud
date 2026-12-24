@@ -114,9 +114,10 @@ module "addons" {
 }
 
 module "data" {
-  source     = "../../modules/data-services"
-  name       = local.env
-  subnet_ids = module.network.private_subnet_ids
+  source                   = "../../modules/data-services"
+  name                     = local.env
+  subnet_ids               = module.network.private_subnet_ids
+  client_security_group_id = module.eks.security_group_id
   postgres = {
     db_name                 = "game"
     backup_retention_period = 0

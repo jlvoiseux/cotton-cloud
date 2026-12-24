@@ -77,7 +77,7 @@ func (s *service) cluster(o *store.Object) xmlDBCluster {
 		PreferredBackupWindow:        spec.BackupWindow,
 		PreferredMaintenanceWindow:   spec.MaintenanceWindow,
 		DBClusterMembers:             []xmlClusterMember{},
-		VpcSecurityGroups:            sgMemberships(spec.SecurityGroupIDs),
+		VpcSecurityGroups:            sgMemberships(aws.SecurityGroupsOr(spec.VPCID, spec.SecurityGroupIDs)),
 		HostedZoneId:                 hostedZoneID,
 		StorageEncrypted:             spec.StorageEncrypted,
 		KmsKeyId:                     spec.KMSKeyID,
@@ -199,6 +199,9 @@ func (s *service) newCluster(p aws.Params, restoreFrom string) (any, error) {
 	var gs model.SubnetGroupSpec
 	g.DecodeSpec(&gs)
 	spec.SubnetGroup, spec.VPCID = g.ID, gs.VPCID
+	if err := aws.CheckSecurityGroups(s.store, spec.VPCID, spec.SecurityGroupIDs); err != nil {
+		return nil, err
+	}
 	for _, sub := range gs.SubnetIDs {
 		if z := aws.SubnetZone(s.store, sub); !slices.Contains(spec.AvailabilityZones, z) {
 			spec.AvailabilityZones = append(spec.AvailabilityZones, z)
@@ -271,6 +274,9 @@ func (s *service) modifyCluster(ctx context.Context, p aws.Params) (any, error) 
 	p.SetBool("DeletionProtection", &spec.DeletionProtection)
 	if p.Has("VpcSecurityGroupIds") {
 		spec.SecurityGroupIDs = nonNil(p.Strings("VpcSecurityGroupIds"))
+		if err := aws.CheckSecurityGroups(s.store, spec.VPCID, spec.SecurityGroupIDs); err != nil {
+			return nil, err
+		}
 	}
 	if c := p.Map("CloudwatchLogsExportConfiguration"); len(c) > 0 {
 		spec.LogExports = applyLogExports(spec.LogExports, c)

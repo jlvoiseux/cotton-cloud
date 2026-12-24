@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/jlvoiseux/cotton-cloud/internal/aws"
 	"github.com/jlvoiseux/cotton-cloud/internal/environments"
 	"github.com/jlvoiseux/cotton-cloud/internal/model"
 	"github.com/jlvoiseux/cotton-cloud/internal/reconcile"
@@ -162,6 +163,13 @@ func (r *ClusterReconciler) create(ctx context.Context, cluster, name string, sp
 // with the st1 folder, as an orphaned volume.
 func (r *ClusterReconciler) Finalize(ctx context.Context, o *store.Object) error {
 	if err := r.Clusters.Delete(ctx, model.K3dClusterName(r.Instance, o.ID)); err != nil {
+		return err
+	}
+	var spec model.EKSClusterSpec
+	if err := o.DecodeSpec(&spec); err != nil {
+		return err
+	}
+	if err := aws.RemoveClusterSecurityGroup(r.Store, spec.ClusterSecurityGroupID); err != nil {
 		return err
 	}
 	if r.Docker == nil {

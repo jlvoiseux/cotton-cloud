@@ -188,6 +188,10 @@ A VPC is a Docker network. Subnets, security groups, internet and NAT gateways, 
 route tables are records that EC2 clients can create, describe and tag. They do not filter or
 route anything: every container on a VPC network can reach every other one.
 
+Security groups are checked and reported all the same: a cluster has the group EKS makes for its
+control plane and nodes, a database the groups it names (which must exist in its VPC) or its VPC's
+default one, and a group in use can't be deleted. So the rules can be tested, by reading them.
+
 VPCs are kept apart: names of one do not resolve in another, and cluster nodes drop new
 connections, theirs and their pods', to other VPCs' addresses. A new node, or one that
 restarted, gets these rules within 30 seconds. It is a guard against mistakes, not a security

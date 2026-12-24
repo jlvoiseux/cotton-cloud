@@ -97,11 +97,12 @@ module "addons" {
 }
 
 module "data" {
-  source     = "../../modules/data-services"
-  name       = local.env
-  subnet_ids = module.network.private_subnet_ids
-  postgres   = { db_name = "game" }
-  cache      = {}
+  source                   = "../../modules/data-services"
+  name                     = local.env
+  subnet_ids               = module.network.private_subnet_ids
+  client_security_group_id = module.eks.security_group_id
+  postgres                 = { db_name = "game" }
+  cache                    = {}
   # Prod keeps a final snapshot; dev can be restored from it.
   skip_final_snapshot = false
 }
