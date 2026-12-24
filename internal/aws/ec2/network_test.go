@@ -391,3 +391,61 @@ func TestConcurrentAssociations(t *testing.T) {
 		t.Errorf("%d associations, want %d", n, len(subnets))
 	}
 }
+
+// TestDefaultSecurityGroup follows what aws_default_security_group does:
+// it takes over the group every VPC has, tags it and replaces its rules.
+func TestDefaultSecurityGroup(t *testing.T) {
+	c, st := setup(t)
+	ctx := context.Background()
+	vpc := newVPC(t, c, "10.0.0.0/16")
+	other := newVPC(t, c, "10.1.0.0/16")
+	find := func(vpc string) types.SecurityGroup {
+		t.Helper()
+		out, err := c.DescribeSecurityGroups(ctx, &sdkec2.DescribeSecurityGroupsInput{
+			Filters: []types.Filter{filter("vpc-id", vpc), filter("group-name", "default")}})
+		if err != nil || len(out.SecurityGroups) != 1 {
+			t.Fatalf("default group of %s: %+v %v", vpc, out, err)
+		}
+		return out.SecurityGroups[0]
+	}
+	g := find(vpc)
+	name := []types.Tag{{Key: sdkaws.String("Name"), Value: sdkaws.String("closed")}}
+	if _, err := c.CreateTags(ctx, &sdkec2.CreateTagsInput{Resources: []string{*g.GroupId}, Tags: name}); err != nil {
+		t.Fatal(err)
+	}
+	tagged := find(vpc)
+	if *tagged.GroupId != *g.GroupId || len(tagged.Tags) != 1 || len(tagged.IpPermissions) != 1 || len(tagged.IpPermissionsEgress) != 1 {
+		t.Errorf("tagging changed more than the tags: %+v", tagged)
+	}
+	if _, err := c.RevokeSecurityGroupIngress(ctx, &sdkec2.RevokeSecurityGroupIngressInput{GroupId: g.GroupId, IpPermissions: g.IpPermissions}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.RevokeSecurityGroupEgress(ctx, &sdkec2.RevokeSecurityGroupEgressInput{GroupId: g.GroupId, IpPermissions: g.IpPermissionsEgress}); err != nil {
+		t.Fatal(err)
+	}
+	if closed := find(vpc); len(closed.Tags) != 1 || len(closed.IpPermissions)+len(closed.IpPermissionsEgress) != 0 {
+		t.Errorf("rules left: %+v", closed)
+	}
+	// The other VPC's is untouched, and its rules can be tagged too.
+	if o := find(other); len(o.Tags) != 0 || len(o.IpPermissions) != 1 {
+		t.Errorf("the other VPC's group changed: %+v", o)
+	}
+	rules, err := c.DescribeSecurityGroupRules(ctx, &sdkec2.DescribeSecurityGroupRulesInput{Filters: []types.Filter{filter("group-id", *find(other).GroupId)}})
+	if err != nil || len(rules.SecurityGroupRules) != 2 {
+		t.Fatalf("rules = %+v %v", rules, err)
+	}
+	if _, err := c.CreateTags(ctx, &sdkec2.CreateTagsInput{Resources: []string{*rules.SecurityGroupRules[0].SecurityGroupRuleId}, Tags: name}); err != nil {
+		t.Error(err)
+	}
+
+	if _, err := c.DeleteSecurityGroup(ctx, &sdkec2.DeleteSecurityGroupInput{GroupId: g.GroupId}); code(err) != "CannotDelete" {
+		t.Errorf("deleting a default group: %v", err)
+	}
+	// It goes with its VPC, which it does not hold back.
+	if _, err := c.DeleteVpc(ctx, &sdkec2.DeleteVpcInput{VpcId: &vpc}); err != nil {
+		t.Fatal(err)
+	}
+	if left, _ := st.List("ec2-security-group"); len(left) != 1 {
+		t.Errorf("groups left: %+v", left)
+	}
+}

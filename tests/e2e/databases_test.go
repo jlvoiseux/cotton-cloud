@@ -16,6 +16,7 @@ import (
 	"time"
 
 	sdkaws "github.com/aws/aws-sdk-go-v2/aws"
+	sdkec2 "github.com/aws/aws-sdk-go-v2/service/ec2"
 	sdkrds "github.com/aws/aws-sdk-go-v2/service/rds"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -51,6 +52,32 @@ func TestDatabases(t *testing.T) {
 	}
 	if pg.Address != model.DBAddress("e2e-postgres", "rds") || pg.Port != 5432 || cache.Port != 6379 || docdb.Port != 27017 {
 		t.Errorf("endpoints: %+v %+v %+v", pg, cache, docdb)
+	}
+
+	// Each database has a group of its own, open to the cluster's.
+	ec2c := sdkec2.NewFromConfig(sdkclient.Config("us-east-1", "http://localhost:"+port(h.app.Server.Addr())))
+	groups, err := ec2c.DescribeSecurityGroups(context.Background(), &sdkec2.DescribeSecurityGroupsInput{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	opened := map[string]string{}
+	for _, g := range groups.SecurityGroups {
+		for _, p := range g.IpPermissions {
+			if p.FromPort != nil && len(p.UserIdGroupPairs) == 1 {
+				opened[*g.GroupName] = fmt.Sprintf("%d from %s", *p.FromPort, *p.UserIdGroupPairs[0].GroupId)
+			}
+		}
+	}
+	var eksSpec model.EKSClusterSpec
+	if o, err := h.app.Store.Get(model.KindEKSCluster, "e2e"); err != nil {
+		t.Fatal(err)
+	} else {
+		o.DecodeSpec(&eksSpec)
+	}
+	for name, port := range map[string]int{"e2e-postgres": 5432, "e2e-cache": 6379, "e2e-docdb": 27017} {
+		if want := fmt.Sprintf("%d from %s", port, eksSpec.ClusterSecurityGroupID); opened[name] != want {
+			t.Errorf("group %s admits %q, want %q", name, opened[name], want)
+		}
 	}
 
 	// From a pod in the same VPC, at the endpoints AWS reports.
@@ -120,7 +147,7 @@ func TestDatabases(t *testing.T) {
 	}
 	h.waitFor("everything gone", 2*time.Minute, func() bool {
 		return len(h.managedObjects(model.KindDBInstance, model.KindDBCluster, model.KindCacheReplicationGroup,
-			model.KindDBSubnetGroup, model.KindCacheSubnetGroup, model.KindVPC)) == 0
+			model.KindDBSubnetGroup, model.KindCacheSubnetGroup, model.KindSecurityGroup, model.KindVPC)) == 0
 	})
 }
 

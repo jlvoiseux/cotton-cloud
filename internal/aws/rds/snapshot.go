@@ -324,8 +324,13 @@ func (s *service) deleteSnapshot(kind string) aws.Action {
 	}
 }
 
-// availableSnapshot finds a snapshot a restore can use.
+// availableSnapshot finds a snapshot a restore can use, by name or ARN
+// (arn:aws:rds:<region>:<account>:snapshot:<name>; an automated one's name
+// holds a colon).
 func (s *service) availableSnapshot(kind, id string) (model.DBSnapshotSpec, string, error) {
+	if parts := strings.SplitN(id, ":", 7); parts[0] == "arn" && len(parts) == 7 {
+		id = parts[6]
+	}
 	o, spec, err := s.getSnapshot(kind, id)
 	if err != nil {
 		return spec, "", err
@@ -369,11 +374,7 @@ func (s *service) restoreDBInstanceFromDBSnapshot(ctx context.Context, p aws.Par
 }
 
 func (s *service) restoreDBClusterFromSnapshot(ctx context.Context, p aws.Params) (any, error) {
-	id := p.String("SnapshotIdentifier")
-	if strings.HasPrefix(id, "arn:") {
-		id = id[strings.LastIndex(id, ":")+1:]
-	}
-	snap, snapID, err := s.availableSnapshot(model.KindDBClusterSnapshot, id)
+	snap, snapID, err := s.availableSnapshot(model.KindDBClusterSnapshot, p.String("SnapshotIdentifier"))
 	if err != nil {
 		return nil, err
 	}

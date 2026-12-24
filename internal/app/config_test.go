@@ -30,6 +30,14 @@ func TestListenIsLoopback(t *testing.T) {
 	}
 }
 
+func TestInstanceName(t *testing.T) {
+	for name, ok := range map[string]bool{"cotton": true, "cotton2": true, "cotton-2": false, "Cotton": false, "a/b": false} {
+		if _, err := ParseFlags("reset", []string{"-instance", name}); (err == nil) != ok {
+			t.Errorf("-instance %s: %v", name, err)
+		}
+	}
+}
+
 func TestHeadlampPort(t *testing.T) {
 	c, err := ParseFlags("serve", nil)
 	if err != nil || c.HeadlampPort != 4573 {

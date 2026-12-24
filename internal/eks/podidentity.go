@@ -55,8 +55,8 @@ type PodIdentityConfig struct {
 	// APIURL is the AWS API as nodes and pods reach it
 	// (http://host.k3d.internal:<port>).
 	APIURL string
-	// S3URL is S3 as pods reach it, "" while unknown.
-	S3URL  func() string
+	// S3URL is S3 as pods reach it.
+	S3URL  string
 	Region string
 }
 
@@ -195,11 +195,7 @@ func podIdentityPatch(pod *corev1.Pod, cfg *PodIdentityConfig) []patchOp {
 		{Name: "AWS_CONTAINER_CREDENTIALS_FULL_URI", Value: "http://" + podIdentityAddress + "/v1/credentials"},
 		{Name: "AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE", Value: podIdentityTokenDir + "/" + podIdentityToken},
 		{Name: "AWS_ENDPOINT_URL", Value: cfg.APIURL},
-	}
-	if cfg.S3URL != nil {
-		if s3 := cfg.S3URL(); s3 != "" {
-			env = append(env, corev1.EnvVar{Name: "AWS_ENDPOINT_URL_S3", Value: s3})
-		}
+		{Name: "AWS_ENDPOINT_URL_S3", Value: cfg.S3URL},
 	}
 	mount := corev1.VolumeMount{Name: podIdentityVolume, MountPath: podIdentityTokenDir, ReadOnly: true}
 	var ops []patchOp

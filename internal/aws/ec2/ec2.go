@@ -2,7 +2,8 @@
 //
 // A VPC is realized as a Docker network (by the VPC reconciler); subnets
 // are records. The main route table, default security group and default
-// network ACL that every VPC has are synthesized from the VPC. Security
+// network ACL that every VPC has are synthesized from the VPC (the security
+// group until something changes it). Security
 // groups, internet and NAT gateways, Elastic IPs and route tables are
 // records too (records.go): kept and read back, not enforced.
 package ec2
@@ -256,6 +257,15 @@ func (s *service) changeTags(p aws.Params, action string, change func(map[string
 				return nil, err
 			}
 			continue
+		}
+		if kind == kindSecurityGroup {
+			g, err := s.group(id)
+			if err != nil {
+				return nil, notFound("InvalidID", id)
+			}
+			if _, err := s.recorded(g); err != nil {
+				return nil, err
+			}
 		}
 		o, err := s.store.Get(kind, id)
 		if err != nil {

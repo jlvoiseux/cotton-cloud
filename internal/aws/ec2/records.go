@@ -2,6 +2,7 @@ package ec2
 
 import (
 	"github.com/jlvoiseux/cotton-cloud/internal/aws"
+	"github.com/jlvoiseux/cotton-cloud/internal/model"
 	"github.com/jlvoiseux/cotton-cloud/internal/store"
 )
 
@@ -11,7 +12,7 @@ import (
 // one flat Docker network with egress through Docker's own NAT, and
 // security groups do not filter traffic.
 const (
-	kindSecurityGroup   = "ec2-security-group"
+	kindSecurityGroup   = model.KindSecurityGroup
 	kindInternetGateway = "ec2-internet-gateway"
 	kindNATGateway      = "ec2-nat-gateway"
 	kindAddress         = "ec2-address"

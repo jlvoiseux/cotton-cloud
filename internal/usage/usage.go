@@ -206,6 +206,7 @@ func (s *Sampler) Sample(ctx context.Context) {
 		}
 		used["vm-memory"], known["vm-memory"] = mem, true
 		r.Containers = stats
+		used["node-memory"], known["node-memory"] = s.serverCaps(stats, r.VM.MemBytes), true
 	}
 	if du, err := s.Docker.DiskUsage(ctx); err == nil {
 		var vols, images int64
@@ -241,8 +242,9 @@ func (s *Sampler) Sample(ctx context.Context) {
 	if s.ST1Size != nil {
 		used["st1"], known["st1"] = s.ST1Size(), true
 	}
-	used["node-memory"], used["db-memory"] = s.caps()
-	known["node-memory"], known["db-memory"] = true, true
+	nodes, dbs := s.caps()
+	used["node-memory"] += nodes
+	used["db-memory"], known["db-memory"] = dbs, true
 
 	for _, l := range lines {
 		line := Line{Name: l.Name, Description: l.Description, Used: used[l.Name], Known: known[l.Name], Target: s.target(l.Name)}
@@ -268,6 +270,24 @@ func (s *Sampler) Sample(ctx context.Context) {
 	s.mu.Lock()
 	s.report = r
 	s.mu.Unlock()
+}
+
+// serverCaps sums the memory caps of the running control planes, as Docker
+// applies them: a cluster keeps the cap it was created with. One without a
+// cap reports the VM's memory, and is left out.
+func (s *Sampler) serverCaps(stats []runtime.ContainerStats, vm int64) int64 {
+	servers := map[string]bool{}
+	clusters, _ := s.Store.List(model.KindEKSCluster)
+	for _, c := range clusters {
+		servers[model.K3dServerName(s.Instance, c.ID)] = true
+	}
+	var sum int64
+	for _, c := range stats {
+		if servers[c.Name] && c.Running && (vm == 0 || int64(c.MemLimit) < vm) {
+			sum += int64(c.MemLimit)
+		}
+	}
+	return sum
 }
 
 // caps sums the memory caps of running node group nodes and databases.

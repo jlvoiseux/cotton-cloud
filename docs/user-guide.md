@@ -136,10 +136,20 @@ A cluster is a k3d cluster (k3s) whose control plane runs in one container.
 Kubernetes versions, the cluster's role, subnets and access entries are recorded; every valid
 token is a cluster admin. `aws eks update-kubeconfig` and OpenTofu's Kubernetes and Helm
 providers work as on AWS. The console's cluster page also offers a kubeconfig download.
+Containers in the cluster's VPC, and in VPCs peered with it, reach its API at
+`https://<cluster>.eks.cotton.internal:6443`.
+
+When a new version of Cotton Cloud changes how nodes are set up, it replaces the nodes of
+existing clusters when it first runs, or when a stopped cluster next starts. A cluster keeps its
+state and its volumes; its pods restart.
+
+Each node keeps its own copy of the images it runs. From Kubernetes 1.32 on, a node drops an
+image it has not used for a day; it pulls it again from the registry or the mirror if needed.
 
 **Add-ons** supported: `aws-ebs-csi-driver`, `eks-pod-identity-agent` (pods get credentials
 for the role they are associated with), `amazon-cloudwatch-observability` (a collector
-shipping metrics, logs and OTLP data to the local monitoring stack), and `coredns`,
+shipping metrics, logs and OTLP data to the local monitoring stack; of the kubelet's
+endpoint it keeps `kubelet_*` only), and `coredns`,
 `kube-proxy` and `vpc-cni`, which are accepted and provided by k3s itself.
 
 ### Node groups
@@ -177,6 +187,15 @@ The EBS CSI add-on installs three storage classes:
 A VPC is a Docker network. Subnets, security groups, internet and NAT gateways, Elastic IPs and
 route tables are records that EC2 clients can create, describe and tag. They do not filter or
 route anything: every container on a VPC network can reach every other one.
+
+Security groups are checked and reported all the same: a cluster has the group EKS makes for its
+control plane and nodes, a database the groups it names (which must exist in its VPC) or its VPC's
+default one, and a group in use can't be deleted. So the rules can be tested, by reading them.
+
+VPCs are kept apart: names of one do not resolve in another, and cluster nodes drop new
+connections, theirs and their pods', to other VPCs' addresses. A new node, or one that
+restarted, gets these rules within 30 seconds. It is a guard against mistakes, not a security
+boundary: see [Security](../README.md#security).
 
 A VPC peering connection, once accepted, attaches the requester's cluster nodes to the
 accepter's network, so pods in the requester reach the accepter's databases and nodes. It is
@@ -229,11 +248,15 @@ Replicas, failover and engine upgrades do not.
 
 ### S3, ECR, SSM, IAM
 
-- **S3** buckets live in a SeaweedFS store behind a proxy on `127.0.0.1:4567`. Bucket
+- **S3** buckets live in a SeaweedFS store behind a proxy on `127.0.0.1:4567`, and at
+  `http://s3.cotton.internal:8333` from pods, where pod identity points the SDKs. Any
+  credentials and signature are accepted. Buckets can be addressed by path or by host name:
+  `<bucket>.localhost` on the Mac, `<bucket>.s3.cotton.internal` in pods. Bucket
   settings such as policies and encryption are stored, not enforced. Lifecycle rules with a prefix
   filter, expiration in days and aborting incomplete multipart uploads are applied once a day.
 - **ECR** lifecycle policies (image count and age rules) are applied, and deleted images are
-  garbage-collected from the registry.
+  garbage-collected from the registry. In a repository with `IMMUTABLE` tags, a push over an
+  existing tag is refused. Pushing a tag needs Cotton Cloud running; pulling does not.
 - **SSM Parameter Store**: put, get, get by path, describe and delete. `SecureString` values are
   stored as given.
 - **IAM** roles, policies and OIDC providers are records that tools can create and read. No
@@ -270,8 +293,12 @@ Kubernetes and Helm providers cannot reach its clusters, so start an environment
 applying to it.
 
 The bring-up time is measured from the later of the last `cotton start` and the creation of
-the environment's oldest resource, to the moment every resource has converged. The console's
-Usage page shows it too.
+the environment's oldest resource, to the moment every resource has converged and every
+Deployment, StatefulSet and DaemonSet in its clusters is ready. An apply works in stages, so
+whatever starts within 2 minutes of that moment still counts, and the time shown can grow
+until then. `-` means that something is not up yet. An apply can take longer: the AWS provider
+checks on a database only every now and then, and that waiting is not counted. The console's
+Usage page shows the time too.
 
 ## Resource budget
 
@@ -281,7 +308,7 @@ Cotton Cloud keeps track of what everything costs the machine, by budget line:
 |---|---|---|
 | `vm-memory` | memory used by every container in the Docker VM | 36Gi |
 | `vm-disk` | used space on the Docker VM's disk | 300Gi |
-| `node-memory` | memory caps of all cluster nodes | 24Gi |
+| `node-memory` | memory caps of all cluster nodes, control planes included | 24Gi |
 | `db-memory` | memory caps of all databases | 4Gi |
 | `volumes` | Docker volumes | 200Gi |
 | `buckets` | objects in S3 buckets | 70Gi |
@@ -294,7 +321,7 @@ cotton budget volumes 150Gi   # change a target
 ```
 
 A line over its target shows as an alert in `cotton usage`, on the console's Usage page and
-in Alertmanager. Orphaned storage (retained volumes and Mac folders nothing uses any more) can be
+in Alertmanager. Usage is measured every 2 minutes, buckets every 30. Orphaned storage (retained volumes and Mac folders nothing uses any more) can be
 deleted from the Usage page.
 
 ## Backups and snapshots
@@ -308,7 +335,8 @@ cotton backup ~/Backups/cotton-latest    # snapshot every database, copy dumps a
 cotton restore ~/Backups/cotton-latest   # put the objects back and import the snapshots
 ```
 
-A backup is a plain folder. `restore` recreates missing buckets and puts their objects back,
+A backup is a plain folder. Backing up to the same folder again brings it up to date: objects
+deleted from a bucket since leave the backup too. `restore` recreates missing buckets and puts their objects back,
 but does not recreate databases: it imports their snapshots, which you then restore from (or
 seed with `snapshot:<id>`).
 
@@ -361,7 +389,7 @@ Every flag of `cotton serve` can also be set with an environment variable: `-dat
 
 | Flag | Default | Meaning |
 |---|---|---|
-| `-instance` | `cotton` | name prefix of every Docker object; run a second instance under another name |
+| `-instance` | `cotton` | name prefix of every Docker object; run a second instance under another name (a-z and 0-9 only) |
 | `-listen` | `127.0.0.1:4566` | API address (loopback only) |
 | `-data-dir` | `~/.cotton` | state directory |
 | `-region` | `us-east-1` | region the API answers as |

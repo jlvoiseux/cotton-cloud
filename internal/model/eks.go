@@ -60,7 +60,8 @@ const (
 )
 
 // API ports are allocated from this range when a cluster names none.
-const (
+// Variables for tests.
+var (
 	APIPortFirst = 6440
 	APIPortLast  = 6499
 )

@@ -7,7 +7,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"maps"
 	"path"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -333,12 +335,12 @@ func (e *ECR) repository(ctx context.Context, repo *store.Object, now time.Time)
 		for d, img := range current {
 			images = append(images, Image{Digest: d, Tags: img.Tags, PushedAt: img.PushedAt, Created: img.Created})
 		}
-		for _, d := range Evaluate(p, images, now) {
-			if err := e.Registry.Delete(ctx, repo.ID, d); err != nil {
-				return nil, err
-			}
+		expired = Evaluate(p, images, now)
+		if err := e.Registry.Delete(ctx, repo.ID, expired, slices.Collect(maps.Keys(current))); err != nil {
+			return nil, err
+		}
+		for _, d := range expired {
 			delete(status.Images, d)
-			expired = append(expired, d)
 		}
 		if len(expired) > 0 {
 			e.Store.Record(repo.Kind, repo.ID, store.EventNormal, "ImagesExpired",

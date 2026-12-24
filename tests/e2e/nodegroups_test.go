@@ -63,6 +63,8 @@ func TestNodegroups(t *testing.T) {
 	}
 
 	h.requirePodIdentity(ctx, kube)
+	h.requireS3FromPods(ctx, kube)
+	h.requireIsolation(ctx, kube, h.tofu(dir, "output", "-raw", "other_vpc_id"))
 	h.requireStorage(ctx, kube)
 	if out := h.execThroughHeadlamp(ctx, "e2e", "udp-echo", []string{"echo", "through-headlamp"}); out != "through-headlamp\n" {
 		t.Errorf("exec through Headlamp = %q", out)
@@ -101,6 +103,7 @@ func TestNodegroups(t *testing.T) {
 	}
 
 	h.requireAutoscaling(ctx, kube)
+	h.requireNodes(ctx, kube, model.K3dServerName(instance, "e2e"), game0)
 
 	h.tofu(dir, "destroy", "-auto-approve")
 	h.waitFor("everything gone", 120*time.Second, func() bool {
@@ -110,6 +113,38 @@ func TestNodegroups(t *testing.T) {
 	if err := exec.Command("docker", "volume", "inspect", model.ClusterRetainVolume(instance, "e2e")).Run(); err != nil {
 		t.Errorf("gp3-retain volume with data removed with its cluster: %v", err)
 	}
+}
+
+// requireNodes checks what Cotton Cloud sets on node containers: the
+// control plane's memory cap, the image age limit, the API server's name on
+// the VPC, and the Mac's address, which must survive a restart by Docker.
+func (h *harness) requireNodes(ctx context.Context, kube kubernetes.Interface, server, agent string) {
+	h.t.Helper()
+	run := func(args ...string) string {
+		out, err := exec.Command("docker", args...).CombinedOutput()
+		if err != nil {
+			h.t.Errorf("docker %s: %v\n%s", strings.Join(args, " "), err, out)
+		}
+		return string(out)
+	}
+	if mem := strings.TrimSpace(run("inspect", "-f", "{{.HostConfig.Memory}}", server)); mem != "2147483648" {
+		h.t.Errorf("control plane capped at %s bytes", mem)
+	}
+	for _, n := range []string{server, agent} {
+		cfg, err := kube.CoreV1().RESTClient().Get().AbsPath("/api/v1/nodes/" + n + "/proxy/configz").DoRaw(ctx)
+		if err != nil || !strings.Contains(string(cfg), `"imageMaximumGCAge":"24h0m0s"`) {
+			h.t.Errorf("%s keeps unused images: %v", n, err)
+		}
+	}
+	run("exec", agent, "nslookup", model.ClusterHostname("e2e"))
+	for _, n := range []string{agent, server} {
+		run("restart", n)
+		run("exec", n, "grep", "host.k3d.internal", "/etc/hosts")
+	}
+	h.waitFor("API server after its restart", 2*time.Minute, func() bool {
+		_, err := kube.CoreV1().Nodes().Get(ctx, agent, metav1.GetOptions{})
+		return err == nil
+	})
 }
 
 // requirePodIdentity runs the AWS CLI in a pod of the associated service
@@ -124,6 +159,60 @@ func (h *harness) requirePodIdentity(ctx context.Context, kube kubernetes.Interf
 	})
 	if !ok || !strings.Contains(out, ":assumed-role/e2e-pod/") {
 		h.t.Errorf("pod identity: succeeded %v, caller %q", ok, out)
+	}
+}
+
+// requireS3FromPods uploads and reads back with the AWS CLI in a pod, at the
+// S3 address pod identity gives it, addressing the bucket by path and by
+// host name, in one request and in parts.
+func (h *harness) requireS3FromPods(ctx context.Context, kube kubernetes.Interface) {
+	h.t.Helper()
+	ok, out := h.runPod(ctx, kube, "s3", corev1.PodSpec{
+		ServiceAccountName: "pod-identity",
+		Containers: []corev1.Container{{Name: "aws", Image: "amazon/aws-cli:2.27.50", Command: []string{"bash", "-exc", `
+test "$AWS_ENDPOINT_URL_S3" = http://s3.cotton.internal:8333
+head -c 20000000 /dev/urandom > /tmp/big; echo hello > /tmp/small
+aws s3 mb s3://e2e-pods
+for style in path virtual; do
+  aws configure set default.s3.addressing_style $style
+  for f in small big; do
+    aws s3 cp --no-progress /tmp/$f s3://e2e-pods/$style/$f
+    aws s3 cp --no-progress s3://e2e-pods/$style/$f /tmp/back
+    cmp /tmp/$f /tmp/back
+  done
+done
+test $(aws s3 ls --recursive s3://e2e-pods | wc -l) = 4
+aws s3 rb --force s3://e2e-pods
+`}}},
+	})
+	if !ok {
+		h.t.Errorf("S3 from a pod:\n%s", out)
+	}
+}
+
+// requireIsolation finds that neither pods nor a node's own processes reach
+// a container of another VPC by its address, while its neighbours do.
+func (h *harness) requireIsolation(ctx context.Context, kube kubernetes.Interface, vpcID string) {
+	h.t.Helper()
+	network := model.VPCNetworkName(instance, vpcID)
+	name := instance + "-isolation"
+	run := func(args ...string) string {
+		h.t.Helper()
+		out, err := exec.Command("docker", args...).CombinedOutput()
+		if err != nil {
+			h.t.Fatalf("docker %s: %v\n%s", strings.Join(args, " "), err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	run("run", "-d", "--rm", "--name", name, "--network", network, "busybox:1.37", "httpd", "-f", "-p", "80")
+	defer run("rm", "-f", name)
+	ip := run("inspect", "-f", `{{(index .NetworkSettings.Networks "`+network+`").IPAddress}}`, name)
+	probe := "nc -z -w 3 " + ip + " 80"
+	run("run", "--rm", "--network", network, "busybox:1.37", "sh", "-c", probe)
+	for pod, hostNetwork := range map[string]bool{"isolation-pod": false, "isolation-host": true} {
+		if ok, _ := h.runPod(ctx, kube, pod, corev1.PodSpec{HostNetwork: hostNetwork, Containers: []corev1.Container{shell(probe)}}); ok {
+			h.t.Errorf("%s reaches %s in another VPC", pod, ip)
+		}
 	}
 }
 

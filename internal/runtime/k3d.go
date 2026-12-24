@@ -16,8 +16,10 @@ import (
 
 	cerrdefs "github.com/containerd/errdefs"
 	"github.com/docker/docker/api/types/container"
+	"github.com/docker/docker/api/types/network"
 	"github.com/docker/docker/client"
 	"github.com/docker/go-connections/nat"
+	"github.com/k3d-io/k3d/v5/pkg/actions"
 	k3dclient "github.com/k3d-io/k3d/v5/pkg/client"
 	k3dconfig "github.com/k3d-io/k3d/v5/pkg/config"
 	cfgtypes "github.com/k3d-io/k3d/v5/pkg/config/types"
@@ -37,7 +39,9 @@ type ClusterSpec struct {
 	Name    string
 	Image   string
 	Network string
-	Labels  map[string]string // Docker labels on every node
+	// Hostname is the server node's DNS name on Network, besides its own.
+	Hostname string
+	Labels   map[string]string // Docker labels on every node
 	// ServerArgs are extra k3s server flags.
 	ServerArgs []string
 	// Files are written into the server node before k3s starts.
@@ -65,6 +69,8 @@ type ClusterInfo struct {
 	// Incomplete is a cluster without a server node: what an interrupted
 	// create leaves behind. It cannot be started, only deleted.
 	Incomplete bool
+	// Outdated is a server node of an older Cotton Cloud: see Upgrade.
+	Outdated bool
 	// Endpoint is the API server URL from the Mac (https://127.0.0.1:port).
 	Endpoint string
 	// CAData is the PEM of the cluster CA.
@@ -105,6 +111,8 @@ type PortRange struct {
 type NodeInfo struct {
 	Name    string
 	Running bool
+	// Outdated is a node of an older Cotton Cloud, to be replaced.
+	Outdated bool
 }
 
 type Clusters interface {
@@ -112,6 +120,9 @@ type Clusters interface {
 	Get(ctx context.Context, name string) (*ClusterInfo, error)
 	Create(ctx context.Context, spec ClusterSpec) error
 	Start(ctx context.Context, name string) error
+	// Upgrade gives an outdated cluster a server node of the current setup,
+	// with the same state, and leaves it stopped.
+	Upgrade(ctx context.Context, name, hostname string) error
 	// Stop stops every node of the cluster; Start brings them back with
 	// their state.
 	Stop(ctx context.Context, name string) error
@@ -198,14 +209,19 @@ func (k *k3dClusters) Get(ctx context.Context, name string) (*ClusterInfo, error
 	if err != nil || cl == nil {
 		return nil, err
 	}
+	old, err := k.outdated(ctx, name)
+	if err != nil {
+		return nil, err
+	}
 	info := &ClusterInfo{Name: name, Incomplete: true}
 	for _, n := range cl.Nodes {
 		if n.Role == k3d.ServerRole {
+			info.Outdated = info.Outdated || old[n.Name]
 			info.Running = n.State.Running
 			info.Incomplete = false
 		}
 	}
-	if !info.Running {
+	if !info.Running || info.Outdated {
 		return info, nil
 	}
 	kc, err := k3dclient.KubeconfigGet(ctx, k.rt, cl)
@@ -226,7 +242,7 @@ func (k *k3dClusters) Get(ctx context.Context, name string) (*ClusterInfo, error
 	return info, nil
 }
 
-func (k *k3dClusters) Create(ctx context.Context, spec ClusterSpec) error {
+func (k *k3dClusters) Create(ctx context.Context, spec ClusterSpec) (err error) {
 	k.forgetKube(spec.Name)
 	sc := conf.SimpleConfig{
 		TypeMeta:   cfgtypes.TypeMeta{Kind: "Simple", APIVersion: conf.ApiVersion},
@@ -263,7 +279,14 @@ func (k *k3dClusters) Create(ctx context.Context, spec ClusterSpec) error {
 		if n.Role != k3d.ServerRole {
 			continue
 		}
-		for _, f := range spec.Files {
+		// Collect garbage earlier: k3s idles at several hundred MiB, much of
+		// it garbage, on every cluster.
+		n.Env = append(n.Env, serverEnv)
+		if n.RuntimeLabels == nil {
+			n.RuntimeLabels = map[string]string{}
+		}
+		n.RuntimeLabels[labelNodeSetup] = NodeSetup
+		for _, f := range append(spec.Files, kubeletConfig) {
 			n.Files = append(n.Files, k3d.File{Content: f.Content, Destination: f.Path})
 		}
 	}
@@ -271,27 +294,77 @@ func (k *k3dClusters) Create(ctx context.Context, spec ClusterSpec) error {
 		return fmt.Errorf("k3d config: %w", err)
 	}
 	slog.Info("creating k3d cluster", "cluster", spec.Name, "image", spec.Image, "network", spec.Network)
+	defer func() {
+		if err != nil {
+			err = fmt.Errorf("create cluster %s: %w", spec.Name, err)
+			// Half a cluster could not be told from a whole one.
+			if derr := k.Delete(context.WithoutCancel(ctx), spec.Name); derr != nil {
+				slog.Warn("removing a cluster that failed to start", "cluster", spec.Name, "error", derr)
+			}
+		}
+	}()
 	// k3d's ClusterRun, with the environment gathered by k.environment so
 	// that host.k3d.internal reaches the Mac on every Docker engine.
 	if err := k3dclient.ClusterPrep(ctx, k.rt, cc); err != nil {
-		return fmt.Errorf("create cluster %s: %w", spec.Name, err)
-	}
-	if err := k3dclient.ClusterCreate(ctx, k.rt, &cc.Cluster, &cc.ClusterCreateOpts); err != nil {
-		return fmt.Errorf("create cluster %s: %w", spec.Name, err)
+		return err
 	}
 	env, err := k.environment(ctx, &cc.Cluster)
 	if err != nil {
-		return fmt.Errorf("create cluster %s: %w", spec.Name, err)
+		return err
 	}
-	if err := k3dclient.ClusterStart(ctx, k.rt, &cc.Cluster, k3d.ClusterStartOpts{
+	for _, n := range cc.Cluster.Nodes {
+		n.ExtraHosts = extraHosts(env)
+	}
+	if err := k3dclient.ClusterCreate(ctx, k.rt, &cc.Cluster, &cc.ClusterCreateOpts); err != nil {
+		return err
+	}
+	if err := k.nameServer(ctx, &cc.Cluster, spec.Hostname); err != nil {
+		return err
+	}
+	return k3dclient.ClusterStart(ctx, k.rt, &cc.Cluster, k3d.ClusterStartOpts{
 		WaitForServer:   cc.ClusterCreateOpts.WaitForServer,
 		Timeout:         cc.ClusterCreateOpts.Timeout,
 		NodeHooks:       cc.ClusterCreateOpts.NodeHooks,
 		EnvironmentInfo: env,
 		Intent:          k3d.IntentClusterCreate,
 		HostAliases:     cc.ClusterCreateOpts.HostAliases,
-	}); err != nil {
-		return fmt.Errorf("create cluster %s: %w", spec.Name, err)
+	})
+}
+
+const serverEnv = "GOGC=50"
+
+// kubeletConfig has every node drop the images it has not used for a day;
+// the registry or a mirror still has them. Each node keeps its own copies,
+// and by default the kubelet removes none until the VM's disk, which it
+// takes for its own, is 85% full. Read by Kubernetes 1.32 and later.
+var kubeletConfig = File{
+	Path:    "/var/lib/rancher/k3s/agent/etc/kubelet.conf.d/50-cotton.conf",
+	Content: []byte("apiVersion: kubelet.config.k8s.io/v1beta1\nkind: KubeletConfiguration\nimageMaximumGCAge: 24h\n"),
+}
+
+// extraHosts are a node container's own host entries. k3d appends
+// host.k3d.internal to a node's /etc/hosts when it starts it, and Docker
+// writes that file anew when it restarts the node itself.
+func extraHosts(env *k3d.EnvironmentInfo) []string {
+	if !env.HostGateway.IsValid() {
+		return nil
+	}
+	return []string{k3d.DefaultK3dInternalHostRecord + ":" + env.HostGateway.String()}
+}
+
+// nameServer gives the created server node hostname on the cluster's
+// network. k3d has no aliases, and Docker sets them on connecting only.
+func (k *k3dClusters) nameServer(ctx context.Context, cl *k3d.Cluster, hostname string) error {
+	for _, n := range cl.Nodes {
+		if n.Role != k3d.ServerRole || hostname == "" {
+			continue
+		}
+		if err := k.docker.NetworkDisconnect(ctx, cl.Network.Name, n.Name, false); err != nil {
+			return fmt.Errorf("name %s: %w", n.Name, err)
+		}
+		if err := k.docker.NetworkConnect(ctx, cl.Network.Name, n.Name, &network.EndpointSettings{Aliases: []string{hostname}}); err != nil {
+			return fmt.Errorf("name %s: %w", n.Name, err)
+		}
 	}
 	return nil
 }
@@ -452,7 +525,7 @@ func (k *k3dClusters) AddNode(ctx context.Context, cluster string, spec NodeSpec
 	if err != nil {
 		return err
 	}
-	labels := map[string]string{k3d.LabelRole: string(k3d.AgentRole)}
+	labels := map[string]string{k3d.LabelRole: string(k3d.AgentRole), labelNodeSetup: NodeSetup}
 	for key, v := range spec.Labels {
 		labels[key] = v
 	}
@@ -493,8 +566,11 @@ func (k *k3dClusters) AddNode(ctx context.Context, cluster string, spec NodeSpec
 	if err != nil {
 		return fmt.Errorf("add node %s: %w", spec.Name, err)
 	}
+	node.ExtraHosts = extraHosts(env)
 	slog.Info("adding node", "cluster", cluster, "node", spec.Name, "memory", spec.Memory, "cpus", spec.CPUs, "image", spec.Image)
-	if err := k3dclient.NodeAddToCluster(ctx, k.rt, node, cl, k3d.NodeCreateOpts{Wait: true, Timeout: 3 * time.Minute, EnvironmentInfo: env}); err != nil {
+	if err := k3dclient.NodeAddToCluster(ctx, k.rt, node, cl, k3d.NodeCreateOpts{Wait: true, Timeout: 3 * time.Minute, EnvironmentInfo: env,
+		NodeHooks: []k3d.NodeHook{{Stage: k3d.LifecycleStagePreStart, Action: actions.WriteFileAction{
+			Runtime: k.rt, Content: kubeletConfig.Content, Dest: kubeletConfig.Path, Mode: 0o644}}}}); err != nil {
 		return err
 	}
 	return k.setCPUs(ctx, spec.Name, spec.CPUs)
@@ -544,7 +620,14 @@ func (k *k3dClusters) DeleteNode(ctx context.Context, name string) error {
 	k.nodeOps.Lock()
 	defer k.nodeOps.Unlock()
 	slog.Info("deleting node", "node", name)
-	return k3dclient.NodeDelete(ctx, k.rt, n, k3d.NodeDeleteOpts{SkipLBUpdate: true})
+	if err := k3dclient.NodeDelete(ctx, k.rt, n, k3d.NodeDeleteOpts{SkipLBUpdate: true}); err != nil {
+		return err
+	}
+	// k3d only logs a container it could not delete.
+	if _, err := k.docker.ContainerInspect(ctx, name); !cerrdefs.IsNotFound(err) {
+		return fmt.Errorf("node %s is still there after its delete (inspect: %v)", name, err)
+	}
+	return nil
 }
 
 func (k *k3dClusters) Nodes(ctx context.Context, cluster string, labels map[string]string) ([]NodeInfo, error) {
@@ -556,9 +639,13 @@ func (k *k3dClusters) Nodes(ctx context.Context, cluster string, labels map[stri
 	if err != nil {
 		return nil, err
 	}
+	old, err := k.outdated(ctx, cluster)
+	if err != nil {
+		return nil, err
+	}
 	var out []NodeInfo
 	for _, n := range nodes {
-		out = append(out, NodeInfo{Name: n.Name, Running: n.State.Running})
+		out = append(out, NodeInfo{Name: n.Name, Running: n.State.Running, Outdated: old[n.Name]})
 	}
 	return out, nil
 }

@@ -2,10 +2,10 @@ package vpc
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"slices"
-	"time"
 
 	k3d "github.com/k3d-io/k3d/v5/pkg/types"
 
@@ -15,27 +15,27 @@ import (
 	"github.com/jlvoiseux/cotton-cloud/internal/store"
 )
 
-// resync is how often a VPC re-attaches regional services (they may have
-// been recreated) and an active peering picks up new nodes in the
-// requester VPC (node groups grow and shrink) and restores the guard of
-// nodes that restarted.
-const resync = 30 * time.Second
-
 // PeeringReconciler realizes accepted peerings: see model.KindVPCPeering.
+// The resync picks up new nodes in the requester VPC (node groups grow and
+// shrink) and restores the guard of nodes that restarted.
 type PeeringReconciler struct {
 	Instance string
 	Docker   runtime.Docker
+	// Isolation opens the accepter's network to the nodes attached to it
+	// and closes it again; nil when nothing closes it.
+	Isolation *Isolation
 }
 
 var _ reconcile.Reconciler = (*PeeringReconciler)(nil)
 
-// clusterNode reports a k3d server or agent, which k3d labels with its
-// role: the only containers a peering attaches. A cluster's load balancer
-// only fronts its API on the host; databases and the like are reached
-// from, not reach.
-func clusterNode(c *runtime.Container) bool {
+// clusterNode reports a server or agent of a k3d cluster on network, by
+// k3d's labels: the only containers a peering attaches. Nodes that another
+// peering attached there belong to another network; a cluster's load
+// balancer only fronts its API on the host; databases and the like are
+// reached from, not reach.
+func clusterNode(c *runtime.Container, network string) bool {
 	role := c.Labels[k3d.LabelRole]
-	return role == string(k3d.ServerRole) || role == string(k3d.AgentRole)
+	return c.Labels[k3d.LabelNetwork] == network && (role == string(k3d.ServerRole) || role == string(k3d.AgentRole))
 }
 
 // iptables is k3s's own, in its node image.
@@ -102,10 +102,6 @@ func (r *PeeringReconciler) Reconcile(ctx context.Context, o *store.Object) (rec
 	if err != nil {
 		return reconcile.Outcome{}, err
 	}
-	present, err := r.Docker.NetworkContainers(ctx, to)
-	if err != nil {
-		return reconcile.Outcome{}, err
-	}
 	var attached []string
 	// On failure, keep every container this pass may have attached, so
 	// Finalize detaches it.
@@ -119,14 +115,11 @@ func (r *PeeringReconciler) Reconcile(ctx context.Context, o *store.Object) (rec
 		return reconcile.Outcome{Status: model.VPCPeeringStatus{Attached: all}}, err
 	}
 	for _, c := range members {
-		if slices.Contains(present, c) && !slices.Contains(status.Attached, c) {
-			continue // a member of both VPCs on its own
-		}
 		info, err := r.Docker.InspectContainer(ctx, c)
 		if err != nil {
 			return partial(err)
 		}
-		if info == nil || !clusterNode(info) {
+		if info == nil || !clusterNode(info, from) {
 			continue // gone since the listing, or not a cluster node
 		}
 		if err := r.Docker.Connect(ctx, to, c, nil); err != nil {
@@ -149,10 +142,16 @@ func (r *PeeringReconciler) Reconcile(ctx context.Context, o *store.Object) (rec
 			peers = append(peers, ip.String())
 		}
 	}
+	// Every node is guarded, even if another's guard fails.
+	var guards []error
 	for _, c := range attached {
-		if err := r.guard(ctx, c, to, peers); err != nil {
-			return partial(err)
-		}
+		guards = append(guards, r.guard(ctx, c, to, peers))
+	}
+	if err := errors.Join(guards...); err != nil {
+		return partial(err)
+	}
+	if err := r.Isolation.isolate(ctx, attached); err != nil {
+		return partial(err)
 	}
 	// Containers that left the requester VPC, or are no longer attached
 	// (databases, before peering attached nodes only), are detached.
@@ -163,7 +162,7 @@ func (r *PeeringReconciler) Reconcile(ctx context.Context, o *store.Object) (rec
 			}
 		}
 	}
-	return reconcile.Outcome{Status: model.VPCPeeringStatus{Attached: attached}, RequeueAfter: resync}, nil
+	return reconcile.Outcome{Status: model.VPCPeeringStatus{Attached: attached}}, nil
 }
 
 // Finalize detaches what the peering attached.
@@ -187,5 +186,8 @@ func (r *PeeringReconciler) detach(ctx context.Context, network, container strin
 	if err := r.guard(ctx, container, network, nil); err != nil {
 		return err
 	}
-	return r.Docker.Disconnect(ctx, network, container)
+	if err := r.Docker.Disconnect(ctx, network, container); err != nil {
+		return err
+	}
+	return r.Isolation.isolate(ctx, []string{container})
 }

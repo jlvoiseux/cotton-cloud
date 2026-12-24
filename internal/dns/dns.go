@@ -104,7 +104,7 @@ func (r *Responder) Answer(req *mdns.Msg) *mdns.Msg {
 	}
 	name := strings.ToLower(q.Name)
 	seen := map[string]bool{}
-	for range 8 { // CNAME chain bound
+	for range maxChain {
 		if seen[name] {
 			break
 		}
@@ -118,14 +118,22 @@ func (r *Responder) Answer(req *mdns.Msg) *mdns.Msg {
 			return m
 		}
 		if cname, ok := sets["CNAME"]; ok && q.Qtype != mdns.TypeCNAME {
-			rrs := view.rrs(name, cname, q.Qtype)
+			rrs := view.rrs(name, cname, q.Qtype, maxChain)
 			m.Answer = append(m.Answer, rrs...)
 			if len(rrs) == 0 {
 				break
 			}
 			target := strings.ToLower(rrs[0].(*mdns.CNAME).Target)
-			if z, ok := zoneFor(zones, target); !ok || z.ID != zone.ID {
-				return m // outside this zone: the client resolves it
+			z, ok := zoneFor(zones, target)
+			if !ok {
+				return m // outside every zone: the client resolves it
+			}
+			if z.ID != zone.ID {
+				zone = z
+				if view, err = r.view(zone); err != nil {
+					m.Rcode = mdns.RcodeServerFailure
+					return m
+				}
 			}
 			name = target
 			continue
@@ -133,7 +141,7 @@ func (r *Responder) Answer(req *mdns.Msg) *mdns.Msg {
 		var rrs []mdns.RR
 		for _, typ := range typesFor(q.Qtype) {
 			if rs, ok := sets[typ]; ok {
-				rrs = append(rrs, view.rrs(name, rs, q.Qtype)...)
+				rrs = append(rrs, view.rrs(name, rs, q.Qtype, maxChain)...)
 			}
 		}
 		if len(rrs) == 0 {
@@ -213,20 +221,24 @@ func (v *view) lookup(name string) (map[string][]route53.RecordSet, bool) {
 
 // soa is the zone's SOA, for the authority section of negative answers.
 func (v *view) soa() []mdns.RR {
-	return v.rrs(v.zone.Name, v.names[v.zone.Name]["SOA"], mdns.TypeSOA)
+	return v.rrs(v.zone.Name, v.names[v.zone.Name]["SOA"], mdns.TypeSOA, 0)
 }
 
-// rrs turns sets into answers for owner; aliases resolve to their
-// target's records of the queried type.
-func (v *view) rrs(owner string, sets []route53.RecordSet, qtype uint16) []mdns.RR {
+// maxChain bounds the CNAMEs, and the aliases, followed for one answer:
+// they may form a loop.
+const maxChain = 8
+
+// rrs turns sets into answers for owner; aliases, up to a chain of
+// aliases, resolve to their target's records of the queried type.
+func (v *view) rrs(owner string, sets []route53.RecordSet, qtype uint16, aliases int) []mdns.RR {
 	var out []mdns.RR
 	for _, rs := range sets {
 		if a := rs.AliasTarget; a != nil {
 			target, ok := v.names[a.DNSName]
-			if !ok {
+			if !ok || aliases == 0 {
 				continue
 			}
-			for _, rr := range v.rrs(a.DNSName, target[rs.Type], qtype) {
+			for _, rr := range v.rrs(a.DNSName, target[rs.Type], qtype, aliases-1) {
 				rr.Header().Name = owner
 				rr.Header().Ttl = 60
 				out = append(out, rr)

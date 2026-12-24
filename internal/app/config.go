@@ -7,6 +7,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -128,6 +129,9 @@ func ParseFlags(name string, args []string) (Config, error) {
 	if fs.NArg() > 0 {
 		return c, fmt.Errorf("unexpected arguments: %s", strings.Join(fs.Args(), " "))
 	}
+	if !instanceName.MatchString(c.Instance) {
+		return c, fmt.Errorf("-instance %q: only a-z and 0-9", c.Instance)
+	}
 	if c.SeedDir == "" {
 		c.SeedDir = filepath.Join(c.DataDir, "seeds")
 	}
@@ -139,6 +143,11 @@ func ParseFlags(name string, args []string) (Config, error) {
 	}
 	return c, nil
 }
+
+// instanceName has no dash: everything an instance owns is named
+// "<instance>-...", and a reset of "cotton" would take "cotton-2-..." for
+// its own.
+var instanceName = regexp.MustCompile(`^[a-z0-9]+$`)
 
 // loopback refuses an address other machines could reach: the API has no
 // authentication (see Security in the README).

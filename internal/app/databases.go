@@ -1,11 +1,13 @@
 package app
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 
+	"github.com/jlvoiseux/cotton-cloud/internal/aws/rds"
 	"github.com/jlvoiseux/cotton-cloud/internal/databases"
 	"github.com/jlvoiseux/cotton-cloud/internal/model"
 	"github.com/jlvoiseux/cotton-cloud/internal/reconcile"
@@ -21,20 +23,17 @@ func (a *App) registerDatabases() {
 			if err := o.DecodeSpec(&s); err != nil {
 				return databases.Desired{}, err
 			}
-			size, err := a.dbSize(s.Class, o.Tags)
-			if err != nil {
-				return databases.Desired{}, err
-			}
+			size, sizeErr := a.dbSize(s.Class, o.Tags)
 			e, err := databases.Postgres(s.EngineVersion, s.MasterUsername, s.MasterPassword, s.DBName, s.Port, size.MemoryBytes)
 			d := databases.Desired{VPCID: s.VPCID, Service: "rds", Engine: e, Size: size,
 				Password: s.MasterPassword, PasswordHistory: s.PasswordHistory,
-				Backup:            databases.PostgresBackup(s.MasterUsername, s.MasterPassword, s.DBName),
-				Restore:           a.restoreSource(model.KindDBSnapshot, s.RestoreFrom, o.Tags),
+				Backup:            databases.PostgresBackup(s.MasterUsername, s.MasterPassword, s.DBName, s.Port),
+				Restore:           a.restoreSource(model.KindDBSnapshot, s.RestoreFrom, s.Seed),
 				FinalSnapshotKind: model.KindDBSnapshot, FinalSnapshot: s.FinalSnapshot}
 			if a.Config.Observability {
 				d.Exporter = databases.PostgresExporter(model.DBAddress(o.ID, "rds"), s.Port, s.MasterUsername, s.MasterPassword)
 			}
-			return d, err
+			return d, errors.Join(sizeErr, err)
 		}}
 	docdbMember := &databases.MemberReconciler{Store: a.Store, ParentKind: model.KindDBCluster,
 		Parent: func(o *store.Object) string { return o.Parent }}
@@ -52,20 +51,17 @@ func (a *App) registerDatabases() {
 			if err := o.DecodeSpec(&s); err != nil {
 				return databases.Desired{}, err
 			}
-			size, err := a.dbSize(a.docdbClass(o.ID), o.Tags)
-			if err != nil {
-				return databases.Desired{}, err
-			}
+			size, sizeErr := a.dbSize(a.docdbClass(o.ID), o.Tags)
 			e, err := databases.MongoDB(s.EngineVersion, s.MasterUsername, s.MasterPassword, s.Port, size.MemoryBytes)
 			d := databases.Desired{VPCID: s.VPCID, Service: "docdb", Engine: e, Size: size,
 				Password: s.MasterPassword, PasswordHistory: s.PasswordHistory,
-				Backup:            databases.MongoBackup(s.MasterUsername, s.MasterPassword),
-				Restore:           a.restoreSource(model.KindDBClusterSnapshot, s.RestoreFrom, o.Tags),
+				Backup:            databases.MongoBackup(s.MasterUsername, s.MasterPassword, s.Port),
+				Restore:           a.restoreSource(model.KindDBClusterSnapshot, s.RestoreFrom, s.Seed),
 				FinalSnapshotKind: model.KindDBClusterSnapshot, FinalSnapshot: s.FinalSnapshot}
 			if a.Config.Observability {
 				d.Exporter = databases.MongoExporter(model.DBAddress(o.ID, "docdb"), s.Port, s.MasterUsername, s.MasterPassword)
 			}
-			return d, err
+			return d, errors.Join(sizeErr, err)
 		}})
 	a.Manager.Register(model.KindCacheReplicationGroup, &databases.Reconciler{Instance: a.Config.Instance, Store: a.Store, Docker: a.Docker,
 		Desired: func(o *store.Object) (databases.Desired, error) {
@@ -73,25 +69,22 @@ func (a *App) registerDatabases() {
 			if err := o.DecodeSpec(&s); err != nil {
 				return databases.Desired{}, err
 			}
-			size, err := a.dbSize(s.NodeType, o.Tags)
-			if err != nil {
-				return databases.Desired{}, err
-			}
+			size, sizeErr := a.dbSize(s.NodeType, o.Tags)
 			e, err := databases.Valkey(s.Engine, s.EngineVersion, s.AuthToken, s.Port, size.MemoryBytes, o.Tags[model.TagMaxMemoryPolicy])
 			d := databases.Desired{VPCID: s.VPCID, Service: "cache", Engine: e, Size: size}
 			if a.Config.Observability {
 				d.Exporter = databases.ValkeyExporter(model.DBAddress(o.ID, "cache"), s.Port, s.AuthToken)
 			}
-			return d, err
+			return d, errors.Join(sizeErr, err)
 		}})
 }
 
 // snapshotBackup is the dump tool of a snapshot's engine.
 func snapshotBackup(spec model.DBSnapshotSpec) databases.Backup {
 	if spec.Engine == "docdb" {
-		return databases.MongoBackup(spec.MasterUsername, spec.MasterPassword)
+		return databases.MongoBackup(spec.MasterUsername, spec.MasterPassword, spec.Port)
 	}
-	return databases.PostgresBackup(spec.MasterUsername, spec.MasterPassword, spec.DBName)
+	return databases.PostgresBackup(spec.MasterUsername, spec.MasterPassword, spec.DBName, spec.Port)
 }
 
 func (a *App) registerSnapshots() {
@@ -104,10 +97,9 @@ func (a *App) registerSnapshots() {
 func (a *App) snapshotsDir() string { return filepath.Join(a.Config.DataDir, "snapshots") }
 
 // restoreSource is the dump a new database loads: the snapshot it was
-// restored from, or its seed tag (a snapshot, or a file on the Mac).
-func (a *App) restoreSource(snapshotKind, restoreFrom string, tags map[string]string) *databases.Restore {
+// restored from, or its seed (a snapshot, or a file on the Mac).
+func (a *App) restoreSource(snapshotKind, restoreFrom, seed string) *databases.Restore {
 	if restoreFrom == "" {
-		seed := tags[model.TagSeed]
 		if seed == "" {
 			return nil
 		}
@@ -119,10 +111,18 @@ func (a *App) restoreSource(snapshotKind, restoreFrom string, tags map[string]st
 		restoreFrom = id
 	}
 	r := &databases.Restore{ID: restoreFrom}
-	if o, err := a.Store.Get(snapshotKind, restoreFrom); err == nil && o.Phase == store.PhaseActive {
+	o, err := a.Store.Get(snapshotKind, restoreFrom)
+	switch {
+	case err != nil:
+		r.Err = err
+	case o.Phase == store.PhaseFailed:
+		r.Err = fmt.Errorf("the snapshot failed: %s", o.Message)
+	case o.Phase == store.PhaseActive:
+		var spec model.DBSnapshotSpec
+		o.DecodeSpec(&spec)
 		var st model.DBSnapshotStatus
 		o.DecodeStatus(&st)
-		r.File = st.File
+		r.File, r.Password = st.File, spec.MasterPassword
 	}
 	return r
 }
@@ -169,7 +169,7 @@ func (a *App) dbSize(class string, tags map[string]string) (model.Resources, err
 // one container serves every instance.
 func (a *App) docdbClass(cluster string) string {
 	class, best := "db.t4g.medium", int64(0)
-	members, _ := a.Store.ListChildren(model.KindDBInstance, cluster)
+	members, _ := rds.ClusterMembers(a.Store, cluster)
 	for _, m := range members {
 		var s model.DBInstanceSpec
 		m.DecodeSpec(&s)

@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/jlvoiseux/cotton-cloud/internal/aws"
 	"github.com/jlvoiseux/cotton-cloud/internal/environments"
 	"github.com/jlvoiseux/cotton-cloud/internal/model"
 	"github.com/jlvoiseux/cotton-cloud/internal/reconcile"
@@ -65,14 +66,23 @@ func (r *ClusterReconciler) Reconcile(ctx context.Context, o *store.Object) (rec
 	if err != nil {
 		return reconcile.Outcome{}, err
 	}
-	if info != nil && info.Incomplete {
+	var status model.EKSClusterStatus
+	o.DecodeStatus(&status)
+	if info != nil && (info.Incomplete || status.K3dCluster == "") {
 		// An interrupted create (Cotton Cloud killed, Docker restarted):
-		// start over.
+		// start over. One with its server node but never recorded may lack
+		// what a create does last.
 		slog.Warn("removing incomplete k3d cluster", "cluster", name)
 		if err := r.Clusters.Delete(ctx, name); err != nil {
 			return reconcile.Outcome{}, fmt.Errorf("remove incomplete cluster %s: %w", name, err)
 		}
 		info = nil
+	}
+	if info != nil && info.Outdated {
+		if err := r.Clusters.Upgrade(ctx, name, model.ClusterHostname(o.ID)); err != nil {
+			return reconcile.Outcome{}, err
+		}
+		info.Running = false
 	}
 	if info == nil {
 		var registries string
@@ -90,18 +100,17 @@ func (r *ClusterReconciler) Reconcile(ctx context.Context, o *store.Object) (rec
 			return reconcile.Outcome{}, fmt.Errorf("start %s: %w", name, err)
 		}
 	}
-	info, err = r.Clusters.Get(ctx, name)
-	if err != nil {
-		return reconcile.Outcome{}, err
+	status.K3dCluster = name // from here on it is whole
+	if info == nil || !info.Running {
+		if info, err = r.Clusters.Get(ctx, name); err != nil {
+			return reconcile.Outcome{Status: status}, err
+		}
 	}
 	if info == nil || !info.Running || info.Endpoint == "" {
-		return reconcile.Outcome{Phase: store.PhasePending, RequeueAfter: reconcile.DefaultPoll}, nil
+		return reconcile.Outcome{Phase: store.PhasePending, Status: status, RequeueAfter: reconcile.DefaultPoll}, nil
 	}
-	return reconcile.Outcome{Status: model.EKSClusterStatus{
-		K3dCluster: name,
-		Endpoint:   info.Endpoint,
-		CAData:     base64.StdEncoding.EncodeToString(info.CAData),
-	}}, nil
+	status.Endpoint, status.CAData = info.Endpoint, base64.StdEncoding.EncodeToString(info.CAData)
+	return reconcile.Outcome{Status: status}, nil
 }
 
 func (r *ClusterReconciler) create(ctx context.Context, cluster, name string, spec model.EKSClusterSpec, registries string) error {
@@ -137,6 +146,7 @@ func (r *ClusterReconciler) create(ctx context.Context, cluster, name string, sp
 		Name:         name,
 		Image:        image,
 		Network:      model.VPCNetworkName(r.Instance, spec.VPCID),
+		Hostname:     model.ClusterHostname(cluster),
 		Labels:       runtime.ManagedLabels(r.Instance, model.KindEKSCluster, strings.TrimPrefix(name, r.Instance+"-")),
 		ServerArgs:   args,
 		Files:        []runtime.File{{Path: webhookConfigPath, Content: webhookKubeconfig(r.WebhookURL)}},
@@ -153,6 +163,13 @@ func (r *ClusterReconciler) create(ctx context.Context, cluster, name string, sp
 // with the st1 folder, as an orphaned volume.
 func (r *ClusterReconciler) Finalize(ctx context.Context, o *store.Object) error {
 	if err := r.Clusters.Delete(ctx, model.K3dClusterName(r.Instance, o.ID)); err != nil {
+		return err
+	}
+	var spec model.EKSClusterSpec
+	if err := o.DecodeSpec(&spec); err != nil {
+		return err
+	}
+	if err := aws.RemoveClusterSecurityGroup(r.Store, spec.ClusterSecurityGroupID); err != nil {
 		return err
 	}
 	if r.Docker == nil {
@@ -175,7 +192,7 @@ func (r *ClusterReconciler) removeEmptyRetain(ctx context.Context, cluster strin
 	code, out, err := r.Docker.RunOnce(ctx, runtime.ContainerSpec{
 		Name:   vol + "-check",
 		Image:  imageHelper,
-		Cmd:    []string{"sh", "-c", "[ -z \"$(ls -A /v)\" ]"},
+		Cmd:    []string{"sh", "-c", `out=$(ls -A /v) && [ -z "$out" ]`},
 		Mounts: []string{vol + ":/v:ro"},
 		Labels: map[string]string{"cotton.cloud/instance": r.Instance},
 	})
@@ -200,7 +217,16 @@ func (r *ClusterReconciler) stop(ctx context.Context, o *store.Object) (reconcil
 	if err != nil || info == nil {
 		return reconcile.Outcome{}, false, err
 	}
-	if info.Running {
+	running := info.Running
+	if !running {
+		// A stop cut short may have left agents running.
+		nodes, err := r.Clusters.Nodes(ctx, name, nil)
+		if err != nil {
+			return reconcile.Outcome{}, true, err
+		}
+		running = slices.ContainsFunc(nodes, func(n runtime.NodeInfo) bool { return n.Running })
+	}
+	if running {
 		if err := r.Clusters.Stop(ctx, name); err != nil {
 			return reconcile.Outcome{}, true, fmt.Errorf("stop %s: %w", name, err)
 		}

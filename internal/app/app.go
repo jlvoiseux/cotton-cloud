@@ -150,8 +150,9 @@ func New(cfg Config) (a *App, err error) {
 	a.clusterReconciler = &eks.ClusterReconciler{Instance: cfg.Instance, Store: st, Clusters: a.Clusters, Registries: a.registriesConfig,
 		Docker: docker, VolumesDir: cfg.VolumesDir, ServerMemory: cfg.ServerMemory}
 	a.Manager.Register(regional.Kind, &regional.Reconciler{Set: a.Regional, Docker: docker})
-	a.Manager.Register(model.KindVPC, &vpc.Reconciler{Instance: cfg.Instance, Docker: docker, Regional: a.Regional})
-	a.Manager.Register(model.KindVPCPeering, &vpc.PeeringReconciler{Instance: cfg.Instance, Docker: docker})
+	isolation := &vpc.Isolation{Instance: cfg.Instance, Docker: docker}
+	a.Manager.Register(model.KindVPC, &vpc.Reconciler{Instance: cfg.Instance, Docker: docker, Regional: a.Regional, Isolation: isolation})
+	a.Manager.Register(model.KindVPCPeering, &vpc.PeeringReconciler{Instance: cfg.Instance, Docker: docker, Isolation: isolation})
 	a.Manager.Register(model.KindEKSCluster, a.clusterReconciler)
 	a.registerDatabases()
 	a.registerSnapshots()
@@ -159,11 +160,6 @@ func New(cfg Config) (a *App, err error) {
 	a.Manager.Register(model.KindEKSAddon, a.addonReconciler)
 	a.Manager.Register(model.KindEKSNodegroup, &eks.NodegroupReconciler{Instance: cfg.Instance, Store: st, Clusters: a.Clusters,
 		MemoryScale: cfg.MemoryScale, VolumesDir: cfg.VolumesDir, MaxCPUs: a.vmCPUs})
-	a.Manager.OnConverged = func(o *store.Object) {
-		if err := environments.Converged(st, o, a.Manager.Handles); err != nil {
-			slog.Warn("record bring-up", "error", err)
-		}
-	}
 
 	// Clusters call the token webhook, the pod identity credentials and
 	// the metrics without credentials; the endpoints only the cotton CLI
@@ -182,6 +178,7 @@ func New(cfg Config) (a *App, err error) {
 		return ep.HostEndpoint
 	})
 	a.registry = reg
+	a.Facade.HandleInternal("GET "+registry.CheckPath+"/v2/{path...}", reg.CheckPush(ecr.Immutable(st)))
 	a.Facade.AddJSON(ecr.New(id, st, reg, a.registryHost))
 	a.Facade.AddJSON(ssm.New(id, st))
 	a.Facade.AddRest(route53.New(id, st))
@@ -303,6 +300,15 @@ func (a *App) Run(ctx context.Context) error {
 		}
 		a.every(ctx, 5*time.Second, func(context.Context) { a.Stack.SyncTargets(a.Store) })
 	}
+	front, err := registryFront(a.Config, portOf(a.Server.Addr()))
+	if err != nil {
+		return fmt.Errorf("registry front: %w", err)
+	}
+	a.Regional.Services[front.Name] = front
+	if front, err = s3Front(a.Config); err != nil {
+		return fmt.Errorf("S3 front: %w", err)
+	}
+	a.Regional.Services[front.Name] = front
 	if err := a.Regional.Ensure(a.Store); err != nil {
 		return err
 	}
@@ -314,10 +320,7 @@ func (a *App) Run(ctx context.Context) error {
 		CABundle:   a.webhookCA,
 		APIURL:     "http://host.k3d.internal:" + portOf(a.Server.Addr()),
 		Region:     a.Config.Region,
-		S3URL: func() string {
-			ep, _ := regional.Endpoint(a.Store, "s3")
-			return ep.NetworkEndpoint
-		},
+		S3URL:      fmt.Sprintf("http://%s:%d", s3Hostname, s3Port),
 	}
 	a.podIdentity.Store(podIdentity)
 	a.addonReconciler.PodIdentity = podIdentity
@@ -335,6 +338,11 @@ func (a *App) Run(ctx context.Context) error {
 	id := aws.Identity{AccountID: a.Config.AccountID, Region: a.Config.Region, Partition: "aws"}
 	a.every(ctx, time.Hour, func(context.Context) { AutomatedSnapshots(a.Store, id, time.Now()) })
 	a.every(ctx, 15*time.Second, a.syncCoreDNS)
+	a.every(ctx, 5*time.Second, func(ctx context.Context) {
+		if err := environments.Measure(a.Store, a.Manager.Handles, func(cluster string) bool { return a.workloadsReady(ctx, cluster) }, time.Now()); err != nil {
+			slog.Warn("record bring-up", "error", err)
+		}
+	})
 	a.spawn(func() { a.runRetention(ctx) })
 	a.spawn(func() { a.runAutoscalerSync(ctx) })
 	a.spawn(func() { a.Manager.Run(ctx) })
@@ -373,6 +381,19 @@ func (a *App) headlampURL() string {
 		return ""
 	}
 	return "http://127.0.0.1:" + portOf(a.HeadlampProxy.Addr())
+}
+
+// workloadsReady reports whether a cluster answers and every workload in it
+// is ready.
+func (a *App) workloadsReady(ctx context.Context, cluster string) bool {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	kube, err := a.Clusters.Kube(ctx, model.K3dClusterName(a.Config.Instance, cluster))
+	if err != nil {
+		return false
+	}
+	ready, err := environments.WorkloadsReady(ctx, kube)
+	return err == nil && ready
 }
 
 // spawn runs fn in the background; Run waits for it before it returns.
@@ -431,7 +452,10 @@ func (a *App) Endpoints() Endpoints {
 		e.Services[name] = Endpoint{Host: st.HostEndpoint, Network: st.NetworkEndpoint, Ready: ok}
 	}
 	if s3, ok := e.Services["s3"]; ok {
+		// The store's own address is for the proxy and the front only.
 		s3.Host = "http://localhost:" + portOf(a.S3Proxy.Addr())
+		front, ready := regional.Endpoint(a.Store, "s3-front")
+		s3.Network, s3.Ready = front.NetworkEndpoint, s3.Ready && ready
 		e.Services["s3"] = s3
 	}
 	// The Mac goes through Headlamp's proxy, not the container's port.
@@ -461,7 +485,7 @@ func portOf(addr string) string {
 // default, so pushes need no TLS. "" until the registry is up, when its
 // port is picked at random.
 func (a *App) registryHost() string {
-	if ep, ok := regional.Endpoint(a.Store, "ecr"); ok {
+	if ep, ok := regional.Endpoint(a.Store, "ecr-front"); ok {
 		return "127.0.0.1:" + registry.Port(ep.HostEndpoint)
 	}
 	if a.Config.RegistryPort != 0 {
@@ -476,7 +500,7 @@ func (a *App) registryHost() string {
 // the registry is up.
 func (a *App) registriesConfig() (string, bool) {
 	host := a.registryHost()
-	if _, ok := regional.Endpoint(a.Store, "ecr"); !ok || host == "" {
+	if _, ok := regional.Endpoint(a.Store, "ecr-front"); !ok || host == "" {
 		return "", false
 	}
 	endpoint := fmt.Sprintf("http://%s:5000", registryHostname)

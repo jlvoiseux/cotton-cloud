@@ -123,8 +123,9 @@ func TestFailuresAreRetried(t *testing.T) {
 	f.failFirst = 3
 	s.Create("thing", "a", "", nil, nil)
 	waitFor(t, "active after retries", phaseIs(s, "a", store.PhaseActive))
-	if n := f.count("a"); n != 4 {
-		t.Errorf("passes = %d, want 4", n)
+	// At least: the resync at start may add a pass of its own.
+	if n := f.count("a"); n < 4 {
+		t.Errorf("passes = %d, want 3 failures and a success", n)
 	}
 }
 

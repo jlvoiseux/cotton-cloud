@@ -56,6 +56,10 @@ func TestRoleLifecycle(t *testing.T) {
 	if doc, _ := url.QueryUnescape(*out.Role.AssumeRolePolicyDocument); doc != trust {
 		t.Errorf("trust policy round trip = %s", doc)
 	}
+	spaced, err := c.CreateRole(ctx, &sdkiam.CreateRoleInput{RoleName: sdkaws.String("spaced"), AssumeRolePolicyDocument: sdkaws.String(`{"a": "b+c"}`)})
+	if err != nil || *spaced.Role.AssumeRolePolicyDocument != "%7B%22a%22%3A%20%22b%2Bc%22%7D" {
+		t.Errorf("escaped policy: %+v %v", spaced, err)
+	}
 	if _, err := c.CreateRole(ctx, &sdkiam.CreateRoleInput{RoleName: sdkaws.String("eks-cluster"), AssumeRolePolicyDocument: sdkaws.String(trust)}); code(err) != "EntityAlreadyExists" {
 		t.Errorf("duplicate: %v", err)
 	}

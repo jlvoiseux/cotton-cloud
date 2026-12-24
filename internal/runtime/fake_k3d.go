@@ -28,13 +28,15 @@ type FakeCluster struct {
 	Spec       ClusterSpec
 	Running    bool
 	Incomplete bool // as an interrupted create leaves it
+	Outdated   bool // as an older Cotton Cloud made it
 	Nodes      map[string]*FakeNode
 	Kube       *fake.Clientset // supports server-side apply
 }
 
 type FakeNode struct {
-	Spec    NodeSpec
-	Running bool
+	Spec     NodeSpec
+	Running  bool
+	Outdated bool
 }
 
 func NewFakeClusters() *FakeClusters {
@@ -51,7 +53,7 @@ func (f *FakeClusters) Get(ctx context.Context, name string) (*ClusterInfo, erro
 	if !ok {
 		return nil, nil
 	}
-	info := &ClusterInfo{Name: name, Running: c.Running && !c.Incomplete, Incomplete: c.Incomplete}
+	info := &ClusterInfo{Name: name, Running: c.Running && !c.Incomplete, Incomplete: c.Incomplete, Outdated: c.Outdated}
 	if c.Running {
 		info.Endpoint = "https://127.0.0.1:6443"
 		info.CAData = []byte("-----BEGIN CERTIFICATE-----\nfake\n-----END CERTIFICATE-----\n")
@@ -87,6 +89,17 @@ func (f *FakeClusters) Start(ctx context.Context, name string) error {
 	for _, n := range c.Nodes {
 		n.Running = true
 	}
+	return nil
+}
+
+func (f *FakeClusters) Upgrade(ctx context.Context, name, hostname string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	c, ok := f.Clusters[name]
+	if !ok {
+		return fmt.Errorf("cluster %s not found", name)
+	}
+	c.Outdated, c.Running = false, false
 	return nil
 }
 
@@ -207,7 +220,7 @@ outer:
 				continue outer
 			}
 		}
-		out = append(out, NodeInfo{Name: name, Running: n.Running})
+		out = append(out, NodeInfo{Name: name, Running: n.Running, Outdated: n.Outdated})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out, nil

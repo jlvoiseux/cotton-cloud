@@ -98,7 +98,7 @@ func (s *service) instance(o *store.Object) xmlDBInstance {
 		InstanceCreateTime:           spec.CreatedAt,
 		PreferredBackupWindow:        spec.BackupWindow,
 		BackupRetentionPeriod:        spec.BackupRetention,
-		VpcSecurityGroups:            sgMemberships(spec.SecurityGroupIDs),
+		VpcSecurityGroups:            sgMemberships(aws.SecurityGroupsOr(spec.VPCID, s.instanceGroups(spec))),
 		DBParameterGroups:            []xmlParameterGroup{{spec.ParameterGroup, "in-sync"}},
 		AvailabilityZone:             spec.AvailabilityZone,
 		PreferredMaintenanceWindow:   spec.MaintenanceWindow,
@@ -191,6 +191,19 @@ func changePassword(password *string, history *[]string, next string) error {
 	return nil
 }
 
+// instanceGroups are an instance's security groups: a DocumentDB one has its
+// cluster's.
+func (s *service) instanceGroups(spec model.DBInstanceSpec) []string {
+	if spec.Cluster == "" {
+		return spec.SecurityGroupIDs
+	}
+	var cs model.DBClusterSpec
+	if c, err := s.store.Get(model.KindDBCluster, spec.Cluster); err == nil {
+		c.DecodeSpec(&cs)
+	}
+	return cs.SecurityGroupIDs
+}
+
 func (s *service) createInstance(ctx context.Context, p aws.Params) (any, error) {
 	return s.newInstance(p, "")
 }
@@ -255,6 +268,10 @@ func (s *service) newInstance(p aws.Params, restoreFrom string) (any, error) {
 		CACertificate:       p.String("CACertificateIdentifier"),
 		CreatedAt:           time.Now().UTC().Format(time.RFC3339),
 		RestoreFrom:         restoreFrom,
+		Seed:                p.Tags("Tags")[model.TagSeed],
+	}
+	if err := model.CheckMemoryTag(p.Tags("Tags")); err != nil {
+		return nil, aws.Invalid("%s", err)
 	}
 	if spec.BackupWindow == "" {
 		spec.BackupWindow = "03:00-03:30"
@@ -324,6 +341,9 @@ func (s *service) postgresInstance(p aws.Params, spec *model.DBInstanceSpec) err
 	var gs model.SubnetGroupSpec
 	g.DecodeSpec(&gs)
 	spec.SubnetGroup, spec.VPCID = g.ID, gs.VPCID
+	if err := aws.CheckSecurityGroups(s.store, spec.VPCID, spec.SecurityGroupIDs); err != nil {
+		return err
+	}
 	if spec.AvailabilityZone == "" {
 		spec.AvailabilityZone = s.id.Region + "a"
 	}
@@ -348,7 +368,6 @@ func (s *service) docdbInstance(p aws.Params, spec *model.DBInstanceSpec) error 
 	spec.Cluster, spec.SubnetGroup, spec.VPCID = c.ID, cs.SubnetGroup, cs.VPCID
 	spec.EngineVersion, spec.Port = cs.EngineVersion, cs.Port
 	spec.MasterUsername = cs.MasterUsername
-	spec.SecurityGroupIDs = cs.SecurityGroupIDs
 	spec.StorageEncrypted, spec.KMSKeyID = cs.StorageEncrypted, cs.KMSKeyID
 	spec.BackupRetention, spec.BackupWindow = cs.BackupRetention, cs.BackupWindow
 	spec.StorageType = "aurora"
@@ -419,8 +438,11 @@ func (s *service) modifyInstance(ctx context.Context, p aws.Params) (any, error)
 			return nil, err
 		}
 	}
-	// Everything else is a record.
 	p.SetString("DBInstanceClass", &spec.Class)
+	if _, err := model.DBClass(spec.Class); err != nil {
+		return nil, aws.Invalid("%s", err)
+	}
+	// Everything else is a record.
 	p.SetString("StorageType", &spec.StorageType)
 	p.SetString("PreferredBackupWindow", &spec.BackupWindow)
 	p.SetString("PreferredMaintenanceWindow", &spec.MaintenanceWindow)
@@ -440,7 +462,13 @@ func (s *service) modifyInstance(ctx context.Context, p aws.Params) (any, error)
 	p.SetBool("CopyTagsToSnapshot", &spec.CopyTagsToSnapshot)
 	p.SetBool("EnablePerformanceInsights", &spec.PerformanceInsights)
 	if p.Has("VpcSecurityGroupIds") {
+		if spec.Cluster != "" {
+			return nil, aws.Invalid("a DocumentDB instance's security groups are its cluster's: use ModifyDBCluster")
+		}
 		spec.SecurityGroupIDs = nonNil(p.Strings("VpcSecurityGroupIds"))
+		if err := aws.CheckSecurityGroups(s.store, spec.VPCID, spec.SecurityGroupIDs); err != nil {
+			return nil, err
+		}
 	}
 	if c := p.Map("CloudwatchLogsExportConfiguration"); len(c) > 0 {
 		spec.LogExports = applyLogExports(spec.LogExports, c)
@@ -456,6 +484,9 @@ func (s *service) deleteInstance(ctx context.Context, p aws.Params) (any, error)
 	o, err := s.get(model.KindDBInstance, p.String("DBInstanceIdentifier"))
 	if err != nil {
 		return nil, err
+	}
+	if o.Deleting {
+		return nil, aws.Fault("InvalidDBInstanceState", http.StatusBadRequest, "DB instance %s is already being deleted.", o.ID)
 	}
 	var spec model.DBInstanceSpec
 	o.DecodeSpec(&spec)

@@ -66,9 +66,9 @@ func TestRegionalServiceRecreatedIsReattached(t *testing.T) {
 	d.EnsureContainer(ctx, runtime.ContainerSpec{Name: "t-s3", Network: set.NetworkName()})
 	r := &Reconciler{Instance: "t", Docker: d, Regional: set}
 	o := &store.Object{Kind: model.KindVPC, ID: "vpc-1"}
-	out, err := r.Reconcile(ctx, o)
-	if err != nil || out.RequeueAfter == 0 {
-		t.Fatalf("out = %+v, err %v; want a resync", out, err)
+	_, err := r.Reconcile(ctx, o)
+	if err != nil {
+		t.Fatal(err)
 	}
 	d.RemoveContainer(ctx, "t-s3")
 	d.EnsureContainer(ctx, runtime.ContainerSpec{Name: "t-s3", Network: set.NetworkName()})

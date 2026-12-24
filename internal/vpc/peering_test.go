@@ -19,8 +19,11 @@ func peering(t *testing.T, spec model.VPCPeeringSpec, status model.VPCPeeringSta
 	return &store.Object{Kind: model.KindVPCPeering, ID: "pcx-1", Spec: s, Status: st}
 }
 
-// role labels a container as k3d labels a cluster's nodes.
-func role(r string) map[string]string { return map[string]string{"k3d.role": r} }
+// role labels a container as k3d labels the nodes of a cluster of the
+// tools VPC.
+func role(r string) map[string]string {
+	return map[string]string{"k3d.role": r, "k3d.cluster.network": "t-vpc-tools"}
+}
 
 // guarded reports whether a node's guard was set (op -I: its chain drops
 // new connections from the accepter's network except from the peers, the
@@ -46,6 +49,11 @@ func TestPeering(t *testing.T) {
 	d.EnsureContainer(ctx, runtime.ContainerSpec{Name: "k3d-t-tools-server-0", Network: "t-vpc-tools", Labels: role("server")})
 	d.EnsureContainer(ctx, runtime.ContainerSpec{Name: "k3d-t-tools-serverlb", Network: "t-vpc-tools",
 		Labels: role("loadbalancer")})
+	// A node another peering attached to the tools VPC is not its own.
+	d.EnsureNetwork(ctx, "t-vpc-other", nil)
+	d.EnsureContainer(ctx, runtime.ContainerSpec{Name: "k3d-t-other-server-0", Network: "t-vpc-other",
+		Labels: map[string]string{"k3d.role": "server", "k3d.cluster.network": "t-vpc-other"}})
+	d.Connect(ctx, "t-vpc-tools", "k3d-t-other-server-0", nil)
 	d.EnsureContainer(ctx, runtime.ContainerSpec{Name: "t-s3", Network: "t-vpc-tools"})
 	d.Connect(ctx, "t-vpc-dev", "t-s3", nil)
 	d.EnsureContainer(ctx, runtime.ContainerSpec{Name: "t-dev-db", Network: "t-vpc-dev"})
@@ -64,8 +72,8 @@ func TestPeering(t *testing.T) {
 		t.Fatal(err)
 	}
 	st := out.Status.(model.VPCPeeringStatus)
-	if len(st.Attached) != 1 || st.Attached[0] != "k3d-t-tools-server-0" || out.RequeueAfter == 0 {
-		t.Errorf("attached = %v (requeue %v)", st.Attached, out.RequeueAfter)
+	if len(st.Attached) != 1 || st.Attached[0] != "k3d-t-tools-server-0" {
+		t.Errorf("attached = %v", st.Attached)
 	}
 	if _, ok := d.Container("k3d-t-tools-server-0").Networks["t-vpc-dev"]; !ok {
 		t.Error("tools node not on the dev network")
@@ -149,6 +157,35 @@ func TestPeeringPartialFailure(t *testing.T) {
 	}
 	got := out.Status.(model.VPCPeeringStatus).Attached
 	if !slices.Equal(got, []string{"old", "a", "b"}) {
+		t.Errorf("attached = %v", got)
+	}
+}
+
+// A node attached before its peering recorded it, or whose guard fails,
+// leaves no node unguarded.
+func TestPeeringGuardsEveryNode(t *testing.T) {
+	ctx := context.Background()
+	d := runtime.NewFakeDocker()
+	for _, n := range []string{"t-vpc-tools", "t-vpc-dev"} {
+		d.EnsureNetwork(ctx, n, nil)
+	}
+	for _, c := range []string{"a", "b"} {
+		d.EnsureContainer(ctx, runtime.ContainerSpec{Name: c, Network: "t-vpc-tools", Labels: role("agent")})
+	}
+	d.Connect(ctx, "t-vpc-dev", "b", nil) // by a pass cut short
+	d.ExecFunc = func(name string, _ []string) (int, string) {
+		if name == "a" {
+			return 4, "iptables: no chain"
+		}
+		return 0, ""
+	}
+	r := &PeeringReconciler{Instance: "t", Docker: d}
+	spec := model.VPCPeeringSpec{RequesterVPC: "vpc-tools", AccepterVPC: "vpc-dev", State: "active"}
+	out, err := r.Reconcile(ctx, peering(t, spec, model.VPCPeeringStatus{}))
+	if err == nil || !guarded(d, "b", "-I") {
+		t.Errorf("err %v, b guarded: %v", err, guarded(d, "b", "-I"))
+	}
+	if got := out.Status.(model.VPCPeeringStatus).Attached; !slices.Equal(got, []string{"a", "b"}) {
 		t.Errorf("attached = %v", got)
 	}
 }

@@ -40,9 +40,16 @@ func TestSample(t *testing.T) {
 	docker := runtime.NewFakeDocker()
 	docker.EnsureContainer(ctx, runtime.ContainerSpec{Name: "cc-s3", Image: "seaweed"})
 	docker.EnsureContainer(ctx, runtime.ContainerSpec{Name: "cc-dev-ng-1", Image: "k3s"})
+	for _, c := range []string{"dev", "off", "uncapped"} {
+		docker.EnsureContainer(ctx, runtime.ContainerSpec{Name: model.K3dServerName("cc", c), Image: "k3s"})
+		st.Create(model.KindEKSCluster, c, "", map[string]any{}, nil)
+	}
 	docker.FakeStats = map[string]runtime.ContainerStats{
-		"cc-s3":       {Name: "cc-s3", Running: true, MemBytes: 100 << 20},
-		"cc-dev-ng-1": {Name: "cc-dev-ng-1", Running: true, MemBytes: 900 << 20},
+		"k3d-cc-dev-server-0":      {Name: "k3d-cc-dev-server-0", Running: true, MemLimit: 2 << 30},
+		"k3d-cc-off-server-0":      {Name: "k3d-cc-off-server-0"},
+		"k3d-cc-uncapped-server-0": {Name: "k3d-cc-uncapped-server-0", Running: true, MemLimit: uint64(runtime.FakeVM.MemBytes)},
+		"cc-s3":                    {Name: "cc-s3", Running: true, MemBytes: 100 << 20},
+		"cc-dev-ng-1":              {Name: "cc-dev-ng-1", Running: true, MemBytes: 900 << 20},
 	}
 	docker.ExecOutput = map[string]string{"df": "Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/vda1 62914560 10485760 52428800 17% /data\n"}
 	docker.FakeDisk = runtime.DiskUsage{ImagesBytes: 5 << 30, Volumes: map[string]int64{
@@ -62,7 +69,7 @@ func TestSample(t *testing.T) {
 	r := s.Report()
 	want := map[string]int64{
 		"vm-memory": 1000 << 20, "vm-disk": 10 << 30, "volumes": 3 << 30, "images": 8 << 30,
-		"buckets": 40, "node-memory": 4 << 30, "db-memory": 512 << 20,
+		"buckets": 40, "node-memory": 6 << 30, "db-memory": 512 << 20,
 	}
 	for name, used := range want {
 		if l := line(r, name); !l.Known || l.Used != used {

@@ -59,6 +59,32 @@ func TestGetCallerIdentity(t *testing.T) {
 	}
 }
 
+// A web page can make the browser send a GET to the API: it changes nothing.
+func TestQueryWritesNeedPOST(t *testing.T) {
+	f, srv := newFacade(t)
+	var called []string
+	action := func(name string) aws.Action {
+		return func(context.Context, aws.Params) (any, error) { called = append(called, name); return nil, nil }
+	}
+	f.AddQuery(&aws.QueryService{Name: "ec2", EC2Style: true, Actions: map[string]aws.Action{
+		"DescribeVpcs": action("DescribeVpcs"), "DeleteVpc": action("DeleteVpc")}})
+	for op, want := range map[string]int{"DescribeVpcs": http.StatusOK, "DeleteVpc": http.StatusMethodNotAllowed} {
+		req, _ := http.NewRequest(http.MethodGet, srv.URL+"/?Version=2016-11-15&Action="+op, nil)
+		req.Header.Set("Authorization", "AWS4-HMAC-SHA256 Credential=test/20260101/us-east-1/ec2/aws4_request, SignedHeaders=host, Signature=x")
+		res, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res.Body.Close()
+		if res.StatusCode != want {
+			t.Errorf("GET %s: %s, want %d", op, res.Status, want)
+		}
+	}
+	if len(called) != 1 || called[0] != "DescribeVpcs" {
+		t.Errorf("called %v", called)
+	}
+}
+
 func TestUnknownQueryActionIsNotImplemented(t *testing.T) {
 	f, srv := newFacade(t)
 	f.AddQuery(&aws.QueryService{Name: "ec2", EC2Style: true, Actions: map[string]aws.Action{}})

@@ -235,3 +235,28 @@ func TestBatchWritesChangesOnly(t *testing.T) {
 func zoneIDOf(z *sdkr53.CreateHostedZoneOutput) string {
 	return strings.TrimPrefix(*z.HostedZone.Id, "/hostedzone/")
 }
+
+func TestRefusedInput(t *testing.T) {
+	c, _ := setup(t)
+	ctx := context.Background()
+	if _, err := c.CreateHostedZone(ctx, &sdkr53.CreateHostedZoneInput{Name: sdkaws.String("a.internal"), CallerReference: sdkaws.String("a"),
+		DelegationSetId: sdkaws.String("N1")}); code(err) != aws.NotImplementedCode {
+		t.Errorf("delegation set: %v", err)
+	}
+	zone, err := c.CreateHostedZone(ctx, &sdkr53.CreateHostedZoneInput{Name: sdkaws.String("b.internal"), CallerReference: sdkaws.String("b")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, rec := range []struct {
+		typ   types.RRType
+		value string
+		ok    bool
+	}{{types.RRTypeA, "10.0.0.1", true}, {types.RRTypeAaaa, "fd00::1", true},
+		{types.RRTypeA, "lb.internal", false}, {types.RRTypeA, "fd00::1", false}, {types.RRTypeAaaa, "10.0.0.1", false}} {
+		_, err := c.ChangeResourceRecordSets(ctx, &sdkr53.ChangeResourceRecordSetsInput{HostedZoneId: zone.HostedZone.Id,
+			ChangeBatch: &types.ChangeBatch{Changes: []types.Change{change(types.ChangeActionUpsert, "x.b.internal", rec.typ, rec.value)}}})
+		if rec.ok != (err == nil) || !rec.ok && code(err) != "InvalidChangeBatch" {
+			t.Errorf("%s %s: %v", rec.typ, rec.value, err)
+		}
+	}
+}

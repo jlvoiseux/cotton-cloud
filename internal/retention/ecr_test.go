@@ -3,6 +3,7 @@ package retention
 import (
 	"context"
 	"net/http/httptest"
+	"slices"
 	"testing"
 	"time"
 
@@ -158,5 +159,32 @@ func TestGCBackoff(t *testing.T) {
 	}
 	if _, err := st.Get(KindGCPending, "registry"); err == nil {
 		t.Error("pending mark kept after a collection")
+	}
+}
+
+// An index (what docker buildx pushes) expires with the images it holds,
+// but for those another image still uses.
+func TestECRExpiresIndexes(t *testing.T) {
+	ctx := context.Background()
+	st, _ := store.Open(":memory:")
+	defer st.Close()
+	fake := registrytest.NewFake()
+	srv := httptest.NewServer(fake)
+	defer srv.Close()
+	st.Create(model.KindECRRepository, "game", "", model.ECRRepositorySpec{LifecyclePolicy: `{"rules":[
+		{"rulePriority":1,"selection":{"tagStatus":"any","countType":"imageCountMoreThan","countNumber":1},"action":{"type":"expire"}}]}`}, nil)
+	clock := time.Date(2026, 5, 1, 0, 0, 0, 0, time.UTC)
+	fake.Children["sha256:old"] = []string{"sha256:old-arm64", "sha256:shared"}
+	fake.Children["sha256:new"] = []string{"sha256:new-arm64", "sha256:shared"}
+	fake.Created["sha256:old-arm64"], fake.Created["sha256:new-arm64"] = clock.Add(-2*time.Hour), clock.Add(-time.Hour)
+	fake.Push("game", "v9", "sha256:old") // the build time decides, not the tag
+	fake.Push("game", "v10", "sha256:new")
+	e := &ECR{Store: st, Registry: registry.New(func() string { return srv.URL }), Now: func() time.Time { return clock }}
+	expired, err := e.Run(ctx)
+	if err != nil || !slices.Equal(expired["game"], []string{"sha256:old"}) {
+		t.Fatalf("expired %v, %v", expired, err)
+	}
+	if want := []string{"sha256:old-arm64", "sha256:old"}; !slices.Equal(fake.Deleted, want) {
+		t.Errorf("deleted %v, want %v", fake.Deleted, want)
 	}
 }

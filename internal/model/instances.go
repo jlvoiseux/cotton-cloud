@@ -124,6 +124,12 @@ func Scaled(r Resources, scale float64, tags map[string]string, maxCPUs float64)
 	return out, nil
 }
 
+// CheckMemoryTag reports a TagMemory that is not a size.
+func CheckMemoryTag(tags map[string]string) error {
+	_, err := parseMemoryTag(tags)
+	return err
+}
+
 // parseMemoryTag reads TagMemory: 0 when absent.
 func parseMemoryTag(tags map[string]string) (int64, error) {
 	v, ok := tags[TagMemory]

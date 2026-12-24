@@ -141,3 +141,25 @@ func TestEmptyAllowedPattern(t *testing.T) {
 		t.Fatalf("AllowedPattern: %v", err)
 	}
 }
+
+func TestARNsPagesAndFilters(t *testing.T) {
+	c := setup(t)
+	ctx := context.Background()
+	put(t, c, "/horde/url", "v1", types.ParameterTypeString, false)
+	put(t, c, "/horde/url", "v2", "", true)
+	put(t, c, "plain", "p", types.ParameterTypeString, false)
+	const prefix = "arn:aws:ssm:us-east-1:123456789012:parameter/"
+	for name, want := range map[string]string{prefix + "horde/url": "v2", prefix + "horde/url:1": "v1", prefix + "plain": "p", "/horde/url:1": "v1"} {
+		if got, err := c.GetParameter(ctx, &sdkssm.GetParameterInput{Name: sdkaws.String(name)}); err != nil || *got.Parameter.Value != want {
+			t.Errorf("get %s: %+v %v, want %s", name, got, err, want)
+		}
+	}
+	if _, err := c.DescribeParameters(ctx, &sdkssm.DescribeParametersInput{NextToken: sdkaws.String("-5")}); err != nil {
+		t.Errorf("negative token: %v", err)
+	}
+	_, err := c.DescribeParameters(ctx, &sdkssm.DescribeParametersInput{ParameterFilters: []types.ParameterStringFilter{
+		{Key: sdkaws.String("Name"), Option: sdkaws.String("Contains"), Values: []string{"horde"}}}})
+	if code(err) != aws.NotImplementedCode {
+		t.Errorf("unknown filter option: %v", err)
+	}
+}

@@ -76,7 +76,7 @@ func (a *App) syncCoreDNS(ctx context.Context) {
 		if err != nil {
 			continue // stopped or not up yet
 		}
-		if changed, err := dns.SyncCoreDNS(ctx, kube, names, a.dnsPort()); err != nil {
+		if changed, err := dns.SyncCoreDNS(ctx, kube, names, a.dnsPort(), s3Hostname); err != nil {
 			slog.Debug("coredns forwarding", "cluster", c.ID, "error", err)
 		} else if changed {
 			slog.Info("coredns forwarding updated", "cluster", c.ID, "zones", len(names))

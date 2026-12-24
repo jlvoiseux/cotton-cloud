@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"time"
 
@@ -35,7 +36,8 @@ func (a *App) newUsage() {
 		MinMemory: a.Config.MinVMMemory, MinDisk: a.Config.MinVMDisk,
 	}
 	a.Orphans = &usage.Orphans{Instance: a.Config.Instance, Store: a.Store, Docker: a.Docker,
-		Clusters: a.Clusters, VolumesDir: a.Config.VolumesDir}
+		Clusters: a.Clusters, VolumesDir: a.Config.VolumesDir,
+		VolumeSizes: func() map[string]int64 { return a.Usage.Report().Volumes }}
 }
 
 // s3Client talks to the S3 store through the proxy, which answers
@@ -59,7 +61,7 @@ func (a *App) bucketSizes(ctx context.Context) (map[string]int64, error) {
 	}
 	client, ok := a.s3Client()
 	if !ok {
-		return nil, nil
+		return nil, errors.New("S3 is not up")
 	}
 	out, err := client.ListBuckets(ctx, &sdks3.ListBucketsInput{})
 	if err != nil {

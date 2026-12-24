@@ -68,6 +68,23 @@ func TestReplicationGroup(t *testing.T) {
 	if err != nil || *cc.CacheClusters[0].EngineVersion != "8.0" || *cc.CacheClusters[0].CacheNodes[0].Endpoint.Port != 6379 || *cc.CacheClusters[0].CacheSubnetGroupName != "cache" {
 		t.Errorf("cache cluster = %+v, %v", cc, err)
 	}
+	groups := func() string {
+		out, err := c.DescribeCacheClusters(ctx, &sdkec.DescribeCacheClustersInput{CacheClusterId: sdkaws.String("game-cache-001")})
+		if err != nil || len(out.CacheClusters[0].SecurityGroups) != 1 {
+			t.Fatalf("security groups: %+v, %v", out, err)
+		}
+		return *out.CacheClusters[0].SecurityGroups[0].SecurityGroupId
+	}
+	if got := groups(); got != "sg-1" {
+		t.Errorf("no group named: %s, want the VPC's default one", got)
+	}
+	st.Create(model.KindSecurityGroup, "sg-cache", "vpc-1", model.SecurityGroupSpec{Name: "cache", VPCID: "vpc-1"}, nil)
+	if _, err := c.ModifyReplicationGroup(ctx, &sdkec.ModifyReplicationGroupInput{ReplicationGroupId: sdkaws.String("game-cache"), SecurityGroupIds: []string{"sg-none"}}); code(err) != "InvalidParameterValue" {
+		t.Errorf("missing group: %v", err)
+	}
+	if _, err := c.ModifyReplicationGroup(ctx, &sdkec.ModifyReplicationGroupInput{ReplicationGroupId: sdkaws.String("game-cache"), SecurityGroupIds: []string{"sg-cache"}}); err != nil || groups() != "sg-cache" {
+		t.Errorf("modified: %s, %v", groups(), err)
+	}
 	tags, err := c.ListTagsForResource(ctx, &sdkec.ListTagsForResourceInput{ResourceName: rg.ARN})
 	if err != nil || len(tags.TagList) != 1 {
 		t.Errorf("tags = %+v, %v", tags, err)

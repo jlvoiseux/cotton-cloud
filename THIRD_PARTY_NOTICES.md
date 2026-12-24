@@ -19,7 +19,7 @@ Prometheus client).
 ## Software Cotton Cloud runs but does not include
 
 At run time Cotton Cloud pulls public container images and Helm charts from their
-publishers (k3s, SeaweedFS, the CNCF Distribution registry, PostgreSQL, MongoDB,
+publishers (k3s, SeaweedFS, the CNCF Distribution registry, nginx, PostgreSQL, MongoDB,
 Valkey, Prometheus, Loki, Alertmanager, Grafana, Grafana Alloy, Headlamp (Apache 2.0),
 the database exporters, the Kubernetes cluster autoscaler and the charts the platform stack
 installs). They are not part of this repository and are used under their publishers'
@@ -28,6 +28,8 @@ MIT, the PostgreSQL License), but not all:
 
 - MongoDB Community Server (`mongo`, behind DocumentDB) is under the Server Side Public
   License (SSPL) v1.
+- The Alpine-based images carry GPL software (BusyBox among others), as does the
+  `alpine/socat` image the end-to-end tests use.
 - Grafana (`grafana/grafana`) and Loki (`grafana/loki`) are under the GNU Affero General
   Public License v3.
 
@@ -36,9 +38,13 @@ if you modify that software or offer it as a service to others: read them before
 doing either.
 
 Cotton Cloud needs a Docker engine. Docker Desktop is free for personal use, education,
-non-commercial open source projects and small businesses; larger organizations need a
-paid Docker subscription. Other engines that provide the Docker API have their own
-terms.
+non-commercial open source projects and small businesses (fewer than 250 employees and
+less than $10 million in yearly revenue); larger organizations need a paid Docker
+subscription. OrbStack is free for personal, non-commercial use only: any commercial use
+needs a paid license. Other engines that provide the Docker API have their own terms.
+
+The OpenTofu providers the `platform/` stacks download (aws, helm, random) are under the
+Mozilla Public License 2.0.
 
 ## Trademarks
 

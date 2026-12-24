@@ -7,6 +7,7 @@ import (
 
 	"github.com/jlvoiseux/cotton-cloud/internal/environments"
 	"github.com/jlvoiseux/cotton-cloud/internal/model"
+	"github.com/jlvoiseux/cotton-cloud/internal/reconcile"
 	"github.com/jlvoiseux/cotton-cloud/internal/runtime"
 	"github.com/jlvoiseux/cotton-cloud/internal/store"
 )
@@ -22,6 +23,13 @@ func clusterFixture(t *testing.T) (*store.Store, *runtime.FakeClusters, *Cluster
 	return st, fc, r, o
 }
 
+// recorded is o once the manager saved a pass's outcome.
+func recorded(st *store.Store, o *store.Object, out reconcile.Outcome) *store.Object {
+	st.UpdateStatus(o.Kind, o.ID, store.StatusUpdate{Phase: store.PhaseActive, Status: out.Status})
+	o, _ = st.Get(o.Kind, o.ID)
+	return o
+}
+
 func TestClusterWaitsForVPC(t *testing.T) {
 	_, fc, r, o := clusterFixture(t)
 	out, err := r.Reconcile(context.Background(), o)
@@ -30,6 +38,23 @@ func TestClusterWaitsForVPC(t *testing.T) {
 	}
 	if fc.Cluster("t-dev") != nil {
 		t.Error("cluster created before its VPC network")
+	}
+}
+
+func TestClusterUpgraded(t *testing.T) {
+	st, fc, r, o := clusterFixture(t)
+	st.UpdateStatus(model.KindVPC, "vpc-1", store.StatusUpdate{Phase: store.PhaseActive})
+	out, err := r.Reconcile(context.Background(), o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	o = recorded(st, o, out)
+	fc.Cluster("t-dev").Outdated = true
+	if out, err = r.Reconcile(context.Background(), o); err != nil || out.Status.(model.EKSClusterStatus).Endpoint == "" {
+		t.Fatalf("out = %+v, %v", out, err)
+	}
+	if c := fc.Cluster("t-dev"); c.Outdated || !c.Running || fc.Creates["t-dev"] != 1 {
+		t.Errorf("outdated %v, running %v, created %d times; want it upgraded in place", c.Outdated, c.Running, fc.Creates["t-dev"])
 	}
 }
 
@@ -58,8 +83,16 @@ func TestClusterCreatedOnVPCNetwork(t *testing.T) {
 		t.Errorf("webhook config not written: %+v", c.Spec.Files)
 	}
 
+	// One an interrupted create left with its server is made again: it was
+	// never recorded.
+	if _, err := r.Reconcile(context.Background(), o); err != nil || fc.Creates["t-dev"] != 2 {
+		t.Errorf("unrecorded cluster: %v, created %d times", err, fc.Creates["t-dev"])
+	}
+	fc.Creates["t-dev"] = 1
+
 	// Idempotent; a stopped cluster is started, not recreated.
-	c.Running = false
+	o = recorded(st, o, out)
+	fc.Cluster("t-dev").Running = false
 	if _, err := r.Reconcile(context.Background(), o); err != nil {
 		t.Fatal(err)
 	}
@@ -87,18 +120,26 @@ func TestClusterStopsWithItsEnvironment(t *testing.T) {
 	st.SetTags(model.KindEKSCluster, "dev", map[string]string{"env": "dev"})
 	st.UpdateStatus(model.KindVPC, "vpc-1", store.StatusUpdate{Phase: store.PhaseActive})
 	o, _ := st.Get(model.KindEKSCluster, "dev")
-	if _, err := r.Reconcile(ctx, o); err != nil {
+	out, err := r.Reconcile(ctx, o)
+	if err != nil {
 		t.Fatal(err)
 	}
+	o = recorded(st, o, out)
 	fc.AddNode(ctx, "t-dev", runtime.NodeSpec{Name: "t-dev-game-0"})
 
 	environments.Set(st, "dev", true)
-	out, err := r.Reconcile(ctx, o)
+	out, err = r.Reconcile(ctx, o)
 	if err != nil || out.Phase != store.PhaseStopped {
 		t.Fatalf("stopped env: %+v, %v", out, err)
 	}
 	if c := fc.Cluster("t-dev"); c.Running || c.Nodes["t-dev-game-0"].Running || fc.Creates["t-dev"] != 1 {
 		t.Errorf("cluster running %v, node running %v, created %d times", c.Running, c.Nodes["t-dev-game-0"].Running, fc.Creates["t-dev"])
+	}
+
+	// A node still running (a stop cut short) is stopped too.
+	fc.StartNode(ctx, "t-dev-game-0")
+	if out, err := r.Reconcile(ctx, o); err != nil || out.Phase != store.PhaseStopped || fc.Cluster("t-dev").Nodes["t-dev-game-0"].Running {
+		t.Errorf("leftover node: %+v, %v", out, err)
 	}
 
 	environments.Set(st, "dev", false)

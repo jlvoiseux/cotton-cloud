@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net"
 	"net/http"
 	"slices"
@@ -40,6 +41,16 @@ type service struct {
 
 func New(id aws.Identity, st *store.Store) *aws.RestService {
 	s := &service{id: id, store: st}
+	// Clusters of an older Cotton Cloud report a group that has no record.
+	clusters, _ := st.List(model.KindEKSCluster)
+	for _, o := range clusters {
+		var spec model.EKSClusterSpec
+		if o.DecodeSpec(&spec); !o.Deleting {
+			if err := aws.EnsureClusterSecurityGroup(st, o.ID, spec); err != nil {
+				slog.Warn("cluster security group", "cluster", o.ID, "error", err)
+			}
+		}
+	}
 	mux := http.NewServeMux()
 	route := func(pattern string, status int, fn func(r *http.Request) (any, error)) {
 		mux.Handle(pattern, aws.RestHandler(codes, status, fn))
@@ -170,6 +181,9 @@ func (s *service) createCluster(r *http.Request) (any, error) {
 	if err != nil {
 		return nil, err
 	}
+	if err := aws.CheckSecurityGroups(s.store, vpcID, req.ResourcesVpcConfig.SecurityGroupIDs); err != nil {
+		return nil, invalid(err.Error())
+	}
 
 	spec := model.EKSClusterSpec{
 		ARN:                    s.id.ARN("eks", "cluster/"+req.Name),
@@ -213,6 +227,9 @@ func (s *service) createCluster(r *http.Request) (any, error) {
 		if errors.As(err, &ae) {
 			return nil, inUse("cluster " + req.Name + " exists already")
 		}
+		return nil, err
+	}
+	if err := aws.EnsureClusterSecurityGroup(s.store, req.Name, spec); err != nil {
 		return nil, err
 	}
 	o, _ := s.store.Get(model.KindEKSCluster, req.Name)
@@ -369,7 +386,7 @@ func updateStatus(o *store.Object) string {
 	if o.Phase == store.PhaseFailed && o.ObservedGeneration == o.Generation {
 		return "Failed"
 	}
-	if o.Phase == store.PhaseActive && o.ObservedGeneration == o.Generation {
+	if (o.Phase == store.PhaseActive || o.Phase == store.PhaseStopped) && o.ObservedGeneration == o.Generation {
 		return "Successful"
 	}
 	return "InProgress"

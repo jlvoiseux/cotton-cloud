@@ -113,6 +113,9 @@ type Docker interface {
 	// NetworkContainers lists the containers attached to a network (none
 	// when it does not exist).
 	NetworkContainers(ctx context.Context, network string) ([]string, error)
+	// NetworkSubnets lists a network's subnets, in CIDR notation (none when
+	// it does not exist).
+	NetworkSubnets(ctx context.Context, network string) ([]string, error)
 	RemoveVolume(ctx context.Context, name string) error
 	// ListVolumes lists the volumes whose names start with prefix. Volumes
 	// created by mounting carry no labels, so they are found by name.
@@ -151,11 +154,6 @@ type VM struct {
 type DiskUsage struct {
 	Volumes     map[string]int64 // name -> bytes
 	ImagesBytes int64
-	// ContainersBytes is the containers' writable layers (k3d nodes keep
-	// their pulled images there).
-	ContainersBytes int64
-	Containers      map[string]int64
-	BuildCacheBytes int64
 }
 
 type dockerClient struct {
@@ -207,7 +205,7 @@ func (d *dockerClient) EnsureContainer(ctx context.Context, spec ContainerSpec) 
 		existing = nil
 	}
 	if existing == nil {
-		if err := d.create(ctx, spec, hash); err != nil {
+		if err := d.create(ctx, spec, hash, container.RestartPolicyUnlessStopped); err != nil {
 			return nil, err
 		}
 	}
@@ -219,7 +217,7 @@ func (d *dockerClient) EnsureContainer(ctx context.Context, spec ContainerSpec) 
 	return d.InspectContainer(ctx, spec.Name)
 }
 
-func (d *dockerClient) create(ctx context.Context, spec ContainerSpec, hash string) error {
+func (d *dockerClient) create(ctx context.Context, spec ContainerSpec, hash string, restart container.RestartPolicyMode) error {
 	if err := d.ensureImage(ctx, spec.Image); err != nil {
 		return err
 	}
@@ -253,7 +251,7 @@ func (d *dockerClient) create(ctx context.Context, spec ContainerSpec, hash stri
 	hostCfg := &container.HostConfig{
 		Binds:         spec.Mounts,
 		PortBindings:  bindings,
-		RestartPolicy: container.RestartPolicy{Name: container.RestartPolicyUnlessStopped},
+		RestartPolicy: container.RestartPolicy{Name: restart},
 		ExtraHosts:    []string{"host.docker.internal:host-gateway"},
 		Resources:     container.Resources{Memory: spec.Memory, NanoCPUs: int64(spec.CPUs * 1e9)},
 	}
@@ -340,8 +338,10 @@ func (d *dockerClient) InspectContainer(ctx context.Context, name string) (*Cont
 	return c, nil
 }
 
+// RemoveContainer removes a container with its anonymous volumes (mongo's
+// image declares one we do not mount); named ones stay.
 func (d *dockerClient) RemoveContainer(ctx context.Context, name string) error {
-	err := d.c.ContainerRemove(ctx, name, container.RemoveOptions{Force: true})
+	err := d.c.ContainerRemove(ctx, name, container.RemoveOptions{Force: true, RemoveVolumes: true})
 	if cerrdefs.IsNotFound(err) {
 		return nil
 	}
@@ -364,7 +364,10 @@ func (d *dockerClient) StopContainer(ctx context.Context, name string) error {
 }
 
 func (d *dockerClient) Connect(ctx context.Context, net, ctr string, aliases []string) error {
-	err := d.c.NetworkConnect(ctx, net, ctr, &network.EndpointSettings{Aliases: aliases})
+	// The container's own network keeps the default route. At equal priority
+	// the first network by name has it, and the names hold random VPC IDs: a
+	// peered node would answer its published ports or not by chance.
+	err := d.c.NetworkConnect(ctx, net, ctr, &network.EndpointSettings{Aliases: aliases, GwPriority: -1})
 	if err != nil && (strings.Contains(err.Error(), "already exists") || strings.Contains(err.Error(), "already attached")) {
 		return nil
 	}
@@ -392,6 +395,21 @@ func (d *dockerClient) NetworkContainers(ctx context.Context, name string) ([]st
 		out = append(out, c.Name)
 	}
 	sort.Strings(out)
+	return out, nil
+}
+
+func (d *dockerClient) NetworkSubnets(ctx context.Context, name string) ([]string, error) {
+	n, err := d.c.NetworkInspect(ctx, name, network.InspectOptions{})
+	if cerrdefs.IsNotFound(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, c := range n.IPAM.Config {
+		out = append(out, c.Subnet)
+	}
 	return out, nil
 }
 
@@ -465,8 +483,15 @@ func (d *dockerClient) Exec(ctx context.Context, name string, cmd []string) (int
 		return 0, "", fmt.Errorf("exec in %s: %w", name, err)
 	}
 	defer attached.Close()
+	// The attached stream does not follow ctx: a command that hangs would
+	// hold its reconciler forever.
+	defer context.AfterFunc(ctx, attached.Close)()
 	var out strings.Builder
-	if _, err := stdcopy.StdCopy(&out, &out, attached.Reader); err != nil {
+	_, err = stdcopy.StdCopy(&out, &out, attached.Reader)
+	if ctx.Err() != nil {
+		err = ctx.Err()
+	}
+	if err != nil {
 		return 0, "", fmt.Errorf("exec in %s: %w", name, err)
 	}
 	info, err := d.c.ContainerExecInspect(ctx, created.ID)
@@ -485,33 +510,24 @@ func (d *dockerClient) VM(ctx context.Context) (VM, error) {
 }
 
 func (d *dockerClient) DiskUsage(ctx context.Context) (DiskUsage, error) {
-	du, err := d.c.DiskUsage(ctx, types.DiskUsageOptions{})
+	// Not containers: sizing every node's writable layer is slow.
+	du, err := d.c.DiskUsage(ctx, types.DiskUsageOptions{Types: []types.DiskUsageObject{types.ImageObject, types.VolumeObject}})
 	if err != nil {
 		return DiskUsage{}, err
 	}
-	out := DiskUsage{Volumes: map[string]int64{}, Containers: map[string]int64{}}
+	// Layers shared by several images are counted once.
+	out := DiskUsage{ImagesBytes: du.LayersSize, Volumes: map[string]int64{}}
 	for _, v := range du.Volumes {
 		if v.UsageData != nil && v.UsageData.Size >= 0 {
 			out.Volumes[v.Name] = v.UsageData.Size
 		}
-	}
-	// Layers shared by several images are counted once.
-	out.ImagesBytes = du.LayersSize
-	for _, c := range du.Containers {
-		out.ContainersBytes += c.SizeRw
-		if len(c.Names) > 0 {
-			out.Containers[strings.TrimPrefix(c.Names[0], "/")] = c.SizeRw
-		}
-	}
-	for _, b := range du.BuildCache {
-		out.BuildCacheBytes += b.Size
 	}
 	return out, nil
 }
 
 func (d *dockerClient) RunOnce(ctx context.Context, spec ContainerSpec) (int, string, error) {
 	d.RemoveContainer(ctx, spec.Name)
-	if err := d.create(ctx, spec, spec.hash()); err != nil {
+	if err := d.create(ctx, spec, spec.hash(), container.RestartPolicyDisabled); err != nil {
 		return 0, "", err
 	}
 	defer d.RemoveContainer(context.WithoutCancel(ctx), spec.Name)

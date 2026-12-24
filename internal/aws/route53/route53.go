@@ -16,6 +16,7 @@ import (
 	"io"
 	"maps"
 	"net/http"
+	"net/netip"
 	"slices"
 	"strconv"
 	"strings"
@@ -36,15 +37,8 @@ type service struct {
 	st *store.Store
 }
 
-type apiError struct {
-	status        int
-	code, message string
-}
-
-func (e *apiError) Error() string { return e.code + ": " + e.message }
-
 func errorf(status int, code, format string, args ...any) error {
-	return &apiError{status, code, fmt.Sprintf(format, args...)}
+	return aws.Fault(code, status, format, args...)
 }
 
 func New(id aws.Identity, st *store.Store) *aws.RestService {
@@ -78,21 +72,21 @@ func New(id aws.Identity, st *store.Store) *aws.RestService {
 	handle("GET "+v+"/tags/{type}/{id}", 200, s.listTags)
 	handle("POST "+v+"/tags/{type}/{id}", 200, s.changeTags)
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-		writeError(w, errorf(http.StatusNotImplemented, "NotImplemented", "Cotton Cloud does not implement %s %s", r.Method, r.URL.Path))
+		writeError(w, aws.NotImplemented("route53", r.Method+" "+r.URL.Path))
 	})
 	return &aws.RestService{Name: "route53", Handler: mux}
 }
 
 func writeError(w http.ResponseWriter, err error) {
-	var e *apiError
+	var e *aws.Error
 	if !errors.As(err, &e) {
-		e = &apiError{http.StatusInternalServerError, "InternalFailure", err.Error()}
+		e = &aws.Error{Code: "InternalFailure", Message: err.Error(), Status: http.StatusInternalServerError}
 	}
 	w.Header().Set("Content-Type", "text/xml")
-	w.WriteHeader(e.status)
+	w.WriteHeader(e.Status)
 	fmt.Fprintf(w, `<?xml version="1.0"?>
 <ErrorResponse xmlns="%s"><Error><Type>Sender</Type><Code>%s</Code><Message>%s</Message></Error><RequestId>%s</RequestId></ErrorResponse>`,
-		namespace, e.code, xmlEscape(e.message), w.Header().Get("x-amzn-RequestId"))
+		namespace, e.Code, xmlEscape(e.Message), w.Header().Get("x-amzn-RequestId"))
 }
 
 func xmlEscape(s string) string {
@@ -229,6 +223,9 @@ func (s *service) createHostedZone(r *http.Request) (any, error) {
 	}
 	if req.CallerReference == "" {
 		return nil, errorf(400, "InvalidInput", "CallerReference is required")
+	}
+	if req.DelegationSetID != "" {
+		return nil, aws.NotImplemented("route53", "CreateHostedZone with DelegationSetId")
 	}
 	name := fqdn(req.Name)
 	if !validName(name, false) {
@@ -540,6 +537,12 @@ func (s *service) changeRecordSets(r *http.Request) (any, error) {
 				rs.AliasTarget.DNSName = fqdn(rs.AliasTarget.DNSName)
 				rs.AliasTarget.HostedZoneID = zoneID(rs.AliasTarget.HostedZoneID)
 			}
+			for _, v := range rs.Values() {
+				ip, err := netip.ParseAddr(v)
+				if rs.Type == "A" && (err != nil || !ip.Is4()) || rs.Type == "AAAA" && (err != nil || !ip.Is6()) {
+					return nil, invalidBatch("%s %s: %q is not an address of that type", rs.Name, rs.Type, v)
+				}
+			}
 		}
 		key := recordID(o.ID, rs.Name, rs.Type, rs.SetIdentifier)
 		touched = append(touched, key)
@@ -668,15 +671,10 @@ func (s *service) listRecordSets(r *http.Request) (any, error) {
 
 // --- tags ---
 
-type tag struct {
-	Key   string `xml:"Key"`
-	Value string `xml:"Value"`
-}
-
 type resourceTagSet struct {
-	ResourceType string `xml:"ResourceType"`
-	ResourceID   string `xml:"ResourceId"`
-	Tags         []tag  `xml:"Tags>Tag"`
+	ResourceType string    `xml:"ResourceType"`
+	ResourceID   string    `xml:"ResourceId"`
+	Tags         []aws.Tag `xml:"Tags>Tag"`
 }
 
 type listTagsResponse struct {
@@ -693,25 +691,13 @@ func (s *service) tagged(typ, id string) (*store.Object, error) {
 	return o, err
 }
 
-func tagSet(typ string, o *store.Object) resourceTagSet {
-	set := resourceTagSet{ResourceType: typ, ResourceID: o.ID, Tags: []tag{}}
-	keys := make([]string, 0, len(o.Tags))
-	for k := range o.Tags {
-		keys = append(keys, k)
-	}
-	slices.Sort(keys)
-	for _, k := range keys {
-		set.Tags = append(set.Tags, tag{k, o.Tags[k]})
-	}
-	return set
-}
-
 func (s *service) listTags(r *http.Request) (any, error) {
 	o, err := s.tagged(r.PathValue("type"), r.PathValue("id"))
 	if err != nil {
 		return nil, err
 	}
-	return &listTagsResponse{Xmlns: namespace, ResourceTagSet: tagSet(r.PathValue("type"), o)}, nil
+	return &listTagsResponse{Xmlns: namespace, ResourceTagSet: resourceTagSet{
+		ResourceType: r.PathValue("type"), ResourceID: o.ID, Tags: aws.SortedTags(o.Tags)}}, nil
 }
 
 type changeTagsResponse struct {
@@ -725,23 +711,17 @@ func (s *service) changeTags(r *http.Request) (any, error) {
 		return nil, err
 	}
 	var req struct {
-		Add    []tag    `xml:"AddTags>Tag"`
-		Remove []string `xml:"RemoveTagKeys>Key"`
+		Add    []aws.Tag `xml:"AddTags>Tag"`
+		Remove []string  `xml:"RemoveTagKeys>Key"`
 	}
 	if err := readXML(r, &req); err != nil {
 		return nil, err
 	}
-	tags := o.Tags
-	if tags == nil {
-		tags = map[string]string{}
-	}
+	add := map[string]string{}
 	for _, t := range req.Add {
-		tags[t.Key] = t.Value
+		add[t.Key] = t.Value
 	}
-	for _, k := range req.Remove {
-		delete(tags, k)
-	}
-	if err := s.st.SetTags(o.Kind, o.ID, tags); err != nil {
+	if _, err := s.st.UpdateTags(o.Kind, o.ID, add, req.Remove); err != nil {
 		return nil, err
 	}
 	return &changeTagsResponse{Xmlns: namespace}, nil

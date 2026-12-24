@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -30,6 +31,8 @@ type Image struct {
 	// Size is the manifest's layers and config, as ECR's imageSizeInBytes;
 	// 0 for an index (multi-platform image).
 	Size int64
+	// Children are the manifests an index holds, one per platform.
+	Children []string
 }
 
 type Client struct {
@@ -119,6 +122,9 @@ func (c *Client) Image(ctx context.Context, repo, ref string) (*Image, error) {
 		Layers []struct {
 			Size int64 `json:"size"`
 		} `json:"layers"`
+		Manifests []struct {
+			Digest string `json:"digest"`
+		} `json:"manifests"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&m); err != nil {
 		return nil, err
@@ -131,19 +137,31 @@ func (c *Client) Image(ctx context.Context, repo, ref string) (*Image, error) {
 	for _, l := range m.Layers {
 		img.Size += l.Size
 	}
+	for _, child := range m.Manifests {
+		img.Children = append(img.Children, child.Digest)
+	}
 	return img, nil
 }
 
-// Created is when an image was built: its config's "created" time. Zero
-// for an index (multi-platform image) or a config without one.
+// Created is when an image was built: its config's "created" time, or an
+// index's first image's. Zero for a config without one.
 func (c *Client) Created(ctx context.Context, repo, digest string) (time.Time, error) {
 	var m struct {
 		Config struct {
 			Digest string `json:"digest"`
 		} `json:"config"`
+		Manifests []struct {
+			Digest string `json:"digest"`
+		} `json:"manifests"`
 	}
-	if err := c.getJSON(ctx, "/v2/"+repo+"/manifests/"+digest, &m); err != nil || m.Config.Digest == "" {
+	if err := c.getJSON(ctx, "/v2/"+repo+"/manifests/"+digest, &m); err != nil {
 		return time.Time{}, err
+	}
+	if len(m.Manifests) > 0 {
+		return c.Created(ctx, repo, m.Manifests[0].Digest)
+	}
+	if m.Config.Digest == "" {
+		return time.Time{}, nil
 	}
 	var cfg struct {
 		Created time.Time `json:"created"`
@@ -164,9 +182,59 @@ func (c *Client) getJSON(ctx context.Context, path string, v any) error {
 	return json.NewDecoder(resp.Body).Decode(v)
 }
 
-// Delete removes a manifest by digest (and so every tag pointing at it).
+// Delete removes images by digest (and so every tag pointing at them). An
+// index goes with its children, which would keep their blobs forever,
+// except those another image uses: a tagged one, or one of known (the
+// registry does not list untagged images).
 // Blobs stay until the registry's garbage collection runs.
-func (c *Client) Delete(ctx context.Context, repo, digest string) error {
+func (c *Client) Delete(ctx context.Context, repo string, digests, known []string) error {
+	if len(digests) == 0 {
+		return nil
+	}
+	others, err := c.Images(ctx, repo)
+	if err != nil {
+		return err
+	}
+	for _, d := range known {
+		img, err := c.Image(ctx, repo, d)
+		if err != nil {
+			return err
+		}
+		if img != nil {
+			others = append(others, *img)
+		}
+	}
+	used := map[string]bool{}
+	for _, img := range others {
+		if !slices.Contains(digests, img.Digest) {
+			used[img.Digest] = true
+			for _, child := range img.Children {
+				used[child] = true
+			}
+		}
+	}
+	for _, d := range digests {
+		img, err := c.Image(ctx, repo, d)
+		if err != nil {
+			return err
+		}
+		if img == nil {
+			continue
+		}
+		// The index last: a delete cut short finds its children again.
+		for _, m := range append(img.Children, d) {
+			if used[m] {
+				continue
+			}
+			if err := c.deleteManifest(ctx, repo, m); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func (c *Client) deleteManifest(ctx context.Context, repo, digest string) error {
 	resp, err := c.do(ctx, http.MethodDelete, "/v2/"+repo+"/manifests/"+digest)
 	if err != nil {
 		return err

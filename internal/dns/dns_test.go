@@ -50,6 +50,9 @@ func setup(t *testing.T) *Responder {
 	record(t, st, "Z1", route53.RecordSet{Name: "*.games.cottoncloud.internal.", Type: "A", ResourceRecords: values("10.20.0.9")})
 	record(t, st, "Z1", route53.RecordSet{Name: "a.b.cottoncloud.internal.", Type: "TXT", ResourceRecords: values(`"hi there"`)})
 	record(t, st, "Z1", route53.RecordSet{Name: "lb.cottoncloud.internal.", Type: "A", AliasTarget: &route53.AliasTarget{DNSName: "horde.cottoncloud.internal."}})
+	record(t, st, "Z1", route53.RecordSet{Name: "loop1.cottoncloud.internal.", Type: "A", AliasTarget: &route53.AliasTarget{DNSName: "loop2.cottoncloud.internal."}})
+	record(t, st, "Z1", route53.RecordSet{Name: "loop2.cottoncloud.internal.", Type: "A", AliasTarget: &route53.AliasTarget{DNSName: "loop1.cottoncloud.internal."}})
+	record(t, st, "Z1", route53.RecordSet{Name: "devapi.cottoncloud.internal.", Type: "CNAME", ResourceRecords: values("api.dev.cottoncloud.internal.")})
 	record(t, st, "Z2", route53.RecordSet{Name: "api.dev.cottoncloud.internal.", Type: "A", ResourceRecords: values("10.10.0.7")})
 	return &Responder{Store: st, Addr: "127.0.0.1:0"}
 }
@@ -76,8 +79,10 @@ func TestAnswers(t *testing.T) {
 		{"x.games.cottoncloud.internal.", mdns.TypeA, mdns.RcodeSuccess, 1},  // wildcard
 		{"b.cottoncloud.internal.", mdns.TypeA, mdns.RcodeSuccess, 0},        // empty non-terminal
 		{"missing.cottoncloud.internal.", mdns.TypeA, mdns.RcodeNameError, 0},
-		{"lb.cottoncloud.internal.", mdns.TypeA, mdns.RcodeSuccess, 2}, // alias
+		{"lb.cottoncloud.internal.", mdns.TypeA, mdns.RcodeSuccess, 2},    // alias
+		{"loop1.cottoncloud.internal.", mdns.TypeA, mdns.RcodeSuccess, 0}, // aliases of each other
 		{"api.dev.cottoncloud.internal.", mdns.TypeA, mdns.RcodeSuccess, 1},
+		{"devapi.cottoncloud.internal.", mdns.TypeA, mdns.RcodeSuccess, 2},      // CNAME into another zone
 		{"horde.dev.cottoncloud.internal.", mdns.TypeA, mdns.RcodeNameError, 0}, // the child zone is authoritative
 		{"example.com.", mdns.TypeA, mdns.RcodeRefused, 0},
 		{"a.b.cottoncloud.internal.", mdns.TypeTXT, mdns.RcodeSuccess, 1},
@@ -147,7 +152,7 @@ func TestSyncCoreDNS(t *testing.T) {
 			Data: map[string]string{"NodeHosts": "172.18.0.2 k3d-dev-server-0\n192.168.65.254 host.k3d.internal\n"}},
 		&appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: "coredns", Namespace: "kube-system"}},
 	)
-	changed, err := SyncCoreDNS(ctx, kube, []string{"dev.cottoncloud.internal.", "cottoncloud.internal."}, 5300)
+	changed, err := SyncCoreDNS(ctx, kube, []string{"dev.cottoncloud.internal.", "cottoncloud.internal."}, 5300, "s3.cotton.internal")
 	if err != nil || !changed {
 		t.Fatalf("first sync: %v %v", changed, err)
 	}
@@ -156,18 +161,31 @@ func TestSyncCoreDNS(t *testing.T) {
 	if !strings.Contains(got, "cottoncloud.internal. dev.cottoncloud.internal. {") || !strings.Contains(got, "forward . 192.168.65.254:5300") {
 		t.Errorf("server block = %s", got)
 	}
+	if !strings.Contains(got, "s3.cotton.internal {") || !strings.Contains(got, `rewrite name regex (.+)\.s3\.cotton\.internal\.?$ s3.cotton.internal answer auto`) {
+		t.Errorf("no bucket names in %s", got)
+	}
 	d, _ := kube.AppsV1().Deployments("kube-system").Get(ctx, "coredns", metav1.GetOptions{})
 	if d.Spec.Template.Annotations["cotton.cloud/coredns-custom"] == "" {
 		t.Error("coredns not restarted")
 	}
-	if changed, _ := SyncCoreDNS(ctx, kube, []string{"cottoncloud.internal.", "dev.cottoncloud.internal."}, 5300); changed {
+	if changed, _ := SyncCoreDNS(ctx, kube, []string{"cottoncloud.internal.", "dev.cottoncloud.internal."}, 5300, "s3.cotton.internal"); changed {
 		t.Error("unchanged zones rewrote the config")
 	}
-	if changed, err := SyncCoreDNS(ctx, kube, nil, 5300); !changed || err != nil {
+	// CoreDNS not restarted with the config it has: done on the next pass.
+	d.Spec.Template.Annotations = nil
+	kube.AppsV1().Deployments("kube-system").Update(ctx, d, metav1.UpdateOptions{})
+	if changed, err := SyncCoreDNS(ctx, kube, []string{"cottoncloud.internal.", "dev.cottoncloud.internal."}, 5300, "s3.cotton.internal"); !changed || err != nil {
+		t.Errorf("a missed restart: %v %v", changed, err)
+	}
+	// The server node restarted: k3s wrote its hosts anew, without the Mac.
+	hosts, _ := kube.CoreV1().ConfigMaps("kube-system").Get(ctx, "coredns", metav1.GetOptions{})
+	hosts.Data["NodeHosts"] = "172.18.0.2 k3d-dev-server-0\n"
+	kube.CoreV1().ConfigMaps("kube-system").Update(ctx, hosts, metav1.UpdateOptions{})
+	if changed, err := SyncCoreDNS(ctx, kube, nil, 5300, "s3.cotton.internal"); !changed || err != nil {
 		t.Errorf("removing every zone: %v %v", changed, err)
 	}
 	cm, _ = kube.CoreV1().ConfigMaps("kube-system").Get(ctx, "coredns-custom", metav1.GetOptions{})
-	if _, ok := cm.Data["cotton-route53.server"]; ok {
-		t.Error("server block kept without zones")
+	if got := cm.Data["cotton-route53.server"]; strings.Contains(got, "192.168.65.254:5300") || !strings.Contains(got, "192.168.65.254 host.k3d.internal") {
+		t.Errorf("without zones: %s", got)
 	}
 }

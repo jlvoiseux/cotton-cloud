@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -33,7 +34,8 @@ const (
 // first error, but for the master user and its database (dbName, or the
 // user's name): the new instance has them already, so their CREATE
 // statements are left out.
-func PostgresBackup(user, password, dbName string) Backup {
+func PostgresBackup(user, password, dbName string, port int) Backup {
+	p := strconv.Itoa(port)
 	env := "PGPASSWORD=" + shellQuote(password) + " "
 	if dbName == "" {
 		dbName = user // the image's default database
@@ -42,18 +44,18 @@ func PostgresBackup(user, password, dbName string) Backup {
 		" -v d1=" + shellQuote("CREATE DATABASE "+dbName+" ") + " -v d2=" + shellQuote("CREATE DATABASE "+quoteIdent(dbName)+" ") +
 		` '$0 != r1 && $0 != r2 && index($0, d1) != 1 && index($0, d2) != 1' ` + RestorePath
 	return Backup{
-		Dump: []string{"sh", "-c", env + "pg_dumpall -U " + shellQuote(user) + " -f " + DumpPath},
+		Dump: []string{"sh", "-c", env + "pg_dumpall -p " + p + " -U " + shellQuote(user) + " -f " + DumpPath},
 		Restore: []string{"sh", "-c", "set -o pipefail; " + skip + " | " + env +
 			// In the instance's database: a plain SQL seed lands there, and a
 			// pg_dumpall dump switches databases itself.
-			"psql -q -v ON_ERROR_STOP=1 -U " + shellQuote(user) + " -d " + shellQuote(dbName) + " >/dev/null"},
+			"psql -q -v ON_ERROR_STOP=1 -p " + p + " -U " + shellQuote(user) + " -d " + shellQuote(dbName) + " >/dev/null"},
 		Ext: "sql",
 	}
 }
 
 // MongoBackup dumps every database as a gzipped archive.
-func MongoBackup(user, password string) Backup {
-	auth := " -u " + shellQuote(user) + " -p " + shellQuote(password) + " --authenticationDatabase admin"
+func MongoBackup(user, password string, port int) Backup {
+	auth := " --port " + strconv.Itoa(port) + " -u " + shellQuote(user) + " -p " + shellQuote(password) + " --authenticationDatabase admin"
 	return Backup{
 		Dump:    []string{"sh", "-c", "mongodump --quiet --gzip --archive=" + DumpPath + auth},
 		Restore: []string{"sh", "-c", "mongorestore --quiet --gzip --drop --archive=" + RestorePath + auth},
@@ -68,6 +70,9 @@ type Restore struct {
 	ID   string // what Status.Restored records
 	File string // on the Mac
 	Err  error  // why the dump cannot be loaded (a seed outside the seed directory)
+	// Password is the master password in the dump, if known: loading it
+	// sets the database back to it.
+	Password string
 }
 
 // TakeSnapshot dumps a database's container into a file on the Mac.

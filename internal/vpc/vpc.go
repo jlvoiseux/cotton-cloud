@@ -1,7 +1,8 @@
 // Package vpc realizes VPCs as Docker networks.
 //
 // Clusters and databases in a VPC are attached to its network and reach each
-// other by name; Docker keeps networks apart, so other VPCs cannot. Every
+// other by name. Other VPCs cannot: names do not resolve there, and cluster
+// nodes drop connections to other VPCs' addresses (see Isolation). Every
 // regional service (S3, the registry, observability) is attached to every
 // VPC network under its stable hostname.
 package vpc
@@ -9,6 +10,7 @@ package vpc
 import (
 	"context"
 	"fmt"
+	"log/slog"
 
 	"github.com/jlvoiseux/cotton-cloud/internal/model"
 	"github.com/jlvoiseux/cotton-cloud/internal/reconcile"
@@ -21,6 +23,8 @@ type Reconciler struct {
 	Instance string
 	Docker   runtime.Docker
 	Regional *regional.Set
+	// Isolation keeps the VPC's nodes out of other VPCs; nil does not.
+	Isolation *Isolation
 }
 
 var _ reconcile.Reconciler = (*Reconciler)(nil)
@@ -49,13 +53,41 @@ func (r *Reconciler) Reconcile(ctx context.Context, o *store.Object) (reconcile.
 			return reconcile.Outcome{}, fmt.Errorf("attach %s: %w", name, err)
 		}
 	}
-	// Come back to attach the stragglers soon, and otherwise now and then:
-	// a regional service that is recreated leaves every VPC network.
-	out := reconcile.Outcome{Status: status, RequeueAfter: resync}
+	// The VPC works without its nodes' rules (one may still be booting):
+	// try again soon rather than report it failed.
+	if err := r.isolate(ctx, network); err != nil {
+		slog.Warn("isolate VPC, retrying", "vpc", o.ID, "error", err)
+		pending = true
+	}
+	// Come back to attach the stragglers soon. A regional service that is
+	// recreated leaves every VPC network: the resync attaches it again.
+	out := reconcile.Outcome{Status: status}
 	if pending {
 		out.RequeueAfter = reconcile.DefaultPoll
 	}
 	return out, nil
+}
+
+// isolate closes other VPCs to the cluster nodes on network.
+func (r *Reconciler) isolate(ctx context.Context, network string) error {
+	if r.Isolation == nil {
+		return nil
+	}
+	members, err := r.Docker.NetworkContainers(ctx, network)
+	if err != nil {
+		return err
+	}
+	var nodes []string
+	for _, c := range members {
+		info, err := r.Docker.InspectContainer(ctx, c)
+		if err != nil {
+			return err
+		}
+		if info != nil && clusterNode(info, network) {
+			nodes = append(nodes, c)
+		}
+	}
+	return r.Isolation.isolate(ctx, nodes)
 }
 
 // Finalize detaches the regional services and removes the network. It

@@ -17,6 +17,7 @@ import (
 	"k8s.io/client-go/kubernetes"
 
 	"github.com/jlvoiseux/cotton-cloud/internal/model"
+	"github.com/jlvoiseux/cotton-cloud/internal/runtime"
 	"github.com/jlvoiseux/cotton-cloud/internal/server"
 )
 
@@ -25,6 +26,10 @@ import (
 // container of the instance stopped at once (what restarting Docker does).
 // Each time the platform comes back on its own and Tofu sees no drift.
 func TestRecovery(t *testing.T) {
+	// Nodes as an older Cotton Cloud made them, upgraded further down.
+	setup := runtime.NodeSetup
+	runtime.NodeSetup = "older"
+	t.Cleanup(func() { runtime.NodeSetup = setup })
 	h := start(t)
 	ctx := context.Background()
 	dir := h.copyStack("tests/e2e/testdata/recovery")
@@ -76,6 +81,30 @@ func TestRecovery(t *testing.T) {
 	}
 	// Server, system node, game node.
 	h.waitFor("three ready nodes", 3*time.Minute, readyNodes(3))
+
+	// A newer Cotton Cloud replaces the nodes; the cluster keeps its state.
+	if _, err := kube.CoreV1().ConfigMaps("default").Create(ctx, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "kept"}}, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	h.stop()
+	runtime.NodeSetup = setup
+	h.run()
+	h.waitFor("every node upgraded", 5*time.Minute, func() bool {
+		out, err := exec.Command("docker", "ps", "-q", "--filter", "name="+instance+"-e2e", "--filter", "label=cotton.cloud/node-setup="+setup).Output()
+		return err == nil && len(strings.Fields(string(out))) == 3
+	})
+	h.waitFor("cluster API after the upgrade", 3*time.Minute, func() bool {
+		if kube, err = h.app.Clusters.Kube(ctx, model.K3dClusterName(instance, "e2e")); err != nil {
+			return false
+		}
+		_, err = kube.CoreV1().ConfigMaps("default").Get(ctx, "kept", metav1.GetOptions{})
+		return err == nil
+	})
+	h.waitFor("nodes ready after the upgrade", 5*time.Minute, readyNodes(3))
+	if out, err := exec.Command("docker", "ps", "-aq", "--filter", "name="+instance+"-e2e-server-0-old").Output(); err != nil || len(out) != 0 {
+		t.Errorf("old server container left: %s %v", out, err)
+	}
+	h.requireNoChanges(dir)
 
 	// A node deleted behind Cotton Cloud's back is recreated.
 	// Agents are named by Cotton Cloud, without k3d's prefix.

@@ -75,6 +75,15 @@ func TestPeering(t *testing.T) {
 	if err != nil || desc.VpcPeeringConnections[0].Status.Code != types.VpcPeeringConnectionStateReasonCodeDeleting {
 		t.Errorf("after delete: %+v %v", desc, err)
 	}
+	tables, err := c.DescribeRouteTables(ctx, &sdkec2.DescribeRouteTablesInput{RouteTableIds: []string{*rt.RouteTable.RouteTableId}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range tables.RouteTables[0].Routes {
+		if r.VpcPeeringConnectionId != nil && r.State != types.RouteStateBlackhole {
+			t.Errorf("route through the deleted peering is %s", r.State)
+		}
+	}
 	// The reconciler detaches and removes it.
 	st.Remove(model.KindVPCPeering, pcx)
 	if _, err := c.DescribeVpcPeeringConnections(ctx, &sdkec2.DescribeVpcPeeringConnectionsInput{VpcPeeringConnectionIds: []string{pcx}}); code(err) != "InvalidVpcPeeringConnectionID.NotFound" {

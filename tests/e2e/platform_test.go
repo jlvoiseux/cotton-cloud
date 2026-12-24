@@ -288,4 +288,14 @@ func (h *harness) requirePeering(ctx context.Context, dirs map[string]string) {
 	if probe("dev", toolsDocDB) {
 		h.t.Errorf("dev reaches tools' DocumentDB at %s:%d: the peering is one-way", toolsDocDB.Address, toolsDocDB.Port)
 	}
+	// Whatever the VPC IDs drawn, a peered node keeps its own VPC's default
+	// route, or its published ports stop answering.
+	node := model.K3dNodeName(instance, "tools", "system", 0)
+	const own = `(index .NetworkSettings.Networks (index .Config.Labels "k3d.cluster.network"))`
+	out, err := exec.Command("docker", "inspect", "-f", "{{"+own+".Gateway}}{{range .NetworkSettings.Networks}} {{.GwPriority}}{{end}}", node).Output()
+	gateway, priorities, _ := strings.Cut(strings.TrimSpace(string(out)), " ")
+	route, rerr := exec.Command("docker", "exec", node, "ip", "route", "show", "default").Output()
+	if err != nil || rerr != nil || gateway == "" || !strings.Contains(string(route), "via "+gateway+" ") || !strings.Contains(priorities, "-1") {
+		h.t.Errorf("%s: gateway %q, priorities %q, default route %q, %v %v", node, gateway, priorities, route, err, rerr)
+	}
 }

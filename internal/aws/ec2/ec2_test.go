@@ -149,7 +149,11 @@ func TestTagsAndZones(t *testing.T) {
 
 	zones, err := c.DescribeAvailabilityZones(ctx, &sdkec2.DescribeAvailabilityZonesInput{Filters: []types.Filter{{Name: sdkaws.String("state"), Values: []string{"available"}}}})
 	if err != nil || len(zones.AvailabilityZones) != 3 || *zones.AvailabilityZones[0].ZoneName != "us-east-1a" {
-		t.Errorf("zones = %+v, %v", zones, err)
+		t.Fatalf("zones = %+v, %v", zones, err)
+	}
+	sn, err := c.CreateSubnet(ctx, &sdkec2.CreateSubnetInput{VpcId: &id, CidrBlock: sdkaws.String("10.1.1.0/24"), AvailabilityZoneId: zones.AvailabilityZones[1].ZoneId})
+	if err != nil || *sn.Subnet.AvailabilityZone != "us-east-1b" {
+		t.Errorf("subnet by zone id = %+v, %v", sn, err)
 	}
 }
 

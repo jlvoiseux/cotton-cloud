@@ -31,6 +31,11 @@ variable "subnet_ids" {
   type = list(string)
 }
 
+variable "client_security_group_id" {
+  description = "The group of the databases' clients: the cluster's, which EKS gives its nodes."
+  type        = string
+}
+
 variable "postgres" {
   type = object({
     engine_version          = optional(string, "17")
@@ -74,6 +79,42 @@ variable "skip_final_snapshot" {
   default     = true
 }
 
+# --- Security groups ---
+
+# One per database, open to its clients on its port only. The VPC's default
+# group, which a database gets otherwise, would have to let everything in.
+locals {
+  ports = merge(
+    var.postgres == null ? {} : { postgres = 5432 },
+    var.cache == null ? {} : { cache = 6379 },
+    var.docdb == null ? {} : { docdb = 27017 },
+  )
+}
+
+data "aws_subnet" "first" {
+  id = var.subnet_ids[0]
+}
+
+resource "aws_security_group" "database" {
+  for_each = local.ports
+
+  name        = "${var.name}-${each.key}"
+  description = "${var.name}-${each.key}: its clients"
+  vpc_id      = data.aws_subnet.first.vpc_id
+  tags        = { Name = "${var.name}-${each.key}" }
+}
+
+resource "aws_vpc_security_group_ingress_rule" "clients" {
+  for_each = local.ports
+
+  security_group_id            = aws_security_group.database[each.key].id
+  description                  = "Nodes of the cluster"
+  referenced_security_group_id = var.client_security_group_id
+  ip_protocol                  = "tcp"
+  from_port                    = each.value
+  to_port                      = each.value
+}
+
 # --- RDS for PostgreSQL ---
 
 resource "random_password" "postgres" {
@@ -100,6 +141,7 @@ resource "aws_db_instance" "postgres" {
   username                  = var.postgres.username
   password                  = random_password.postgres[0].result
   db_subnet_group_name      = aws_db_subnet_group.this[0].name
+  vpc_security_group_ids    = [aws_security_group.database["postgres"].id]
   backup_retention_period   = var.postgres.backup_retention_period
   deletion_protection       = var.postgres.deletion_protection
   storage_encrypted         = true
@@ -134,6 +176,7 @@ resource "aws_elasticache_replication_group" "cache" {
   automatic_failover_enabled = var.cache.num_cache_clusters > 1
   port                       = 6379
   subnet_group_name          = aws_elasticache_subnet_group.this[0].name
+  security_group_ids         = [aws_security_group.database["cache"].id]
   at_rest_encryption_enabled = true
 }
 
@@ -160,6 +203,7 @@ resource "aws_docdb_cluster" "this" {
   master_username           = var.docdb.username
   master_password           = random_password.docdb[0].result
   db_subnet_group_name      = aws_docdb_subnet_group.this[0].name
+  vpc_security_group_ids    = [aws_security_group.database["docdb"].id]
   storage_encrypted         = true
   skip_final_snapshot       = var.skip_final_snapshot
   final_snapshot_identifier = var.skip_final_snapshot ? null : "${var.name}-docdb-final-${formatdate("YYYYMMDDhhmm", plantimestamp())}"

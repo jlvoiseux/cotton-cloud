@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"math"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -119,6 +120,9 @@ const (
 	DefaultRedisVersion  = "7.1"
 )
 
+var evictionPolicies = []string{"volatile-lru", "allkeys-lru", "volatile-lfu", "allkeys-lfu",
+	"volatile-random", "allkeys-random", "volatile-ttl", "noeviction"}
+
 // Valkey runs an ElastiCache replication group, for both engines: Redis OSS
 // versions run on Valkey 7.2, which is compatible with them.
 //
@@ -137,12 +141,15 @@ func Valkey(engine, version, authToken string, port int, memory int64, policy st
 	default:
 		return Engine{}, fmt.Errorf("unsupported %s engine version %q", engine, version)
 	}
+	if policy == "" {
+		policy = "volatile-lru"
+	}
+	if !slices.Contains(evictionPolicies, policy) {
+		return Engine{}, fmt.Errorf("unknown maxmemory policy %q (known: %s)", policy, strings.Join(evictionPolicies, ", "))
+	}
 	p := strconv.Itoa(port)
 	cmd := []string{"valkey-server", "--port", p, "--appendonly", "yes"}
 	if memory > 0 {
-		if policy == "" {
-			policy = "volatile-lru"
-		}
 		cmd = append(cmd, "--maxmemory", strconv.FormatInt(memory/2, 10), "--maxmemory-policy", policy)
 	}
 	ready := []string{"valkey-cli", "-p", p}
