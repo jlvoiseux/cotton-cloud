@@ -55,7 +55,8 @@ type status struct {
 	// how long that took.
 	ConvergedAt time.Time     `json:"convergedAt,omitzero"`
 	BringUp     time.Duration `json:"bringUpNanos,omitempty"`
-	// Busy is set while the bring-up goes on after it was seen complete.
+	// Busy is set while a bring-up goes on, so that an earlier time is not
+	// taken for this one's.
 	Busy bool `json:"busy,omitempty"`
 }
 
@@ -96,7 +97,8 @@ func Measure(st *store.Store, reconciled func(kind string) bool, ready func(clus
 		if o.CreatedAt.Before(m.oldest) {
 			m.oldest = o.CreatedAt
 		}
-		m.active = m.active && o.Phase == store.PhaseActive
+		// A change keeps the phase until it is applied.
+		m.active = m.active && o.Phase == store.PhaseActive && o.ObservedGeneration >= o.Generation
 		m.deleting = m.deleting || o.Deleting
 		if o.Kind == model.KindEKSCluster {
 			m.clusters = append(m.clusters, o.ID)
@@ -127,7 +129,7 @@ func Measure(st *store.Store, reconciled func(kind string) bool, ready func(clus
 		switch {
 		case settled && (!complete || s.Busy):
 			s.ConvergedAt, s.BringUp, s.Busy = now, now.Sub(start), false
-		case !settled && complete && !s.Busy:
+		case !settled && !s.Busy && !s.ConvergedAt.IsZero(): // going on, or the time is an earlier life's
 			s.Busy = true
 		default:
 			continue

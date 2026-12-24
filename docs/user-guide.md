@@ -292,7 +292,9 @@ The bring-up time is measured from the later of the last `cotton start` and the 
 the environment's oldest resource, to the moment every resource has converged and every
 Deployment, StatefulSet and DaemonSet in its clusters is ready. An apply works in stages, so
 whatever starts within 2 minutes of that moment still counts, and the time shown can grow
-until then. `-` means that something is not up yet. The console's Usage page shows it too.
+until then. `-` means that something is not up yet. An apply can take longer: the AWS provider
+checks on a database only every now and then, and that waiting is not counted. The console's
+Usage page shows the time too.
 
 ## Resource budget
 

@@ -96,7 +96,11 @@ func TestBringUp(t *testing.T) {
 	tags := map[string]string{"env": "dev"}
 	phase := func(kind, id, phase string) {
 		t.Helper()
-		if err := st.UpdateStatus(kind, id, store.StatusUpdate{Phase: phase}); err != nil {
+		o, err := st.Get(kind, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := st.UpdateStatus(kind, id, store.StatusUpdate{Phase: phase, ObservedGeneration: o.Generation}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -130,11 +134,18 @@ func TestBringUp(t *testing.T) {
 	phase(model.KindDBInstance, "dev-db", store.PhaseActive)
 	want("complete again", at(7*time.Minute), 7*time.Minute)
 
+	// A change to a resource counts too: the AWS provider restores a
+	// snapshot, then modifies the instance, which stays active meanwhile.
+	st.UpdateSpec(model.KindDBInstance, "dev-db", map[string]any{"changed": true})
+	want("modified", at(7*time.Minute+10*time.Second), 0)
+	phase(model.KindDBInstance, "dev-db", store.PhaseActive)
+	want("modification applied", at(7*time.Minute+20*time.Second), 7*time.Minute+20*time.Second)
+
 	// Later changes are not the bring-up, and no cluster is asked.
 	asked = 0
 	ready = false
 	phase(model.KindDBInstance, "dev-db", store.PhasePending)
-	want("a change an hour later", at(time.Hour), 7*time.Minute)
+	want("a change an hour later", at(time.Hour), 7*time.Minute+20*time.Second)
 	if asked != 0 {
 		t.Error("clusters polled after the bring-up")
 	}
@@ -142,7 +153,7 @@ func TestBringUp(t *testing.T) {
 
 	// Starting one that runs changes nothing.
 	Set(st, "dev", false)
-	want("started while running", listed(), 7*time.Minute)
+	want("started while running", listed(), 7*time.Minute+20*time.Second)
 
 	// A stop and start measures from the start.
 	Set(st, "dev", true)
@@ -152,6 +163,19 @@ func TestBringUp(t *testing.T) {
 	want("started", listed(), 0)
 	ready = true
 	want("back up", at(40*time.Second), 40*time.Second)
+
+	// Destroyed and applied again: the earlier life's time is gone.
+	record(st, "dev", status{ConvergedAt: begin.Add(-time.Hour), BringUp: time.Minute})
+	for kind, id := range map[string]string{model.KindVPC: "vpc-1", model.KindEKSCluster: "dev", model.KindDBInstance: "dev-db"} {
+		if err := st.Remove(kind, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	st.Create(model.KindEKSCluster, "dev", "", model.EKSClusterSpec{}, tags)
+	at(time.Minute)
+	want("listed while applied again", listed(), 0)
+	phase(model.KindEKSCluster, "dev", store.PhaseActive)
+	want("up again", at(2*time.Minute), 2*time.Minute)
 }
 
 func TestWorkloadsReady(t *testing.T) {
